@@ -32,8 +32,12 @@ test('server label used and trimmed', () => {
 
 test('whitespace-only label falls through to next candidate then default', () => {
   assert.equal(fableWindow({ [K]: { utilization: 1, label: '  ', display_name: 'DN' } }).label, 'DN');
-  assert.equal(fableWindow({ [K]: { utilization: 1, label: ' ', name: '\t' } }).label, 'Fable');
-  assert.equal(fableWindow({ [K]: { utilization: 1, model_display_name: 'M', name: 'N' } }).label, 'M');
+  assert.equal(fableWindow({ [K]: { utilization: 1, label: ' ', display_name: '\t' } }).label, 'Fable');
+  assert.equal(fableWindow({ [K]: { utilization: 1, model_display_name: 'M', display_name: 'N' } }).label, 'N');
+});
+
+test('generic name (may be a model slug) is ignored', () => {
+  assert.equal(fableWindow({ [K]: { utilization: 1, name: 'claude-fable-5' } }).label, 'Fable');
 });
 
 test('long label capped to 24 chars', () => {

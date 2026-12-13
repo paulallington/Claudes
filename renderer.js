@@ -2653,6 +2653,9 @@ function loadProjects() {
     syncPanelToggleStates();
     loadNotifSettings();
     updateSortButton();
+    // Headroom card visibility depends on config.useHeadroom; render before the
+    // branches below so it also runs on the early-return / empty-state paths.
+    if (typeof renderHeadroomService === 'function') renderHeadroomService();
 
     if (popoutMode) {
       var idx = config.projects.findIndex(function (p) { return p.path === popoutProjectKey; });
@@ -2737,6 +2740,7 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
         handleProjectPoppedIn(projectPath);
       });
     }
+    if (typeof renderHeadroomService === 'function') renderHeadroomService();
   });
 }
 
