@@ -1575,6 +1575,10 @@ function createWindow() {
     app.dock.hide();
   }
 
+  if (HOOK_POLICY.restoreOnQuit && process.platform === 'win32') {
+    mainWindow.on('session-end', restoreInstalledHooksOnQuit); // logoff/shutdown backstop (win32 only)
+  }
+
   mainWindow.on('close', (event) => {
     if (!isQuitting) {
       event.preventDefault();
@@ -5759,7 +5763,6 @@ function syncHookPortInSettings(port, token) {
 let _installedHooksRestored = false;
 function restoreInstalledHooksOnQuit() {
   if (_installedHooksRestored || !HOOK_POLICY.restoreOnQuit) return;
-  _installedHooksRestored = true;
   try {
     // Only reclaim hooks this instance still owns (another dev instance or a
     // manual reconnect may have re-pointed them since).
@@ -5775,6 +5778,7 @@ function restoreInstalledHooksOnQuit() {
       diagLog('[hook-server] dev quit: no valid packaged hook-token file; leaving ~/.claude/settings.json hooks alone');
       return;
     }
+    _installedHooksRestored = true; // latch only once the checks passed, so skipped calls stay retryable
     syncHookPortInSettings(PACKAGED_HOOK_PORT, token);
     diagLog('[hook-server] dev quit: restored hooks to the packaged instance (port', PACKAGED_HOOK_PORT + ')');
   } catch (err) {
@@ -5786,8 +5790,12 @@ function restoreInstalledHooksOnQuit() {
 // Only registered for the dev opt-in; the function is latched to run once.
 if (HOOK_POLICY.restoreOnQuit) {
   process.on('exit', restoreInstalledHooksOnQuit);
+  let _quitSignals = 0;
   ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((sig) => {
-    process.on(sig, () => { restoreInstalledHooksOnQuit(); app.quit(); });
+    process.on(sig, () => {
+      restoreInstalledHooksOnQuit();
+      if (++_quitSignals > 1) app.exit(130); else app.quit();
+    });
   });
   app.on('will-quit', restoreInstalledHooksOnQuit);
 }
@@ -10772,7 +10780,8 @@ if (!gotLock) {
       }
     }
 
-    if (HOOK_POLICY.restoreOnQuit && process.platform === 'win32') {
+    // 'shutdown' is linux/darwin only; win32 uses the window 'session-end' event.
+    if (HOOK_POLICY.restoreOnQuit && process.platform !== 'win32') {
       powerMonitor.on('shutdown', restoreInstalledHooksOnQuit);
     }
 

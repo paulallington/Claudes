@@ -86,6 +86,20 @@ test('hooksPointAtPort: true when a Claudes group targets that port', () => {
   assert.equal(hooksPointAtPort(data, '9001', () => true), true);
 });
 
+test('hooksPointAtPort: port 9001 does not match a command targeting 19001', () => {
+  const { hooksPointAtPort } = require('../lib/dev-hook-policy');
+  const data = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'curl http://127.0.0.1:19001/hook' }] }] } };
+  assert.equal(hooksPointAtPort(data, 9001, () => true), false);
+});
+
+test('hooksPointAtPort: tolerates non-object groups and non-string commands', () => {
+  const { hooksPointAtPort } = require('../lib/dev-hook-policy');
+  const bad = [null, 'x', 5, { hooks: [null, { command: 42 }, { type: 'command' }] }];
+  assert.equal(hooksPointAtPort({ hooks: { Stop: bad } }, 9001, () => true), false);
+  const good = bad.concat([{ hooks: [{ command: 'curl http://127.0.0.1:9001/hook' }] }]);
+  assert.equal(hooksPointAtPort({ hooks: { Stop: good } }, 9001, () => true), true);
+});
+
 test('hooksPointAtPort: false for another port, non-Claudes hook, or bad data', () => {
   const { hooksPointAtPort } = require('../lib/dev-hook-policy');
   const data = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'curl http://127.0.0.1:9002/hook' }] }] } };
