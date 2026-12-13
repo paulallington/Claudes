@@ -2713,6 +2713,9 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
     });
 
     config = newCfg;
+    // Keep every window on the same style when it is switched in another one.
+    // Before the project list re-renders, so cards are built for the new style.
+    if (typeof applyUiStyle === 'function') applyUiStyle(newCfg.uiStyle);
     if (popoutMode) {
       var p = config.projects.find(function (x) { return x.path === popoutProjectKey; });
       if (p) {
@@ -2742,8 +2745,6 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
       });
     }
     if (typeof renderHeadroomService === 'function') renderHeadroomService();
-    // Keep popouts on the same style when it is switched in another window.
-    if (typeof applyUiStyle === 'function') applyUiStyle(newCfg.uiStyle);
   });
 }
 
@@ -5749,11 +5750,7 @@ function addColumn(args, targetRow, opts) {
 
   // Layer user-chosen colours (if non-default) on top of the active theme so
   // theme switching still works for any prop the user didn't override.
-  var themeForThisCol = termTheme;
-  var overrides = {};
-  if (termSettings && termSettings.background && termSettings.background !== '#1a1a2e') overrides.background = termSettings.background;
-  if (termSettings && termSettings.foreground && termSettings.foreground !== '#e0e0e0') overrides.foreground = termSettings.foreground;
-  if (Object.keys(overrides).length) themeForThisCol = Object.assign({}, termTheme, overrides);
+  var themeForThisCol = withUserTerminalColours(termTheme);
   var terminal = new Terminal({
     theme: themeForThisCol,
     // OSC 8 links (including Codex's) bypass WebLinksAddon. Use the same
@@ -11864,6 +11861,15 @@ function applyVisualTheme(visual) {
   }
 }
 
+// The user's custom terminal background/foreground (Settings > Terminal), if
+// any, layered over a base theme.
+function withUserTerminalColours(base) {
+  var overrides = {};
+  if (termSettings && termSettings.background && termSettings.background !== '#1a1a2e') overrides.background = termSettings.background;
+  if (termSettings && termSettings.foreground && termSettings.foreground !== '#e0e0e0') overrides.foreground = termSettings.foreground;
+  return Object.keys(overrides).length ? Object.assign({}, base, overrides) : base;
+}
+
 // Base terminal theme for the visual theme; the experimental style swaps in
 // coral cursor and selection colours.
 function resolveTermTheme(visual) {
@@ -11900,8 +11906,13 @@ function applyUiStyle(value) {
   }
   if (styleToggle) styleToggle.checked = uiStyle === 'modern';
   if (changed) {
-    // Re-applies the terminal colours and the title-bar overlay for this style.
-    applyVisualTheme(currentTheme);
+    // Terminal cursor/selection colours and the title-bar overlay follow the
+    // style; each column keeps its custom colours.
+    termTheme = resolveTermTheme(currentTheme);
+    allColumns.forEach(function (colData) {
+      if (colData.terminal) colData.terminal.options.theme = withUserTerminalColours(termTheme);
+    });
+    updateTitleBarOverlay();
     // Column chrome changes size, so let the terminals re-measure.
     setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 50);
   }
@@ -11913,7 +11924,7 @@ if (styleToggle) {
     config.uiStyle = uiStyle;
     saveConfig();
     // Project cards carry a path tooltip in the experimental style only.
-    renderProjectList();
+    if (!popoutMode) renderProjectList();
   });
 }
 
