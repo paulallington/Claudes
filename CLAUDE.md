@@ -23,6 +23,15 @@ Run `npm test`, then `npm start` and use the change in the running app. An unpac
 dev files and ports (`~/.claudes/projects-dev.json`, `automations-dev.json`, pty port 3457), so it
 runs alongside the installed app without touching its project list.
 
+- The dev build leaves the global Claude hooks in `~/.claude/settings.json` alone, so the
+  installed app keeps receiving them. Dev columns get no hook-driven UI (status dots, context
+  meter) unless started with `CLAUDES_DEV_HOOKS=1`, which routes the hooks to the dev instance
+  and points them back at the installed app (port 53456, `~/.claudes/hook-token`) on a clean
+  quit. A force-killed opted-in dev run leaves them on the dev port until the installed app
+  restarts.
+- Don't add a project to the dev build that the installed app has open: they share
+  `<project>/.claudes/sessions.json`.
+
 ## Live data
 
 There is no server. A dev run reads the real `~/.claude` and `~/.codex` session files, and every
