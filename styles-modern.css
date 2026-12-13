@@ -470,3 +470,79 @@ html[data-style="modern"] .spawn-dropdown input:focus {
   border-color: var(--m-ring);
 }
 html[data-style="modern"] .spawn-dropdown .spawn-codex-action { border-radius: 8px; }
+
+/* ============================================================
+   Polish round 2
+   ============================================================ */
+
+/* Toolbar: small gaps between related groups
+   (search · voice · broadcast/snippets · help · automations/notes). */
+html[data-style="modern"] #btn-voice-toggle,
+html[data-style="modern"] #btn-broadcast,
+html[data-style="modern"] #btn-shortcuts,
+html[data-style="modern"] #btn-automations-flyout { margin-left: 10px; }
+
+/* Column header: context meter becomes a thin bar along the header's bottom
+   edge with the figure as plain text; the effort picker appears on hover. */
+html[data-style="modern"] .column-header { position: relative; }
+
+html[data-style="modern"] .col-ctx-meter {
+  position: static;
+  width: auto;
+  height: auto;
+  margin-left: 8px;
+  background: none;
+  border: none;
+}
+
+html[data-style="modern"] .col-ctx-fill {
+  inset: auto auto 0 0;
+  height: 2px;
+  border-radius: 0 2px 2px 0;
+  pointer-events: none;
+}
+
+html[data-style="modern"] .col-ctx-fill:not(.warning):not(.critical) { background: var(--accent); }
+
+html[data-style="modern"] .col-ctx-text {
+  width: auto;
+  color: var(--text-muted);
+  text-shadow: none;
+}
+
+html[data-style="modern"] .col-effort { transition: opacity 150ms ease; }
+html[data-style="modern"] .column:not(:hover) .col-effort:not(:focus) { opacity: 0; }
+
+/* Project cards: name and branch only; the path shows on hover (title). */
+html[data-style="modern"] .project-item .project-path { display: none; }
+
+/* Codex and Claude usage read as one card when both are shown. */
+html[data-style="modern"] #codex-limits-mini:not(.hidden):has(+ #plan-limits-mini:not(.hidden)) {
+  margin-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom-color: transparent;
+}
+
+html[data-style="modern"] #codex-limits-mini:not(.hidden) + #plan-limits-mini {
+  margin-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-top: 1px dashed var(--border-dim);
+}
+
+/* Settings and Usage tabs: sentence case, and Settings wraps instead of scrolling. */
+html[data-style="modern"] .settings-tabs {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  padding: 4px 12px 0;
+  row-gap: 0;
+}
+
+html[data-style="modern"] .settings-tab,
+html[data-style="modern"] .usage-tab {
+  text-transform: none;
+  letter-spacing: 0.1px;
+}
+
+html[data-style="modern"] .settings-tab { padding: 9px 12px; }
