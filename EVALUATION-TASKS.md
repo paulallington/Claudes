@@ -67,7 +67,7 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
 - [ ] **Node `DEP0190` warning at startup.** Something in main spawns a child with `shell: true`
   and an args array ("arguments are not escaped, only concatenated"). Find it (`--trace-deprecation`)
   and pass a single command string or drop `shell`. Seen 2026-12-13.
-- [ ] **A dev run hijacks the installed app's hooks.** On listen, `syncHookPortInSettings`
+- [x] **A dev run hijacks the installed app's hooks.** *(Fixed 2026-12-13: dev skips the global hook sync unless `CLAUDES_DEV_HOOKS=1`, which hands them back on quit; `lib/dev-hook-policy.js`.)* On listen, `syncHookPortInSettings`
   (`main.js`, hook-server `listen` callback) rewrites every Claudes hook in `~/.claude/settings.json`
   to its own port and token, and the dev build listens on 53457 (packaged: 53456). Running
   `npm start` beside the installed app therefore points all hooks at the dev instance, and they
