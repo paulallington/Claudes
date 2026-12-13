@@ -2647,6 +2647,7 @@ function loadProjects() {
     // Default to 'auto' so the app follows the OS theme out of the box.
     // Legacy/unset configs land here too.
     setThemePreference(config.theme || 'auto');
+    applyUiStyle(config.uiStyle);
     if (config.sidebarWidth) {
       applySidebarWidth(config.sidebarWidth);
     }
@@ -2741,6 +2742,8 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
       });
     }
     if (typeof renderHeadroomService === 'function') renderHeadroomService();
+    // Keep popouts on the same style when it is switched in another window.
+    if (typeof applyUiStyle === 'function') applyUiStyle(newCfg.uiStyle);
   });
 }
 
@@ -11851,17 +11854,52 @@ function applyVisualTheme(visual) {
       colData.terminal.options.theme = termTheme;
     }
   });
-  if (window.electronAPI && window.electronAPI.setTitleBarOverlay) {
-    var overlayColors = visual === 'light'
-      ? { color: '#e8ecf1', symbolColor: '#1f2328' }
-      : { color: '#16213e', symbolColor: '#e0e0e0' };
-    window.electronAPI.setTitleBarOverlay(overlayColors);
-  }
+  updateTitleBarOverlay();
   // Any open Codex-watch popouts don't get their own theme toggle — they
   // should just follow whatever the main window resolves to.
   if (window.electronAPI && window.electronAPI.codexWatchThemeChanged) {
     window.electronAPI.codexWatchThemeChanged(visual);
   }
+}
+
+function updateTitleBarOverlay() {
+  if (!window.electronAPI || !window.electronAPI.setTitleBarOverlay) return;
+  var overlayColors = window.UiStyle
+    ? window.UiStyle.titleBarOverlayColors(currentTheme, uiStyle)
+    : (currentTheme === 'light'
+      ? { color: '#e8ecf1', symbolColor: '#1f2328' }
+      : { color: '#16213e', symbolColor: '#e0e0e0' });
+  window.electronAPI.setTitleBarOverlay(overlayColors);
+}
+
+// Experimental style: opt-in visual layer in styles-modern.css, scoped to
+// html[data-style="modern"]. 'classic' (the default) leaves the page untouched.
+var uiStyle = 'classic';
+var styleToggle = document.getElementById('style-toggle');
+
+function applyUiStyle(value) {
+  var next = window.UiStyle ? window.UiStyle.normaliseUiStyle(value) : 'classic';
+  var changed = next !== uiStyle;
+  uiStyle = next;
+  if (uiStyle === 'modern') {
+    document.documentElement.setAttribute('data-style', 'modern');
+  } else {
+    document.documentElement.removeAttribute('data-style');
+  }
+  if (styleToggle) styleToggle.checked = uiStyle === 'modern';
+  if (changed) {
+    updateTitleBarOverlay();
+    // Column chrome changes size, so let the terminals re-measure.
+    setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 50);
+  }
+}
+
+if (styleToggle) {
+  styleToggle.addEventListener('change', function () {
+    applyUiStyle(styleToggle.checked ? 'modern' : 'classic');
+    config.uiStyle = uiStyle;
+    saveConfig();
+  });
 }
 
 function setThemePreference(pref) {

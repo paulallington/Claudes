@@ -7,6 +7,7 @@
   <script src="./platform-detect.js"></script>
   <link rel="stylesheet" href="./node_modules/@xterm/xterm/css/xterm.css">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles-modern.css">
 </head>
 <body>
   <div id="app">
@@ -238,6 +239,10 @@
                   <option value="auto">Auto</option>
                 </select>
               </div>
+              <label class="toolbar-menu-item toolbar-menu-row" for="style-toggle" title="Try the new look.">
+                <span>Experimental style</span>
+                <input type="checkbox" id="style-toggle" class="style-toggle">
+              </label>
             </div>
           </div>
           <div class="spawn-split-btn">
@@ -1616,6 +1621,7 @@
   <script src="./lib/git-target.js"></script>
   <script src="./lib/plan-limit-windows.js"></script>
   <script src="./lib/headroom-card.js"></script>
+  <script src="./lib/ui-style.js"></script>
   <script src="./lib/maximize-layout.js"></script>
   <script src="./lib/row-layout.js"></script>
   <script src="./lib/minimize-dock.js"></script>

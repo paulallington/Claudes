@@ -58,6 +58,7 @@
       "renderer.js",
       "platform-detect.js",
       "index.html",
+      "styles-modern.css",
       "codex-watch.html",
       "codex-watch.js",
       "findings-sticky.html",

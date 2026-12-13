@@ -1,0 +1,472 @@
+/* ============================================================
+   Experimental style (opt-in, toolbar menu > Experimental style)
+   ------------------------------------------------------------
+   Every rule here is scoped to html[data-style="modern"], so with the
+   switch off (the default) this file changes nothing. It restyles the
+   existing markup only: no layout or behaviour depends on it.
+   The terminal background (--bg-main) is deliberately left alone.
+   ============================================================ */
+
+/* --- Tokens: dark --- */
+html[data-style="modern"] {
+  --m-font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  --m-radius: 10px;
+  --m-radius-sm: 7px;
+  --m-canvas: #13131f;
+  --m-elevated: #1e1e31;
+  --m-ring: rgba(217, 119, 87, 0.55);
+  --m-card-border: rgba(255, 255, 255, 0.06);
+  --m-active-row: rgba(255, 255, 255, 0.07);
+  --m-menu-shadow: 0 14px 36px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --m-scroll-thumb: rgba(255, 255, 255, 0.12);
+  --m-scroll-thumb-hover: rgba(255, 255, 255, 0.22);
+
+  --bg-sidebar: #13131f;
+  --bg-toolbar: #13131f;
+  --bg-deep: #0f0f19;
+  --bg-panel: #23233a;
+  --bg-button: #26263e;
+
+  --border-primary: rgba(255, 255, 255, 0.07);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-dim: rgba(255, 255, 255, 0.11);
+
+  --accent: #d97757;
+  --accent-hover: #e8906f;
+  --accent-bg: rgba(217, 119, 87, 0.12);
+
+  --text-primary: #e8e8f0;
+  --text-body: #d0d1dc;
+  --text-secondary: #a8aabd;
+  --text-muted: #8b8da3;
+  --text-dim: #74768c;
+  --text-dimmer: #5f6177;
+  --text-faint: #4a4c60;
+}
+
+/* --- Tokens: light --- */
+html[data-style="modern"][data-theme="light"] {
+  --m-canvas: #eef0f4;
+  --m-elevated: #ffffff;
+  --m-ring: rgba(193, 95, 60, 0.55);
+  --m-card-border: rgba(15, 20, 40, 0.08);
+  --m-active-row: rgba(15, 20, 40, 0.06);
+  --m-menu-shadow: 0 14px 36px rgba(15, 20, 40, 0.16), 0 2px 6px rgba(15, 20, 40, 0.08);
+  --m-scroll-thumb: rgba(15, 20, 40, 0.16);
+  --m-scroll-thumb-hover: rgba(15, 20, 40, 0.28);
+
+  --bg-sidebar: #eef0f4;
+  --bg-toolbar: #eef0f4;
+  --bg-deep: #e5e8ee;
+  --bg-panel: #ffffff;
+  --bg-button: #e2e5ec;
+
+  --border-primary: rgba(15, 20, 40, 0.08);
+  --border-subtle: rgba(15, 20, 40, 0.06);
+  --border-dim: rgba(15, 20, 40, 0.12);
+
+  --accent: #c15f3c;
+  --accent-hover: #ad5232;
+  --accent-bg: rgba(193, 95, 60, 0.10);
+
+  --text-primary: #1d1f24;
+  --text-body: #2e3138;
+  --text-secondary: #535866;
+  --text-muted: #6b7080;
+  --text-dim: #858a99;
+  --text-dimmer: #9a9fad;
+  --text-faint: #b4b8c3;
+}
+
+/* --- Base --- */
+html[data-style="modern"] body {
+  font-family: var(--m-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+html[data-style="modern"] ::-webkit-scrollbar { width: 10px; height: 10px; }
+html[data-style="modern"] ::-webkit-scrollbar-track { background: transparent; }
+html[data-style="modern"] ::-webkit-scrollbar-thumb {
+  background: var(--m-scroll-thumb);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+html[data-style="modern"] ::-webkit-scrollbar-thumb:hover { background-color: var(--m-scroll-thumb-hover); }
+
+/* --- Sidebar --- */
+html[data-style="modern"] #sidebar { border-right: none; }
+
+html[data-style="modern"] .sidebar-header {
+  padding: 14px 14px 8px 18px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0.1px;
+  color: var(--text-secondary);
+}
+
+html[data-style="modern"] .sidebar-header-btn { border-radius: 6px; padding: 3px 7px; }
+
+html[data-style="modern"] .project-pinned-header,
+html[data-style="modern"] .project-section-header {
+  text-transform: none;
+  letter-spacing: 0.1px;
+  font-size: 11px;
+  padding-left: 18px;
+}
+
+html[data-style="modern"] .project-item,
+html[data-style="modern"] .project-item.is-pinned,
+html[data-style="modern"] .project-item.active {
+  margin: 1px 8px;
+  border-radius: 8px;
+  border-left-color: transparent;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+html[data-style="modern"] .project-item.is-pinned { background: transparent; }
+
+html[data-style="modern"] .project-item:hover { background: var(--hover-light); }
+
+html[data-style="modern"] .project-item.active,
+html[data-style="modern"] .project-item.is-pinned.active {
+  background: var(--m-active-row);
+  color: var(--text-primary);
+}
+
+html[data-style="modern"] .project-item.active::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+html[data-style="modern"] .project-item.active .project-name { font-weight: 600; }
+
+html[data-style="modern"] #btn-add-project {
+  margin: 8px 12px;
+  padding: 7px 12px;
+  border: 1px solid var(--m-card-border);
+  border-radius: 8px;
+  background: var(--hover-faint);
+  color: var(--text-secondary);
+  font-family: inherit;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+html[data-style="modern"] #btn-add-project:hover {
+  background: var(--hover-medium);
+  border-color: var(--border-dim);
+  color: var(--text-primary);
+}
+
+/* Usage and Headroom cards */
+html[data-style="modern"] .plan-limits-mini,
+html[data-style="modern"] .headroom-service {
+  margin-left: 12px;
+  margin-right: 12px;
+  border-radius: var(--m-radius);
+  background: var(--hover-faint);
+  border: 1px solid var(--m-card-border);
+}
+
+html[data-style="modern"] .plan-limits-mini:hover { border-color: var(--border-dim); }
+html[data-style="modern"] .codex-limits-mini:hover { border-color: var(--m-card-border); }
+
+html[data-style="modern"] .plan-limits-mini-title {
+  text-transform: none;
+  letter-spacing: 0.1px;
+}
+
+html[data-style="modern"] .plan-limits-mini-bar,
+html[data-style="modern"] .plan-limits-mini-fill { border-radius: 999px; }
+
+/* --- Explorer --- */
+html[data-style="modern"] #explorer-panel { border-right: none; }
+
+html[data-style="modern"] .explorer-tabs {
+  height: 34px;
+  margin: 8px 10px 6px;
+  padding: 3px;
+  gap: 2px;
+  border-bottom: none;
+  border-radius: var(--m-radius);
+  background: var(--bg-deep);
+}
+
+html[data-style="modern"] .explorer-tab {
+  border-bottom: none;
+  border-radius: var(--m-radius-sm);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+html[data-style="modern"] .explorer-tab.active {
+  background: var(--m-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+html[data-style="modern"] .explorer-section-header {
+  padding: 8px 14px 6px;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0.1px;
+  color: var(--text-secondary);
+  border-bottom: none;
+}
+
+html[data-style="modern"] .explorer-header-btn { border-radius: 6px; }
+
+html[data-style="modern"] .explorer-search-bar input {
+  border-radius: 8px;
+  background: var(--bg-deep);
+  border: 1px solid var(--m-card-border);
+  padding-left: 10px;
+}
+
+html[data-style="modern"] .explorer-search-bar input:focus {
+  border-color: var(--m-ring);
+  box-shadow: 0 0 0 3px var(--accent-bg);
+  outline: none;
+}
+
+/* --- Toolbar --- */
+html[data-style="modern"] #toolbar { border-bottom: none; }
+
+html[data-style="modern"] .app-title {
+  color: var(--text-primary);
+  font-weight: 650;
+  letter-spacing: 0.1px;
+}
+
+html[data-style="modern"] .active-project-wrap {
+  border-radius: 999px;
+  border-color: var(--m-card-border);
+  background: var(--hover-light);
+}
+
+html[data-style="modern"] .toolbar-actions { gap: 2px; }
+
+html[data-style="modern"] .toolbar-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--text-muted);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+html[data-style="modern"] .toolbar-btn:hover {
+  background: var(--hover-strong);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+html[data-style="modern"] #btn-toggle-sidebar,
+html[data-style="modern"] #btn-toggle-explorer {
+  border-radius: 8px;
+  padding: 6px;
+}
+
+html[data-style="modern"] .toolbar-divider { background: var(--border-primary); }
+
+/* Spawn button */
+html[data-style="modern"] .spawn-split-btn { margin: 0 4px; }
+
+html[data-style="modern"] .spawn-split-btn #btn-add {
+  padding: 6px 14px;
+  border-radius: 8px 0 0 8px;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(217, 119, 87, 0.22);
+}
+
+html[data-style="modern"] .spawn-chevron {
+  border-radius: 0 8px 8px 0;
+  border-left-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(217, 119, 87, 0.22);
+}
+
+/* Menus and dropdowns */
+html[data-style="modern"] .toolbar-menu,
+html[data-style="modern"] .spawn-dropdown {
+  background: var(--m-elevated);
+  border: 1px solid var(--m-card-border);
+  border-radius: 12px;
+  box-shadow: var(--m-menu-shadow);
+  padding: 6px;
+  margin-top: 6px;
+}
+
+html[data-style="modern"] .toolbar-menu-item {
+  border-radius: var(--m-radius-sm);
+  padding: 7px 10px;
+}
+
+html[data-style="modern"] .toolbar-menu-row:hover { background: none; }
+
+html[data-style="modern"] .spawn-option { border-radius: var(--m-radius-sm); }
+
+html[data-style="modern"] .theme-select {
+  border-radius: 6px;
+  background: var(--bg-deep);
+  border-color: var(--m-card-border);
+}
+
+/* The style switch itself */
+html[data-style="modern"] .style-toggle { accent-color: var(--accent); }
+
+/* --- Columns: rounded cards on the canvas --- */
+html[data-style="modern"] #columns-container { background: var(--m-canvas); }
+
+/* Only vertical padding: horizontal spacing would change column widths, which
+   clips columns the user has sized by dragging. The 8px column drag handle
+   already gives the gap between cards. */
+html[data-style="modern"] .project-columns { padding-bottom: 8px; }
+
+html[data-style="modern"] .row-resize-handle:hover { background: var(--accent-bg); }
+html[data-style="modern"] .row-resize-handle.active { background: var(--accent-bg); }
+
+html[data-style="modern"] .column,
+html[data-style="modern"] .column.focused,
+html[data-style="modern"] .column:not(.focused) {
+  border-top: none;
+  border-right: none;
+  border-radius: var(--m-radius);
+  /* Drawn inside the column with an outline, so .row's overflow:hidden can't
+     clip it and the header/terminal backgrounds can't cover it. */
+  outline: 1px solid var(--m-card-border);
+  outline-offset: -1px;
+}
+
+html[data-style="modern"] .column.focused { outline-color: var(--m-ring); }
+
+html[data-style="modern"] .column.voice-speaking {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+html[data-style="modern"] .column.dragging {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}
+
+html[data-style="modern"] .column-header {
+  min-height: 34px;
+  padding: 0 8px 0 12px;
+  background: var(--bg-main);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--m-radius) var(--m-radius) 0 0;
+}
+
+html[data-style="modern"] .column-header .col-title { color: var(--text-secondary); }
+html[data-style="modern"] .column.focused .column-header .col-title { color: var(--text-primary); }
+
+html[data-style="modern"] .col-action,
+html[data-style="modern"] .column-header .col-minimize,
+html[data-style="modern"] .column-header .col-maximize,
+html[data-style="modern"] .column-header .col-close {
+  border-radius: 6px;
+  transition: opacity 150ms ease, background 120ms ease, color 120ms ease;
+}
+
+/* Window controls recede until the column is hovered or focused. */
+html[data-style="modern"] .column:not(.focused):not(:hover) .column-header .col-minimize,
+html[data-style="modern"] .column:not(.focused):not(:hover) .column-header .col-maximize,
+html[data-style="modern"] .column:not(.focused):not(:hover) .column-header .col-close,
+html[data-style="modern"] .column:not(.focused):not(:hover) .column-header .col-overflow {
+  opacity: 0.45;
+}
+
+html[data-style="modern"] .terminal-wrapper {
+  padding: 8px 6px 8px 12px;
+  border-radius: 0 0 var(--m-radius) var(--m-radius);
+}
+
+html[data-style="modern"] .scroll-to-bottom {
+  background: var(--m-elevated);
+  border-color: var(--m-card-border);
+  box-shadow: var(--m-menu-shadow);
+}
+
+/* --- Modals --- */
+html[data-style="modern"] .modal-overlay { backdrop-filter: blur(3px); }
+
+html[data-style="modern"] .modal-dialog {
+  background: var(--m-elevated);
+  border: 1px solid var(--m-card-border);
+  border-radius: 14px;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45), 0 4px 14px rgba(0, 0, 0, 0.2);
+}
+
+html[data-style="modern"] .modal-header {
+  padding: 14px 18px;
+  border-bottom-color: var(--border-subtle);
+}
+
+html[data-style="modern"] .modal-title {
+  font-family: var(--m-font);
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+html[data-style="modern"] .modal-close { border-radius: 8px; }
+
+html[data-style="modern"] .modal-close:hover {
+  background: var(--hover-strong);
+  color: var(--text-primary);
+}
+
+html[data-style="modern"] .modal-footer {
+  padding: 12px 18px;
+  border-top-color: var(--border-subtle);
+}
+
+html[data-style="modern"] .modal-btn-save {
+  background: var(--accent);
+  border: none;
+  border-radius: 8px;
+  color: #ffffff;
+  font-weight: 600;
+  padding: 7px 20px;
+}
+
+html[data-style="modern"] .modal-btn-save:hover {
+  background: var(--accent-hover);
+  color: #ffffff;
+}
+
+/* Panel and handle backgrounds match the canvas, so no seams show between panels. */
+html[data-style="modern"] #app { background: var(--m-canvas); }
+html[data-style="modern"] #sidebar-resize-handle:not(:hover):not(.active),
+html[data-style="modern"] #explorer-resize-handle:not(:hover):not(.active) { background: var(--m-canvas); }
+
+/* The explorer headings are written in capitals in the markup; show them in sentence case. */
+html[data-style="modern"] .explorer-section-header > span:first-child {
+  display: inline-block;
+  text-transform: lowercase;
+}
+html[data-style="modern"] .explorer-section-header > span:first-child::first-letter { text-transform: uppercase; }
+
+html[data-style="modern"] .explorer-search-bar { border-bottom: none; }
+
+/* Spawn options: one consistent field style for every select and text box. */
+html[data-style="modern"] .spawn-dropdown select,
+html[data-style="modern"] .spawn-dropdown input[type="text"],
+html[data-style="modern"] .spawn-dropdown input:not([type]) {
+  background: var(--bg-deep);
+  color: var(--text-primary);
+  border: 1px solid var(--m-card-border);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-family: inherit;
+}
+html[data-style="modern"] .spawn-dropdown select:focus,
+html[data-style="modern"] .spawn-dropdown input:focus {
+  outline: none;
+  border-color: var(--m-ring);
+}
+html[data-style="modern"] .spawn-dropdown .spawn-codex-action { border-radius: 8px; }
