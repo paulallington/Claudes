@@ -7,6 +7,9 @@
     "email": "noreply@thecodeguy.com"
   },
   "main": "main.js",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "start": "electron .",
     "pty-server": "node pty-server.js",
