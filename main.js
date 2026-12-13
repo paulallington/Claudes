@@ -2566,8 +2566,7 @@ ipcMain.handle('app:setStartWithOS', (event, enabled) => {
   if (!app.isPackaged) return;
   if (process.platform === 'darwin') {
     app.setLoginItemSettings({
-      openAtLogin: enabled,
-      openAsHidden: true
+      openAtLogin: enabled
     });
   } else {
     app.setLoginItemSettings({
@@ -5538,7 +5537,8 @@ ipcMain.handle('clipboard:readText', () => {
 });
 
 ipcMain.handle('clipboard:writeText', (event, text) => {
-  clipboard.writeText(text);
+  // Electron 44+: clipboard methods return Promises; return it so rejections reach the renderer.
+  return clipboard.writeText(typeof text === 'string' ? text : String(text ?? ''));
 });
 
 ipcMain.handle('theme:getOsDark', () => {
