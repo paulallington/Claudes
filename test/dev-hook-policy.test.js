@@ -78,3 +78,22 @@ test('repointClaudesHooks is a no-op when commands already match', () => {
   assert.deepEqual(repointClaudesHooks(data, NEW, opts), { changed: 0, migrated: 0, removedLegacy: 0 });
   assert.equal(JSON.stringify(data), before);
 });
+
+test('hooksPointAtPort: true when a Claudes group targets that port', () => {
+  const { hooksPointAtPort } = require('../lib/dev-hook-policy');
+  const data = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'curl http://127.0.0.1:9001/hook' }] }] } };
+  assert.equal(hooksPointAtPort(data, 9001, () => true), true);
+  assert.equal(hooksPointAtPort(data, '9001', () => true), true);
+});
+
+test('hooksPointAtPort: false for another port, non-Claudes hook, or bad data', () => {
+  const { hooksPointAtPort } = require('../lib/dev-hook-policy');
+  const data = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'curl http://127.0.0.1:9002/hook' }] }] } };
+  assert.equal(hooksPointAtPort(data, 9001, () => true), false);
+  assert.equal(hooksPointAtPort(data, 9002, () => false), false);
+  assert.equal(hooksPointAtPort(data, 18002, () => true), false);
+  assert.equal(hooksPointAtPort(null, 9001, () => true), false);
+  assert.equal(hooksPointAtPort({}, 9001, () => true), false);
+  assert.equal(hooksPointAtPort({ hooks: { Stop: 'x' } }, 9001, () => true), false);
+  assert.equal(hooksPointAtPort(data, undefined, () => true), false);
+});

@@ -13,7 +13,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { detectCrossings: detectPlanLimitCrossings } = require('./lib/plan-limit-thresholds');
 const { isValidHookToken } = require('./lib/hook-token');
-const { devHookPolicy, repointClaudesHooks } = require('./lib/dev-hook-policy');
+const { devHookPolicy, repointClaudesHooks, hooksPointAtPort } = require('./lib/dev-hook-policy');
 const { nextPollDelay } = require('./lib/poll-backoff');
 const { isRelevantRootEvent } = require('./lib/fs-watch-filter');
 const { sanitizeRendererLag, formatMainLag, formatRendererLag, MAIN_LAG_RESOLUTION_MS } = require('./lib/perf-line');
@@ -403,6 +403,7 @@ let tray;
 let isQuitting = false;
 let hookServer;
 let hookServerPort;
+let lastBoundHookPort; // survives hookServerPort being reset at shutdown
 const ptyPort = app.isPackaged ? 3456 : 3457;     // preferred pty port
 let ptyActualPort = ptyPort;                       // updated from the pty-server's READY:<port> line, which may differ if it fell back to an OS-assigned port
 let ptyRestartTimestamps = [];                     // rolling record of crash-recovery restarts (see lib/pty-restart-policy)
@@ -5714,6 +5715,7 @@ function bindHookServer(port) {
   hookServer.listen(port, '127.0.0.1', () => {
     const addr = hookServer.address();
     hookServerPort = (addr && addr.port) || port;
+    lastBoundHookPort = hookServerPort;
     diagLog('[hook-server] listening on port', hookServerPort, isPreferred ? '(preferred)' : '(fallback)');
     // Self-heal: rewrite the user's sentinel hook entries to the current
     // command (port + auth token), so a port change or token rotation never
@@ -5759,6 +5761,14 @@ function restoreInstalledHooksOnQuit() {
   if (_installedHooksRestored || !HOOK_POLICY.restoreOnQuit) return;
   _installedHooksRestored = true;
   try {
+    // Only reclaim hooks this instance still owns (another dev instance or a
+    // manual reconnect may have re-pointed them since).
+    let cur = null;
+    try { cur = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')); } catch {}
+    if (!hooksPointAtPort(cur, lastBoundHookPort, isClaudesHookGroup)) {
+      diagLog('[hook-server] dev quit: settings.json hooks no longer point at this instance (port', lastBoundHookPort + '); not restoring');
+      return;
+    }
     let token;
     try { token = fs.readFileSync(path.join(CONFIG_DIR, 'hook-token'), 'utf8').trim(); } catch { token = ''; }
     if (!isValidHookToken(token)) {
@@ -5770,6 +5780,16 @@ function restoreInstalledHooksOnQuit() {
   } catch (err) {
     diagLog('[hook-server] dev quit: hook restore failed:', err && err.message);
   }
+}
+
+// Backstops so Ctrl+C, logoff or a throwing shutdown step don't skip the restore.
+// Only registered for the dev opt-in; the function is latched to run once.
+if (HOOK_POLICY.restoreOnQuit) {
+  process.on('exit', restoreInstalledHooksOnQuit);
+  ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((sig) => {
+    process.on(sig, () => { restoreInstalledHooksOnQuit(); app.quit(); });
+  });
+  app.on('will-quit', restoreInstalledHooksOnQuit);
 }
 
 ipcMain.handle('hooks:getPort', () => hookServerPort);
@@ -10750,6 +10770,10 @@ if (!gotLock) {
       if (p && p.poppedOut) {
         createProjectWindow(p.path);
       }
+    }
+
+    if (HOOK_POLICY.restoreOnQuit && process.platform === 'win32') {
+      powerMonitor.on('shutdown', restoreInstalledHooksOnQuit);
     }
 
     powerMonitor.on('resume', () => {
