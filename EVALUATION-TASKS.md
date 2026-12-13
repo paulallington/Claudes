@@ -55,6 +55,13 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
 - [ ] **Restore the e2e suite.** `e2e/merge-surface.spec.ts` references Playwright, which isn't a
   dependency, and no CI job runs it. Add the dep + a CI job, or remove the dead suite.
 - [ ] **Test `lib/sync.js`.** The one lib module (315 lines of file mirroring) with no test file.
+- [ ] **A dev run hijacks the installed app's hooks.** On listen, `syncHookPortInSettings`
+  (`main.js`, hook-server `listen` callback) rewrites every Claudes hook in `~/.claude/settings.json`
+  to its own port and token, and the dev build listens on 53457 (packaged: 53456). Running
+  `npm start` beside the installed app therefore points all hooks at the dev instance, and they
+  fail once it exits, until the installed app restarts. CLAUDE.md says a dev run leaves the
+  installed app alone; it does not. Fix: skip the settings sync when unpackaged (or write a
+  separate dev hook set), or re-sync from the packaged app on focus. Seen 2026-12-13.
 
 ## Low
 

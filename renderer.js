@@ -2653,6 +2653,9 @@ function loadProjects() {
     syncPanelToggleStates();
     loadNotifSettings();
     updateSortButton();
+    // Headroom card visibility depends on config.useHeadroom; render before the
+    // branches below so it also runs on the early-return / empty-state paths.
+    if (typeof renderHeadroomService === 'function') renderHeadroomService();
 
     if (popoutMode) {
       var idx = config.projects.findIndex(function (p) { return p.path === popoutProjectKey; });
@@ -2737,6 +2740,7 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
         handleProjectPoppedIn(projectPath);
       });
     }
+    if (typeof renderHeadroomService === 'function') renderHeadroomService();
   });
 }
 
@@ -13772,10 +13776,20 @@ function renderHeadroomService() {
   // `main` un-hidden (both panels visible at once).
   var mainEl = document.getElementById('headroom-service-main');
   var installEl = document.getElementById('headroom-service-install');
+  // lib/headroom-card.js decides: hidden while Use Headroom is off (unless a live
+  // proxy needs its controls), install prompt, or the running-state controls.
+  // Falls back to the old installed/probed rule if the module is missing.
+  var mode = (window.HeadroomCard && window.HeadroomCard.headroomCardMode)
+    ? window.HeadroomCard.headroomCardMode({
+        probed: headroomProbed, installed: headroomInstalled,
+        useHeadroom: !!(config && config.useHeadroom),
+        running: headroomServiceState.running, busy: headroomServiceState.busy, stalled: headroomServiceState.stalled
+      })
+    : (headroomInstalled ? 'controls' : (headroomProbed ? 'install' : 'hidden'));
+  if (mode === 'hidden') { headroomServiceEl.classList.add('hidden'); return; }
   // Not installed: once the probe has resolved, show the install prompt instead
   // of the running-state controls. Before the probe lands, stay hidden (no flash).
-  if (!headroomInstalled) {
-    if (!headroomProbed) { headroomServiceEl.classList.add('hidden'); return; }
+  if (mode === 'install') {
     headroomServiceEl.classList.remove('hidden');
     if (mainEl) mainEl.classList.add('hidden');
     if (installEl) installEl.classList.remove('hidden');
@@ -16039,6 +16053,10 @@ function renderPlanLimits(result) {
   if (d.seven_day_omelette) {
     rows.push(['Claude Design (weekly)', d.seven_day_omelette.resets_at ? 'Resets in ' + fmtResetsIn(d.seven_day_omelette.resets_at) : 'Not used yet', d.seven_day_omelette.utilization || 0]);
   }
+  var sw = window.PlanLimitWindows ? window.PlanLimitWindows.scopedModelWindows(d) : [];
+  sw.forEach(function (w) {
+    rows.push([w.label + ' (weekly)', w.slot.resets_at ? 'Resets in ' + fmtResetsIn(w.slot.resets_at) : 'Not used yet', w.slot.utilization || 0]);
+  });
 
   if (rows.length === 0) {
     var empty = document.createElement('div');
@@ -16219,6 +16237,11 @@ function renderPlanLimitsMiniFrom(el, d) {
   var weekRow = row('Week', d.seven_day);
   if (sessionRow) el.appendChild(sessionRow);
   if (weekRow) el.appendChild(weekRow);
+  var sw = window.PlanLimitWindows ? window.PlanLimitWindows.scopedModelWindows(d) : [];
+  sw.forEach(function (w) {
+    var r = row(w.label, w.slot);
+    if (r) el.appendChild(r);
+  });
 }
 
 // --- Codex usage mini-bar ---
@@ -16946,6 +16969,8 @@ function updatePlanLimitsPopover() {
     if (multi) slots += '<div class="plan-limits-popover-sub">' + (e.profile.name || e.profile.id) + '</div>';
     slots += fmtSlot('Session', d.five_hour);
     slots += fmtSlot('Week', d.seven_day);
+    var sw = window.PlanLimitWindows ? window.PlanLimitWindows.scopedModelWindows(d) : [];
+    sw.forEach(function (w) { slots += fmtSlot(escHtml(w.label), w.slot); });
     // Surface why the bar might look frozen — rate-limited polls keep the
     // last-good values on screen with a `.stale` class on the mini bar.
     var r = e.result;
