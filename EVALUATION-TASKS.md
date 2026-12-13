@@ -55,6 +55,18 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
 - [ ] **Restore the e2e suite.** `e2e/merge-surface.spec.ts` references Playwright, which isn't a
   dependency, and no CI job runs it. Add the dep + a CI job, or remove the dead suite.
 - [ ] **Test `lib/sync.js`.** The one lib module (315 lines of file mirroring) with no test file.
+- [ ] **Move `safeStorage` to the async API before Electron 46.** Electron 45 deprecates
+  `safeStorage.isEncryptionAvailable/encryptString/decryptString` (removed in 46); the app logs
+  the deprecation at startup. Migrate to `isAsyncEncryptionAvailable/encryptStringAsync/
+  decryptStringAsync` (decrypt returns `{ result }`). Touches the ElevenLabs key and endpoint
+  tokens, so treat it as a secrets change. Seen 2026-12-13 on the Electron 45 bump.
+- [ ] **macOS notifications need a signed build (Electron 42+).** Electron moved macOS
+  notifications to `UNNotification`; an unsigned app gets a `failed` event instead of a banner.
+  Mac builds are unsigned, so Mac users lose system notifications from v1.9.84. Fix: sign (and
+  notarise) the macOS build, or fall back to an in-app toast on `failed`. Unverified on a Mac.
+- [ ] **Node `DEP0190` warning at startup.** Something in main spawns a child with `shell: true`
+  and an args array ("arguments are not escaped, only concatenated"). Find it (`--trace-deprecation`)
+  and pass a single command string or drop `shell`. Seen 2026-12-13.
 - [ ] **A dev run hijacks the installed app's hooks.** On listen, `syncHookPortInSettings`
   (`main.js`, hook-server `listen` callback) rewrites every Claudes hook in `~/.claude/settings.json`
   to its own port and token, and the dev build listens on 53457 (packaged: 53456). Running
