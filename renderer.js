@@ -16039,6 +16039,10 @@ function renderPlanLimits(result) {
   if (d.seven_day_omelette) {
     rows.push(['Claude Design (weekly)', d.seven_day_omelette.resets_at ? 'Resets in ' + fmtResetsIn(d.seven_day_omelette.resets_at) : 'Not used yet', d.seven_day_omelette.utilization || 0]);
   }
+  var fw = window.PlanLimitWindows && window.PlanLimitWindows.fableWindow(d);
+  if (fw) {
+    rows.push([fw.label + ' (weekly)', fw.slot.resets_at ? 'Resets in ' + fmtResetsIn(fw.slot.resets_at) : 'Not used yet', fw.slot.utilization || 0]);
+  }
 
   if (rows.length === 0) {
     var empty = document.createElement('div');
@@ -16219,6 +16223,9 @@ function renderPlanLimitsMiniFrom(el, d) {
   var weekRow = row('Week', d.seven_day);
   if (sessionRow) el.appendChild(sessionRow);
   if (weekRow) el.appendChild(weekRow);
+  var fw = window.PlanLimitWindows && window.PlanLimitWindows.fableWindow(d);
+  var fableRow = fw && row(fw.label, fw.slot);
+  if (fableRow) el.appendChild(fableRow);
 }
 
 // --- Codex usage mini-bar ---
@@ -16946,6 +16953,8 @@ function updatePlanLimitsPopover() {
     if (multi) slots += '<div class="plan-limits-popover-sub">' + (e.profile.name || e.profile.id) + '</div>';
     slots += fmtSlot('Session', d.five_hour);
     slots += fmtSlot('Week', d.seven_day);
+    var fw = window.PlanLimitWindows && window.PlanLimitWindows.fableWindow(d);
+    if (fw) slots += fmtSlot(escHtml(fw.label), fw.slot);
     // Surface why the bar might look frozen — rate-limited polls keep the
     // last-good values on screen with a `.stale` class on the mini bar.
     var r = e.result;
