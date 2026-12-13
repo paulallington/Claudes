@@ -13772,10 +13772,20 @@ function renderHeadroomService() {
   // `main` un-hidden (both panels visible at once).
   var mainEl = document.getElementById('headroom-service-main');
   var installEl = document.getElementById('headroom-service-install');
+  // lib/headroom-card.js decides: hidden while Use Headroom is off (unless a live
+  // proxy needs its controls), install prompt, or the running-state controls.
+  // Falls back to the old installed/probed rule if the module is missing.
+  var mode = (window.HeadroomCard && window.HeadroomCard.headroomCardMode)
+    ? window.HeadroomCard.headroomCardMode({
+        probed: headroomProbed, installed: headroomInstalled,
+        useHeadroom: !!(config && config.useHeadroom),
+        running: headroomServiceState.running, busy: headroomServiceState.busy, stalled: headroomServiceState.stalled
+      })
+    : (headroomInstalled ? 'controls' : (headroomProbed ? 'install' : 'hidden'));
+  if (mode === 'hidden') { headroomServiceEl.classList.add('hidden'); return; }
   // Not installed: once the probe has resolved, show the install prompt instead
   // of the running-state controls. Before the probe lands, stay hidden (no flash).
-  if (!headroomInstalled) {
-    if (!headroomProbed) { headroomServiceEl.classList.add('hidden'); return; }
+  if (mode === 'install') {
     headroomServiceEl.classList.remove('hidden');
     if (mainEl) mainEl.classList.add('hidden');
     if (installEl) installEl.classList.remove('hidden');
