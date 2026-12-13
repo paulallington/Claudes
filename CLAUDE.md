@@ -27,8 +27,10 @@ runs alongside the installed app without touching its project list.
   installed app keeps receiving them. Dev columns get no hook-driven UI (status dots, context
   meter) unless started with `CLAUDES_DEV_HOOKS=1`, which routes the hooks to the dev instance
   and points them back at the installed app (port 53456, `~/.claudes/hook-token`) on a clean
-  quit. A force-killed opted-in dev run leaves them on the dev port until the installed app
-  restarts.
+  quit (including Ctrl+C). A force-killed opted-in dev run leaves them on the dev port until the
+  installed app restarts. Claude sessions read hooks when they start, so a session started while
+  an opted-in dev run held the hooks keeps posting to the dev port until it is respawned. Run one
+  opted-in dev instance at a time.
 - Don't add a project to the dev build that the installed app has open: they share
   `<project>/.claudes/sessions.json`.
 
