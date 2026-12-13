@@ -3471,6 +3471,8 @@ function buildProjectItem(project, index) {
   var info = document.createElement('div');
   info.style.overflow = 'hidden';
   info.style.flex = '1';
+  // The experimental style hides the path line, so show it on hover instead.
+  if (uiStyle === 'modern') info.title = project.path;
 
   var name = document.createElement('div');
   name.className = 'project-name';
@@ -11843,7 +11845,7 @@ var themePreference = 'auto'; // 'dark' | 'light' | 'auto'
 
 function applyVisualTheme(visual) {
   currentTheme = visual;
-  termTheme = visual === 'light' ? lightTermTheme : darkTermTheme;
+  termTheme = resolveTermTheme(visual);
   if (visual === 'light') {
     document.documentElement.setAttribute('data-theme', 'light');
   } else {
@@ -11860,6 +11862,16 @@ function applyVisualTheme(visual) {
   if (window.electronAPI && window.electronAPI.codexWatchThemeChanged) {
     window.electronAPI.codexWatchThemeChanged(visual);
   }
+}
+
+// Base terminal theme for the visual theme; the experimental style swaps in
+// coral cursor and selection colours.
+function resolveTermTheme(visual) {
+  var base = visual === 'light' ? lightTermTheme : darkTermTheme;
+  if (uiStyle === 'modern' && window.UiStyle && window.UiStyle.modernTerminalColors) {
+    return Object.assign({}, base, window.UiStyle.modernTerminalColors(visual));
+  }
+  return base;
 }
 
 function updateTitleBarOverlay() {
@@ -11888,7 +11900,8 @@ function applyUiStyle(value) {
   }
   if (styleToggle) styleToggle.checked = uiStyle === 'modern';
   if (changed) {
-    updateTitleBarOverlay();
+    // Re-applies the terminal colours and the title-bar overlay for this style.
+    applyVisualTheme(currentTheme);
     // Column chrome changes size, so let the terminals re-measure.
     setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 50);
   }
@@ -11899,6 +11912,8 @@ if (styleToggle) {
     applyUiStyle(styleToggle.checked ? 'modern' : 'classic');
     config.uiStyle = uiStyle;
     saveConfig();
+    // Project cards carry a path tooltip in the experimental style only.
+    renderProjectList();
   });
 }
 
