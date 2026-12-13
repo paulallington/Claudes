@@ -13,6 +13,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { detectCrossings: detectPlanLimitCrossings } = require('./lib/plan-limit-thresholds');
 const { isValidHookToken } = require('./lib/hook-token');
+const { devHookPolicy, repointClaudesHooks } = require('./lib/dev-hook-policy');
 const { nextPollDelay } = require('./lib/poll-backoff');
 const { isRelevantRootEvent } = require('./lib/fs-watch-filter');
 const { sanitizeRendererLag, formatMainLag, formatRendererLag, MAIN_LAG_RESOLUTION_MS } = require('./lib/perf-line');
@@ -405,7 +406,12 @@ let hookServerPort;
 const ptyPort = app.isPackaged ? 3456 : 3457;     // preferred pty port
 let ptyActualPort = ptyPort;                       // updated from the pty-server's READY:<port> line, which may differ if it fell back to an OS-assigned port
 let ptyRestartTimestamps = [];                     // rolling record of crash-recovery restarts (see lib/pty-restart-policy)
-const hookServerListenPort = app.isPackaged ? 53456 : 53457;
+const PACKAGED_HOOK_PORT = 53456;
+const hookServerListenPort = app.isPackaged ? PACKAGED_HOOK_PORT : 53457;
+// Whether this instance may write the user's global ~/.claude/settings.json hooks
+// (dev builds must not re-point the installed app's hooks unless opted in).
+const HOOK_POLICY = devHookPolicy({ isPackaged: app.isPackaged, env: process.env });
+const DEV_HOOKS_REFUSAL = "The dev build doesn't change your Claude hooks. Start it with CLAUDES_DEV_HOOKS=1 to test hooks.";
 let ptyServerProcess;
 let codexAppServer = null;
 let codexStartingService = null;
@@ -5712,58 +5718,57 @@ function bindHookServer(port) {
     // Self-heal: rewrite the user's sentinel hook entries to the current
     // command (port + auth token), so a port change or token rotation never
     // requires a manual disconnect+reconnect.
-    try { syncHookPortInSettings(hookServerPort); } catch (err) {
-      console.error('[hook-server] failed to sync port in settings.json:', err && err.message);
+    if (HOOK_POLICY.syncOnListen) {
+      try { syncHookPortInSettings(hookServerPort); } catch (err) {
+        console.error('[hook-server] failed to sync port in settings.json:', err && err.message);
+      }
+    } else {
+      diagLog('[hook-server] dev build: leaving ~/.claude/settings.json hooks alone (set CLAUDES_DEV_HOOKS=1 to route hooks to this dev instance)');
     }
     startHookServerHeartbeat();
   });
 }
 
-function syncHookPortInSettings(port) {
+function syncHookPortInSettings(port, token) {
   const file = path.join(os.homedir(), '.claude', 'settings.json');
   if (!fs.existsSync(file)) return;  // no settings = nothing to sync
   let data;
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch { return; }  // malformed — leave alone
   if (!data || !data.hooks) return;
-  const wanted = buildHookCommand(port);
-  let changed = 0;
-  let migrated = 0;
-  let removedLegacy = 0;
-  // Strip Claudes-owned groups from events we no longer subscribe to (e.g.
-  // PostToolUse — saves a curl fork per tool call).
-  for (const ev of REMOVED_HOOK_EVENTS) {
-    const groups = data.hooks[ev];
-    if (!Array.isArray(groups)) continue;
-    const kept = groups.filter((g) => {
-      if (isClaudesHookGroup(g)) { removedLegacy++; return false; }
-      return true;
-    });
-    if (kept.length) data.hooks[ev] = kept; else delete data.hooks[ev];
-  }
-  for (const ev of Object.keys(data.hooks)) {
-    const groups = data.hooks[ev];
-    if (!Array.isArray(groups)) continue;
-    for (const g of groups) {
-      if (!isClaudesHookGroup(g)) continue;
-      // Heal legacy entries where the sentinel was stuffed into `matcher` for
-      // tool-use events (which prevented the hook from ever firing).
-      if (g.matcher === CLAUDES_HOOK_SENTINEL && TOOL_NAME_MATCHER_EVENTS.has(ev)) {
-        delete g.matcher;
-        migrated++;
-      }
-      if (!Array.isArray(g.hooks)) continue;
-      for (const h of g.hooks) {
-        if (h && h.type === 'command' && typeof h.command === 'string' && h.command !== wanted) {
-          h.command = wanted;
-          changed++;
-        }
-      }
-    }
-  }
+  const wanted = buildHookCommand(port, token);
+  // Strips Claudes groups from unsubscribed events (e.g. PostToolUse), heals
+  // legacy sentinel matchers, and re-points every Claudes command at `wanted`.
+  const { changed, migrated, removedLegacy } = repointClaudesHooks(data, wanted, {
+    isClaudesHookGroup,
+    removedEvents: REMOVED_HOOK_EVENTS,
+    toolNameMatcherEvents: TOOL_NAME_MATCHER_EVENTS,
+    sentinel: CLAUDES_HOOK_SENTINEL
+  });
   if (changed > 0 || migrated > 0 || removedLegacy > 0) {
     fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
     diagLog('[hook-server] sync: re-pointed', changed, 'hook(s); migrated', migrated, 'legacy matchers; removed', removedLegacy, 'unused-event hook(s); port', port);
+  }
+}
+
+// Dev build + CLAUDES_DEV_HOOKS=1: the dev instance took over the installed
+// app's hooks, so hand them back to the packaged instance on quit. Runs once,
+// synchronously, and never throws out of shutdown.
+let _installedHooksRestored = false;
+function restoreInstalledHooksOnQuit() {
+  if (_installedHooksRestored || !HOOK_POLICY.restoreOnQuit) return;
+  _installedHooksRestored = true;
+  try {
+    let token;
+    try { token = fs.readFileSync(path.join(CONFIG_DIR, 'hook-token'), 'utf8').trim(); } catch { token = ''; }
+    if (!isValidHookToken(token)) {
+      diagLog('[hook-server] dev quit: no valid packaged hook-token file; leaving ~/.claude/settings.json hooks alone');
+      return;
+    }
+    syncHookPortInSettings(PACKAGED_HOOK_PORT, token);
+    diagLog('[hook-server] dev quit: restored hooks to the packaged instance (port', PACKAGED_HOOK_PORT + ')');
+  } catch (err) {
+    diagLog('[hook-server] dev quit: hook restore failed:', err && err.message);
   }
 }
 
@@ -5808,7 +5813,8 @@ function isClaudesHookGroup(g) {
   );
 }
 
-function buildHookCommand(port) {
+function buildHookCommand(port, token) {
+  if (token === undefined) token = HOOK_AUTH_TOKEN;
   // Cross-platform curl invocation. curl ships with Windows 10+, macOS, and
   // every Linux distro this app runs on. -d @- reads stdin. The double-quoted
   // header values are parsed identically by cmd.exe and POSIX shells. The
@@ -5823,7 +5829,7 @@ function buildHookCommand(port) {
   // cmd.exe builtin and would itself fail there.
   return 'curl -s --max-time 2 -X POST http://127.0.0.1:' + port + '/hook -d @-' +
     ' -H "Content-Type: application/json"' +
-    ' -H "X-Auth-Token: ' + HOOK_AUTH_TOKEN + '"' +
+    ' -H "X-Auth-Token: ' + token + '"' +
     ' || exit 0';
 }
 
@@ -5880,6 +5886,7 @@ ipcMain.handle('hooks:status', () => {
 });
 
 ipcMain.handle('hooks:configure', () => {
+  if (!HOOK_POLICY.allowWrite) return { ok: false, error: DEV_HOOKS_REFUSAL };
   try {
     const { file, data } = readClaudeSettings();
     // Backup the current file (always — even if data was empty, mark the moment).
@@ -5937,6 +5944,7 @@ ipcMain.handle('hooks:configure', () => {
 });
 
 ipcMain.handle('hooks:disconnect', () => {
+  if (!HOOK_POLICY.allowWrite) return { ok: false, error: DEV_HOOKS_REFUSAL };
   try {
     const { file, data } = readClaudeSettings();
     if (!data || !data.hooks) return { ok: true, removed: 0 };
@@ -10858,6 +10866,8 @@ app.on('before-quit', () => {
     try { hookServer.close(() => step('hookServer: close callback')); } catch (e) { diagLog('[quit] hookServer.close threw:', e && e.message); }
     hookServer = null;
   }
+  step('restoreInstalledHooks');
+  restoreInstalledHooksOnQuit();
   step('FS_WATCHERS close: ' + FS_WATCHERS.size);
   step('before-quit: done');
 });
