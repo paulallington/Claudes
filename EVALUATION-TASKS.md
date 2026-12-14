@@ -27,6 +27,15 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
 
 ## Medium
 
+- [ ] **A hidden window spawns nothing.** `addColumn` sends `create`/`reattach` inside
+  `requestAnimationFrame`, which Chromium pauses for an occluded window. Two popouts with no saved
+  bounds open at the same position, so the one underneath starts no columns until it is uncovered
+  (seen 2026-12-14). Until a docked column's `reattach` is sent, its resizes and keystrokes are
+  dropped by pty-server as not-owner.
+- [ ] **Docking may restore a project's columns twice (unconfirmed).** In a dev run on
+  2026-12-14, closing a popout reattached its two columns in main and main also spawned two fresh
+  columns for the same project when it became visible. Not reproduced on master yet.
+
 - [ ] **Widened root for attachment IPC.** `attachments:readImage` (`main.js:2971`) and
   `attachments:reveal` (`main.js:2988`) add `<os.tmpdir()>/claude` — outside `listAllowedRoots()` —
   as a readable/revealable root (`lib/attachment-file-guard.js`), since SendUserFile attachments
@@ -37,7 +46,9 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
   paths actually seen in a `SendUserFile` record instead of trusting any path under the directory.
 - [ ] **Re-triage deferred security items** (open ~2 months): SSRF in `endpoint:fetchModels`
   (`main.js:1584`), plaintext `dbConnectionString` in automations.json (`main.js:5782`), pty
-  `cmd`/`cwd` allow-list, per-connection `reattach` ownership, `hooks:configure` consent prompt.
+  `cmd`/`cwd` allow-list, per-connection `reattach` ownership (write/resize/kill are owner-only
+  since the column-id fix; any authenticated connection can still take a pty by `reattach`),
+  `hooks:configure` consent prompt.
 - [ ] **Atomic write for endpoint presets.** `writeEndpoints` uses plain `writeFileSync`
   (`main.js:579-582`) — a crash mid-write loses all presets incl. encrypted tokens. Route through
   `atomicWriteJson`.
