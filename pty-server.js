@@ -127,6 +127,7 @@ delete process.env[CODEX_BRIDGE_REMOTE_ENV_NAME];
 // page could `new WebSocket('ws://127.0.0.1:<port>')` and spawn processes.
 const AUTH_PROTOCOL_PREFIX = 'claudes-auth-';
 const ptys = new Map();
+const ptyOwners = new Map();         // id -> ws connection that owns the pty (only the owner may write/resize/kill)
 const orphanTimers = new Map();      // id -> timeout handle for grace period cleanup
 const orphanBuffers = new Map();     // id -> { chunks: string[], bytes: number } buffered while disconnected
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000; // 24h — survive long laptop-lid closes
@@ -598,6 +599,14 @@ function handleConnection(ws, req) {
     switch (msg.type) {
       case 'create': {
         const { id, cols, rows, cwd, args, cmd, env, spawnTicket } = msg;
+
+        // Window-local id counters can collide across windows. Replacing a live
+        // pty would cross-wire write/kill into another window's session, so refuse.
+        if (ptys.has(id)) {
+          breadcrumb('create-refused', { id });
+          try { ws.send(JSON.stringify({ type: 'create-refused', id, reason: 'id-in-use' })); } catch { /* ws closed */ }
+          break;
+        }
 
         // Reject if global or per-connection caps would be exceeded. Without
         // these, an authenticated peer can fork-bomb the host by looping
