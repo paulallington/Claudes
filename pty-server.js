@@ -514,6 +514,7 @@ function handleConnection(ws, req) {
     return;
   }
   const connectionPtys = new Set();
+  ws._claudesPtys = connectionPtys; // reattach prunes a transferred id from the previous owner's set
 
   // A per-socket error (e.g. an inbound frame exceeding maxPayload —
   // WS_ERR_UNSUPPORTED_MESSAGE_LENGTH — or a mid-stream TCP reset) emits an
@@ -605,7 +606,7 @@ function handleConnection(ws, req) {
         // pty would cross-wire write/kill into another window's session, so refuse.
         if (ptys.has(id)) {
           breadcrumb('create-refused', { id });
-          try { ws.send(JSON.stringify({ type: 'create-refused', id, reason: 'id-in-use' })); } catch { /* ws closed */ }
+          try { ws.send(JSON.stringify({ type: 'create-refused', id, reason: 'id-in-use', sameOwner: ptyOwners.get(id) === ws })); } catch { /* ws closed */ }
           break;
         }
 
@@ -723,6 +724,10 @@ function handleConnection(ws, req) {
           // Detach old listeners
           if (p._dataDisposable) p._dataDisposable.dispose();
           if (p._exitDisposable) p._exitDisposable.dispose();
+
+          // A transferred pty stops counting toward the previous owner's per-connection cap.
+          const prev = ptyOwners.get(id);
+          if (prev && prev !== ws && prev._claudesPtys) prev._claudesPtys.delete(id);
 
           // Re-attach to the new ws
           attachPty(id, p);

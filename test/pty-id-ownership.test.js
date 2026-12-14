@@ -33,8 +33,8 @@ function loadSandbox() {
       const p = {
         pid: 1000 + spawned.length,
         dataCbs: [], exitCbs: [], writes: [], resizes: [], kills: 0,
-        onData(cb) { p.dataCbs.push(cb); return { dispose() {} }; },
-        onExit(cb) { p.exitCbs.push(cb); return { dispose() {} }; },
+        onData(cb) { p.dataCbs.push(cb); return { dispose() { p.dataCbs = p.dataCbs.filter((c) => c !== cb); } }; },
+        onExit(cb) { p.exitCbs.push(cb); return { dispose() { p.exitCbs = p.exitCbs.filter((c) => c !== cb); } }; },
         write(d) { p.writes.push(d); },
         resize(c, r) { p.resizes.push([c, r]); },
         kill() { p.kills++; }
@@ -102,7 +102,7 @@ test('create for a live pty id is refused and leaves the existing pty untouched'
   b.msg({ type: 'create', id: 100003, cmd: 'y' });
   assert.equal(spawned.length, 1, 'no second spawn');
   assert.equal(spawned[0].kills, 0);
-  assert.deepEqual(b.sent.find((m) => m.type === 'create-refused'), { type: 'create-refused', id: 100003, reason: 'id-in-use' });
+  assert.deepEqual(b.sent.find((m) => m.type === 'create-refused'), { type: 'create-refused', id: 100003, reason: 'id-in-use', sameOwner: false });
   assert.ok(crumbs.some((c) => c.op === 'create-refused' && c.f.id === 100003));
 });
 
@@ -151,4 +151,58 @@ test('reattach transfers ownership, and the old connection closing does not orph
   // Owner closing still orphans it.
   b.emit('close');
   assert.equal(vm.runInContext('orphanTimers.has(9)', sandbox), true);
+});
+
+test('create-refused says sameOwner when the requester already owns the id', () => {
+  const { sandbox, spawned } = loadSandbox();
+  const a = connect(sandbox);
+  a.msg({ type: 'create', id: 5, cmd: 'x' });
+  a.msg({ type: 'create', id: 5, cmd: 'x' });
+  assert.equal(spawned.length, 1);
+  assert.deepEqual(a.sent.find((m) => m.type === 'create-refused'), { type: 'create-refused', id: 5, reason: 'id-in-use', sameOwner: true });
+});
+
+test('a transferred pty leaves the previous connection per-connection count', () => {
+  const { sandbox, spawned } = loadSandbox();
+  const a = connect(sandbox);
+  const b = connect(sandbox);
+  const cap = vm.runInContext('MAX_PTYS_PER_CONNECTION', sandbox);
+  for (let i = 1; i <= cap; i++) a.msg({ type: 'create', id: i, cmd: 'x' });
+  assert.equal(spawned.length, cap);
+  a.msg({ type: 'create', id: 9999, cmd: 'x' });
+  assert.equal(spawned.length, cap, 'A is at its cap');
+
+  b.msg({ type: 'reattach', id: 1 });
+  a.msg({ type: 'create', id: 9999, cmd: 'x' });
+  assert.equal(spawned.length, cap + 1, 'A can create again after transferring one');
+});
+
+test('after reattach, pty output goes only to the new owner', () => {
+  const { sandbox, spawned } = loadSandbox();
+  const a = connect(sandbox);
+  const b = connect(sandbox);
+  a.msg({ type: 'create', id: 3, cmd: 'x' });
+  b.msg({ type: 'reattach', id: 3 });
+  a.sent.length = 0; b.sent.length = 0;
+  spawned[0].dataCbs.forEach((cb) => cb('hello'));
+  assert.deepEqual(b.sent.filter((m) => m.type === 'data'), [{ type: 'data', id: 3, data: 'hello' }]);
+  assert.deepEqual(a.sent.filter((m) => m.type === 'data'), []);
+});
+
+test('exit after reattach goes to the new owner and frees the id', () => {
+  const { sandbox, spawned, timers } = loadSandbox();
+  const a = connect(sandbox);
+  const b = connect(sandbox);
+  const c = connect(sandbox);
+  a.msg({ type: 'create', id: 4, cmd: 'x' });
+  b.msg({ type: 'reattach', id: 4 });
+  a.sent.length = 0; b.sent.length = 0;
+  spawned[0].exitCbs.forEach((cb) => cb({ exitCode: 0 }));
+  timers.filter((t) => t.ms === 200 && !t.cleared).forEach((t) => t.fn());
+  assert.equal(b.sent.filter((m) => m.type === 'exit').length, 1);
+  assert.equal(a.sent.filter((m) => m.type === 'exit').length, 0);
+  assert.equal(vm.runInContext('ptyOwners.has(4)', sandbox), false);
+
+  c.msg({ type: 'create', id: 4, cmd: 'y' });
+  assert.equal(spawned.length, 2, 'id is reusable after exit');
 });
