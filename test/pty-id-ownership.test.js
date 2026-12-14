@@ -105,3 +105,28 @@ test('create for a live pty id is refused and leaves the existing pty untouched'
   assert.deepEqual(b.sent.find((m) => m.type === 'create-refused'), { type: 'create-refused', id: 100003, reason: 'id-in-use' });
   assert.ok(crumbs.some((c) => c.op === 'create-refused' && c.f.id === 100003));
 });
+
+test('write, resize and kill from a non-owner are ignored', () => {
+  const { sandbox, spawned, crumbs } = loadSandbox();
+  const a = connect(sandbox);
+  const b = connect(sandbox);
+  a.msg({ type: 'create', id: 7, cmd: 'x' });
+
+  b.msg({ type: 'write', id: 7, data: 'rm -rf' });
+  b.msg({ type: 'resize', id: 7, cols: 50, rows: 20 });
+  b.msg({ type: 'kill', id: 7 });
+  assert.deepEqual(spawned[0].writes, []);
+  assert.deepEqual(spawned[0].resizes, []);
+  assert.equal(spawned[0].kills, 0);
+  assert.ok(crumbs.some((c) => c.op === 'not-owner' && c.f.id === 7 && c.f.op === 'kill'));
+  assert.ok(crumbs.some((c) => c.op === 'not-owner' && c.f.id === 7 && c.f.op === 'resize'));
+  assert.ok(!crumbs.some((c) => c.op === 'not-owner' && c.f.op === 'write'), 'write drops silently');
+
+  // The owner still works.
+  a.msg({ type: 'write', id: 7, data: 'ls' });
+  a.msg({ type: 'resize', id: 7, cols: 50, rows: 20 });
+  assert.deepEqual(spawned[0].writes, ['ls']);
+  assert.deepEqual(spawned[0].resizes, [[50, 20]]);
+  a.msg({ type: 'kill', id: 7 });
+  assert.ok(spawned[0].kills > 0 || crumbs.some((c) => c.op === 'kill'));
+});

@@ -567,6 +567,7 @@ function handleConnection(ws, req) {
       breadcrumb('pty-exit', { id, exitCode });
       if (ptys.get(id) === p) {
         ptys.delete(id);
+        ptyOwners.delete(id);
         connectionPtys.delete(id);
         clearOrphanTimer(id);
         orphanBuffers.delete(id);
@@ -704,6 +705,7 @@ function handleConnection(ws, req) {
         }
 
         ptys.set(id, p);
+        ptyOwners.set(id, ws);
         p._createdAt = Date.now();
         breadcrumb('spawned', { id, pid: p.pid });
         attachPty(id, p);
@@ -724,6 +726,7 @@ function handleConnection(ws, req) {
 
           // Re-attach to the new ws
           attachPty(id, p);
+          ptyOwners.set(id, ws);
 
           // Resize to current terminal dimensions
           if (cols && rows) {
@@ -754,6 +757,7 @@ function handleConnection(ws, req) {
       case 'write': {
         const p = ptys.get(msg.id);
         if (!p) break;
+        if (ptyOwners.get(msg.id) !== ws) break; // hot path: drop silently
         const data = typeof msg.data === 'string' ? msg.data : '';
         if (Buffer.byteLength(data, 'utf8') > MAX_WRITE_BYTES) break;
         try { p.write(data); } catch (err) { console.warn('[pty-server] write on exited pty ignored:', err && err.message); }
@@ -763,6 +767,7 @@ function handleConnection(ws, req) {
       case 'resize': {
         const p = ptys.get(msg.id);
         if (!p) break;
+        if (ptyOwners.get(msg.id) !== ws) { breadcrumb('not-owner', { id: msg.id, op: 'resize' }); break; }
         const safeCols = Math.max(1, Math.min(MAX_COLS, parseInt(msg.cols, 10) || 0));
         const safeRows = Math.max(1, Math.min(MAX_ROWS, parseInt(msg.rows, 10) || 0));
         if (safeCols && safeRows) {
@@ -774,10 +779,13 @@ function handleConnection(ws, req) {
 
       case 'kill': {
         const p = ptys.get(msg.id);
-        if (p) {
+        if (p && ptyOwners.get(msg.id) !== ws) {
+          breadcrumb('not-owner', { id: msg.id, op: 'kill' });
+        } else if (p) {
           breadcrumb('kill', { id: msg.id });
           killPtyTree(p);
           ptys.delete(msg.id);
+          ptyOwners.delete(msg.id);
           connectionPtys.delete(msg.id);
           clearOrphanTimer(msg.id);
           orphanBuffers.delete(msg.id);
@@ -803,6 +811,7 @@ function handleConnection(ws, req) {
             breadcrumb('orphan-kill', { id });
             killPtyTree(pty);
             ptys.delete(id);
+            ptyOwners.delete(id);
           }
           orphanTimers.delete(id);
           orphanBuffers.delete(id);
