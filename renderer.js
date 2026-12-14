@@ -16731,8 +16731,9 @@ function startContextMeterPoll(colId) {
       console.log('[ctx-meter] electronAPI.getSessionContextTokens missing');
       return;
     }
-    window.electronAPI.getSessionContextTokens(lookupCwd, col.sessionId, col.contextSinceMs, col.profileId).then(function (tokens) {
-      console.log('[ctx-meter ' + ts + '] col=' + colId + ' → tokens=' + tokens);
+    window.electronAPI.getSessionContextTokens(lookupCwd, col.sessionId, col.contextSinceMs, col.profileId).then(function (usage) {
+      var tokens = usage ? usage.tokens : null;
+      console.log('[ctx-meter ' + ts + '] col=' + colId + ' → tokens=' + tokens + ' model=' + (usage && usage.model));
       if (tokens == null) {
         showCtxMeterPlaceholder(col, '0');
         return;
@@ -16746,7 +16747,9 @@ function startContextMeterPoll(colId) {
         col.spawnSessionTokens = tokens;
       }
       updateColumnDeltaFromTokens(col, tokens);
-      var modelKey = col.model || 'sonnet';
+      // The model that actually answered (survives /model switches); the spawn model is only a fallback.
+      // A spawn model carrying [1m] asked for the 1M window, which the transcript's model id never shows.
+      var modelKey = (col.model && /\[1m\]/i.test(col.model)) ? col.model : ((usage && usage.model) || col.model || 'sonnet');
       var limit = CTX_LIMIT_CACHE.get(modelKey);
       // Endpoint-aware: if this column is on a local-endpoint preset that
       // declares a context window, use that as the limit. Beats the global pref.

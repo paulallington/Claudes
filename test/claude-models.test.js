@@ -62,6 +62,11 @@ test('claude-fable-5 classifies as fable, not opus or sonnet', () => {
   assert.strictEqual(familyOf('claude-fable-5'), 'fable');
 });
 
+test('contextWindowFor: a dated id resolves to its catalogue entry', () => {
+  assert.strictEqual(contextWindowFor('claude-haiku-4-5-20251001'), 200000);
+  assert.strictEqual(contextWindowFor('claude-opus-5-20261201'), 1000000);
+});
+
 test('contextWindowFor: haiku-4-5 is 200000, opus-5 is 1000000', () => {
   assert.strictEqual(contextWindowFor('claude-haiku-4-5'), 200000);
   assert.strictEqual(contextWindowFor('claude-opus-5'), 1000000);
