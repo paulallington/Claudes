@@ -117,6 +117,7 @@ the testable core lives in `lib/`.
 | Headroom proxy | `docs/claude/headroom.md` |
 | Codex columns | `docs/claude/codex-columns.md` |
 | Codex watcher popout | `docs/claude/codex-watcher.md` |
+| Codex parity gaps (what Codex columns lack) | `docs/claude/codex-parity.md` |
 | MCP inheritance, connectors | `docs/claude/mcp-inheritance.md` |
 | Subscription profiles | `docs/claude/profiles.md` |
 | Project config, sessions.json | `docs/claude/project-config.md` |
