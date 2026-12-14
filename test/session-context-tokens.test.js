@@ -217,12 +217,18 @@ test('lastAssistantUsage returns tokens and the model from the same line', () =>
   fs.unlinkSync(p);
 });
 
-test('lastAssistantUsage: <synthetic> or a missing model gives a null model', () => {
-  const a = tmpFile([withModel(5, '<synthetic>')]);
-  assert.deepStrictEqual(lastAssistantUsage(a), { tokens: 5, model: null });
+test('lastAssistantUsage: a missing model gives a null model', () => {
   const b = tmpFile([usageLine(7)]);
   assert.deepStrictEqual(lastAssistantUsage(b), { tokens: 7, model: null });
-  fs.unlinkSync(a); fs.unlinkSync(b);
+  fs.unlinkSync(b);
+});
+
+test('lastAssistantUsage skips <synthetic> lines for tokens and model', () => {
+  const p = tmpFile([withModel(50, 'claude-opus-5-5'), withModel(0, '<synthetic>')]);
+  assert.deepStrictEqual(lastAssistantUsage(p), { tokens: 50, model: 'claude-opus-5-5' });
+  const only = tmpFile([withModel(5, '<synthetic>')]);
+  assert.strictEqual(lastAssistantUsage(only), null);
+  fs.unlinkSync(p); fs.unlinkSync(only);
 });
 
 test('lastAssistantUsage: sinceMs filtering and missing files behave as for tokens', () => {

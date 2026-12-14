@@ -16748,7 +16748,8 @@ function startContextMeterPoll(colId) {
       }
       updateColumnDeltaFromTokens(col, tokens);
       // The model that actually answered (survives /model switches); the spawn model is only a fallback.
-      var modelKey = (usage && usage.model) || col.model || 'sonnet';
+      // A spawn model carrying [1m] asked for the 1M window, which the transcript's model id never shows.
+      var modelKey = (col.model && /\[1m\]/i.test(col.model)) ? col.model : ((usage && usage.model) || col.model || 'sonnet');
       var limit = CTX_LIMIT_CACHE.get(modelKey);
       // Endpoint-aware: if this column is on a local-endpoint preset that
       // declares a context window, use that as the limit. Beats the global pref.
