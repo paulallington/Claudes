@@ -12540,7 +12540,7 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       }
     }
     if (event.matcher === 'idle_prompt' || event.matcher === 'permission_prompt') {
-      setActivity(colId, 'waiting');
+      setColumnActivity(colId, 'waiting');
     }
     // Any incoming event for this column supersedes a pending post-tool
     // transition — keeps tool chains from flashing 'thinking' between tools.
