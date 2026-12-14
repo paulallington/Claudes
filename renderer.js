@@ -1671,7 +1671,7 @@ function updateActivityIndicator(id) {
   } else if (col.activityState === 'attention') {
     dot.classList.add('activity-attention');
     dot.title = 'Needs attention';
-  } else if (col.activityState === 'idle') {
+  } else if (col.activityState === 'idle' || col.activityState === 'waiting') {
     dot.classList.add('activity-idle');
     dot.title = 'Idle';
   } else {
@@ -12539,8 +12539,12 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
         window.electronAPI.clawdStopTail(colId);
       }
     }
-    if (event.matcher === 'idle_prompt' || event.matcher === 'permission_prompt') {
-      setColumnActivity(colId, 'waiting');
+    // Claude Code sends the Notification subtype as notification_type.
+    var notifType = event.notification_type || event.matcher || '';
+    if (notifType === 'idle_prompt' || notifType === 'permission_prompt') {
+      // Only end a working spell: never clear an attention state already set.
+      if (col && col.activityState === 'working') setColumnActivity(colId, 'waiting');
+      if (notifType === 'permission_prompt') notifyAttentionNeeded(colId);
     }
     // Any incoming event for this column supersedes a pending post-tool
     // transition — keeps tool chains from flashing 'thinking' between tools.
@@ -12571,8 +12575,8 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       if (sidMatchesColumn) animId = 'idle';
     }
     else if (evtName === 'Notification') {
-      if (event.matcher === 'permission_prompt') animId = 'confused';
-      else if (event.matcher === 'idle_prompt') animId = 'idle';
+      if (notifType === 'permission_prompt') animId = 'confused';
+      else if (notifType === 'idle_prompt') animId = 'idle';
     }
     else if (evtName === 'SessionEnd') {
       if (sidMatchesColumn) animId = 'disconnected';
@@ -12582,7 +12586,7 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
         col: colId,
         event: evtName + (sidMatchesColumn ? '' : ' (cwd)'),
         tool: event.tool_name || '',
-        matcher: event.matcher || '',
+        matcher: notifType,
         anim: animId,
       });
     }
