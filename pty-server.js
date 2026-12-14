@@ -798,6 +798,9 @@ function handleConnection(ws, req) {
   ws.on('close', () => {
     // Don't kill ptys — orphan them with a grace period so the renderer can reattach
     for (const id of connectionPtys) {
+      // A pty transferred to another connection (reattach) is no longer ours to
+      // orphan; starting its grace timer would kill the new owner's pty later.
+      if (ptyOwners.get(id) !== ws) continue;
       const p = ptys.get(id);
       if (p) {
         // Start buffering output (don't overwrite if handler already started buffering)

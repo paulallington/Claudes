@@ -130,3 +130,25 @@ test('write, resize and kill from a non-owner are ignored', () => {
   a.msg({ type: 'kill', id: 7 });
   assert.ok(spawned[0].kills > 0 || crumbs.some((c) => c.op === 'kill'));
 });
+
+test('reattach transfers ownership, and the old connection closing does not orphan the pty', () => {
+  const { sandbox, spawned, timers } = loadSandbox();
+  const a = connect(sandbox);
+  const b = connect(sandbox);
+  a.msg({ type: 'create', id: 9, cmd: 'x' });
+  b.msg({ type: 'reattach', id: 9 });
+  assert.ok(b.sent.some((m) => m.type === 'reattached'));
+
+  a.msg({ type: 'write', id: 9, data: 'old' });
+  b.msg({ type: 'write', id: 9, data: 'new' });
+  assert.deepEqual(spawned[0].writes, ['new']);
+
+  const before = timers.length;
+  a.emit('close');
+  assert.equal(timers.length, before, 'no orphan grace timer started');
+  assert.equal(vm.runInContext('orphanBuffers.has(9) || orphanTimers.has(9)', sandbox), false);
+
+  // Owner closing still orphans it.
+  b.emit('close');
+  assert.equal(vm.runInContext('orphanTimers.has(9)', sandbox), true);
+});
