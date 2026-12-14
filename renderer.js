@@ -531,11 +531,18 @@ if (window.electronAPI && window.electronAPI.onProfilesUpdated) {
 }
 
 
-// Each window has its own counter for new column/pty ids. Give popouts a high
-// offset so they can't collide with main when both windows spawn after a
-// transfer. Reattached ids from a transfer bump the counter above themselves
-// in addColumn; this just sets the initial floor.
+// Main hands out every new column/pty id (one counter for all windows, since
+// they share the pty-server). globalColumnId only records the last id this
+// window assigned (read right after addColumn); a reattached id bumps it too.
 var globalColumnId = 0;
+function allocateColumnId() {
+  var id;
+  try { id = window.electronAPI.allocateColumnId(); } catch (e) { id = null; }
+  // No local fallback: it could equal main's next id and recreate the collision in this window.
+  if (!(Number.isInteger(id) && id > 0)) throw new Error('Could not get a column id from the main process');
+  globalColumnId = id;
+  return id;
+}
 var globalRowId = 0;
 var ws = null;
 
@@ -636,8 +643,6 @@ var popoutProjectKey = null;
       popoutMode = true;
       popoutProjectKey = params.get('projectKey');
       document.body.classList.add('mode-popout');
-      // Separate id space from main to avoid post-transfer collisions on pty-server.
-      globalColumnId = 100000;
     }
   } catch {}
 })();
@@ -1306,6 +1311,18 @@ function connectWS() {
         setColumnActivity(msg.id, 'exited');
         // Refresh run configs to update stop/restart controls
         if (col2.cmd) setTimeout(refreshRunConfigs, 300);
+      }
+    } else if (msg.type === 'create-refused') {
+      // sameOwner: this column is already attached to its live pty on this socket
+      // (a deferred respawn racing a wake-up reattach sent a duplicate create).
+      // Otherwise the id belongs to another window's pty: drop the column without
+      // a kill so it can never kill, transfer or reattach onto that pty.
+      var colR = allColumns.get(msg.id);
+      if (colR && !msg.sameOwner) {
+        var keyR = colR.projectKey, wsR = colR.workspaceId;
+        disposeColumnLocalOnly(msg.id);
+        persistSessions(keyR, wsR);
+        showToast('A new column couldn\'t start because its number was already in use. Spawn it again.');
       }
     } else if (msg.type === 'reattach-failed') {
       // Pty died during sleep — auto-respawn with --resume if we have a session,
@@ -4524,7 +4541,7 @@ function restoreSessions(projectPath, workspaceId) {
           var mBuilt = await buildResumeForEntry(ment, minRowOpts);
           addColumn(mBuilt.resumeArgs, null, mBuilt.resumeRowOpts);
         }
-        // addColumn assigns id = ++globalColumnId and registers it synchronously.
+        // addColumn assigns id = allocateColumnId() and registers it synchronously.
         var newId = globalColumnId;
         minimizeColumn(newId);
         var mc = allColumns.get(newId);
@@ -5569,6 +5586,14 @@ function addColumn(args, targetRow, opts) {
 
   var state = getActiveState();
   if (!state) return;
+  // Allocate first: a throw here must leave no row, page or hint change behind.
+  var id;
+  if (opts.reattachPtyId != null) {
+    id = opts.reattachPtyId;
+    if (id > globalColumnId) globalColumnId = id;
+  } else {
+    id = allocateColumnId();
+  }
   // A column the user spawns belongs on screen, so it takes over from the
   // automation page. Restore and transfer paths add columns on their own
   // schedule (possibly after the user opened a page) and pass keepAutomationPage.
@@ -5582,14 +5607,6 @@ function addColumn(args, targetRow, opts) {
   var row = targetRow || getActiveRow(state);
   if (!row) {
     row = addRowToProject(state);
-  }
-
-  var id;
-  if (opts.reattachPtyId != null) {
-    id = opts.reattachPtyId;
-    if (id > globalColumnId) globalColumnId = id;
-  } else {
-    id = ++globalColumnId;
   }
 
   // Add column resize handle if there are existing columns in this row
@@ -6619,10 +6636,10 @@ function addDiffColumn(diffData, opts) {
     return;
   }
 
+  var id = allocateColumnId(); // before any row/DOM change so a throw leaves nothing half-built
   var row = getActiveRow(state);
   if (!row) row = addRowToProject(state);
 
-  var id = ++globalColumnId;
   var col = document.createElement('div');
   col.className = 'column diff-column';
   col.id = 'col-' + id;

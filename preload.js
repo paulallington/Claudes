@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onOsThemeChanged: (callback) => ipcRenderer.on('theme:osChanged', (_, isDark) => callback(isDark)),
   getStartWithOS: () => ipcRenderer.invoke('app:getStartWithOS'),
   setStartWithOS: (enabled) => ipcRenderer.invoke('app:setStartWithOS', enabled),
+  allocateColumnId: () => ipcRenderer.sendSync('column:allocateId'),
   getPtyPort: () => ipcRenderer.invoke('pty:getPort'),
   getPtyAuthToken: () => ipcRenderer.invoke('pty:getAuthToken'),
   flashFrame: () => ipcRenderer.invoke('window:flashFrame'),

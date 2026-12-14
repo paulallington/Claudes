@@ -127,6 +127,7 @@ delete process.env[CODEX_BRIDGE_REMOTE_ENV_NAME];
 // page could `new WebSocket('ws://127.0.0.1:<port>')` and spawn processes.
 const AUTH_PROTOCOL_PREFIX = 'claudes-auth-';
 const ptys = new Map();
+const ptyOwners = new Map();         // id -> ws connection that owns the pty (only the owner may write/resize/kill)
 const orphanTimers = new Map();      // id -> timeout handle for grace period cleanup
 const orphanBuffers = new Map();     // id -> { chunks: string[], bytes: number } buffered while disconnected
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000; // 24h — survive long laptop-lid closes
@@ -513,6 +514,7 @@ function handleConnection(ws, req) {
     return;
   }
   const connectionPtys = new Set();
+  ws._claudesPtys = connectionPtys; // reattach prunes a transferred id from the previous owner's set
 
   // A per-socket error (e.g. an inbound frame exceeding maxPayload —
   // WS_ERR_UNSUPPORTED_MESSAGE_LENGTH — or a mid-stream TCP reset) emits an
@@ -566,6 +568,7 @@ function handleConnection(ws, req) {
       breadcrumb('pty-exit', { id, exitCode });
       if (ptys.get(id) === p) {
         ptys.delete(id);
+        ptyOwners.delete(id);
         connectionPtys.delete(id);
         clearOrphanTimer(id);
         orphanBuffers.delete(id);
@@ -598,6 +601,14 @@ function handleConnection(ws, req) {
     switch (msg.type) {
       case 'create': {
         const { id, cols, rows, cwd, args, cmd, env, spawnTicket } = msg;
+
+        // Window-local id counters can collide across windows. Replacing a live
+        // pty would cross-wire write/kill into another window's session, so refuse.
+        if (ptys.has(id)) {
+          breadcrumb('create-refused', { id });
+          try { ws.send(JSON.stringify({ type: 'create-refused', id, reason: 'id-in-use', sameOwner: ptyOwners.get(id) === ws })); } catch { /* ws closed */ }
+          break;
+        }
 
         // Reject if global or per-connection caps would be exceeded. Without
         // these, an authenticated peer can fork-bomb the host by looping
@@ -695,6 +706,7 @@ function handleConnection(ws, req) {
         }
 
         ptys.set(id, p);
+        ptyOwners.set(id, ws);
         p._createdAt = Date.now();
         breadcrumb('spawned', { id, pid: p.pid });
         attachPty(id, p);
@@ -713,8 +725,13 @@ function handleConnection(ws, req) {
           if (p._dataDisposable) p._dataDisposable.dispose();
           if (p._exitDisposable) p._exitDisposable.dispose();
 
+          // A transferred pty stops counting toward the previous owner's per-connection cap.
+          const prev = ptyOwners.get(id);
+          if (prev && prev !== ws && prev._claudesPtys) prev._claudesPtys.delete(id);
+
           // Re-attach to the new ws
           attachPty(id, p);
+          ptyOwners.set(id, ws);
 
           // Resize to current terminal dimensions
           if (cols && rows) {
@@ -745,6 +762,7 @@ function handleConnection(ws, req) {
       case 'write': {
         const p = ptys.get(msg.id);
         if (!p) break;
+        if (ptyOwners.get(msg.id) !== ws) break; // hot path: drop silently
         const data = typeof msg.data === 'string' ? msg.data : '';
         if (Buffer.byteLength(data, 'utf8') > MAX_WRITE_BYTES) break;
         try { p.write(data); } catch (err) { console.warn('[pty-server] write on exited pty ignored:', err && err.message); }
@@ -754,6 +772,7 @@ function handleConnection(ws, req) {
       case 'resize': {
         const p = ptys.get(msg.id);
         if (!p) break;
+        if (ptyOwners.get(msg.id) !== ws) { breadcrumb('not-owner', { id: msg.id, op: 'resize' }); break; }
         const safeCols = Math.max(1, Math.min(MAX_COLS, parseInt(msg.cols, 10) || 0));
         const safeRows = Math.max(1, Math.min(MAX_ROWS, parseInt(msg.rows, 10) || 0));
         if (safeCols && safeRows) {
@@ -765,10 +784,13 @@ function handleConnection(ws, req) {
 
       case 'kill': {
         const p = ptys.get(msg.id);
-        if (p) {
+        if (p && ptyOwners.get(msg.id) !== ws) {
+          breadcrumb('not-owner', { id: msg.id, op: 'kill' });
+        } else if (p) {
           breadcrumb('kill', { id: msg.id });
           killPtyTree(p);
           ptys.delete(msg.id);
+          ptyOwners.delete(msg.id);
           connectionPtys.delete(msg.id);
           clearOrphanTimer(msg.id);
           orphanBuffers.delete(msg.id);
@@ -781,6 +803,9 @@ function handleConnection(ws, req) {
   ws.on('close', () => {
     // Don't kill ptys — orphan them with a grace period so the renderer can reattach
     for (const id of connectionPtys) {
+      // A pty transferred to another connection (reattach) is no longer ours to
+      // orphan; starting its grace timer would kill the new owner's pty later.
+      if (ptyOwners.get(id) !== ws) continue;
       const p = ptys.get(id);
       if (p) {
         // Start buffering output (don't overwrite if handler already started buffering)
@@ -794,6 +819,7 @@ function handleConnection(ws, req) {
             breadcrumb('orphan-kill', { id });
             killPtyTree(pty);
             ptys.delete(id);
+            ptyOwners.delete(id);
           }
           orphanTimers.delete(id);
           orphanBuffers.delete(id);
