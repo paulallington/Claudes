@@ -9742,6 +9742,8 @@ function spawnInteractiveScheduled(prompt, cwd, opts) {
         const clean = stripAnsiTui(buffer);
         if (/:::loop-result\s*\n[\s\S]*?\n\s*:::loop-result/.test(clean)) markerSeenAt = Date.now();
       }
+    } else if (msg.type === 'create-refused') {
+      finish({ status: 'error', output: '', lastError: 'pty-server refused the session id' });
     } else if (msg.type === 'exit') {
       // Interactive sessions shouldn't self-exit, but if it does, capture + finish.
       finish({ status: 'completed', output: capTail(denoiseInteractive(buffer), 8000), parsed: parseAgentResult(stripAnsiTui(buffer)) });
