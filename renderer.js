@@ -532,13 +532,14 @@ if (window.electronAPI && window.electronAPI.onProfilesUpdated) {
 
 
 // Main hands out every new column/pty id (one counter for all windows, since
-// they share the pty-server). globalColumnId holds the last id assigned and is
-// only the local fallback if the IPC call fails; popouts floor it at 100000.
+// they share the pty-server). globalColumnId only records the last id this
+// window assigned (read right after addColumn); a reattached id bumps it too.
 var globalColumnId = 0;
 function allocateColumnId() {
   var id;
   try { id = window.electronAPI.allocateColumnId(); } catch (e) { id = null; }
-  if (!(Number.isInteger(id) && id > 0)) id = globalColumnId + 1;
+  // No local fallback: it could equal main's next id and recreate the collision in this window.
+  if (!(Number.isInteger(id) && id > 0)) throw new Error('Could not get a column id from the main process');
   globalColumnId = id;
   return id;
 }
@@ -642,8 +643,6 @@ var popoutProjectKey = null;
       popoutMode = true;
       popoutProjectKey = params.get('projectKey');
       document.body.classList.add('mode-popout');
-      // Fallback floor only: main allocates ids, this keeps local fallback ids clear of main's low range.
-      globalColumnId = 100000;
     }
   } catch {}
 })();
@@ -1314,11 +1313,16 @@ function connectWS() {
         if (col2.cmd) setTimeout(refreshRunConfigs, 300);
       }
     } else if (msg.type === 'create-refused') {
-      // Id already owned by another terminal. No exit overlay: its Respawn would hit the same refusal.
+      // sameOwner: this column is already attached to its live pty on this socket
+      // (a deferred respawn racing a wake-up reattach sent a duplicate create).
+      // Otherwise the id belongs to another window's pty: drop the column without
+      // a kill so it can never kill, transfer or reattach onto that pty.
       var colR = allColumns.get(msg.id);
-      if (colR) {
-        colR.terminal.write('\r\n\x1b[31mClaudes couldn\'t start this column: its number is already in use by another terminal. Kill it and spawn a new one.\x1b[0m\r\n');
-        setColumnActivity(msg.id, 'exited');
+      if (colR && !msg.sameOwner) {
+        var keyR = colR.projectKey, wsR = colR.workspaceId;
+        disposeColumnLocalOnly(msg.id);
+        persistSessions(keyR, wsR);
+        showToast('A new column couldn\'t start because its number was already in use. Spawn it again.');
       }
     } else if (msg.type === 'reattach-failed') {
       // Pty died during sleep — auto-respawn with --resume if we have a session,
@@ -5582,6 +5586,14 @@ function addColumn(args, targetRow, opts) {
 
   var state = getActiveState();
   if (!state) return;
+  // Allocate first: a throw here must leave no row, page or hint change behind.
+  var id;
+  if (opts.reattachPtyId != null) {
+    id = opts.reattachPtyId;
+    if (id > globalColumnId) globalColumnId = id;
+  } else {
+    id = allocateColumnId();
+  }
   // A column the user spawns belongs on screen, so it takes over from the
   // automation page. Restore and transfer paths add columns on their own
   // schedule (possibly after the user opened a page) and pass keepAutomationPage.
@@ -5595,14 +5607,6 @@ function addColumn(args, targetRow, opts) {
   var row = targetRow || getActiveRow(state);
   if (!row) {
     row = addRowToProject(state);
-  }
-
-  var id;
-  if (opts.reattachPtyId != null) {
-    id = opts.reattachPtyId;
-    if (id > globalColumnId) globalColumnId = id;
-  } else {
-    id = allocateColumnId();
   }
 
   // Add column resize handle if there are existing columns in this row
@@ -6632,10 +6636,10 @@ function addDiffColumn(diffData, opts) {
     return;
   }
 
+  var id = allocateColumnId(); // before any row/DOM change so a throw leaves nothing half-built
   var row = getActiveRow(state);
   if (!row) row = addRowToProject(state);
 
-  var id = allocateColumnId();
   var col = document.createElement('div');
   col.className = 'column diff-column';
   col.id = 'col-' + id;
