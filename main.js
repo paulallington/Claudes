@@ -4737,7 +4737,7 @@ ipcMain.handle('usage:getCodexLimits', async (_event, force) => {
 const { fuzzyRank } = require('./lib/fuzzy-rank');
 ipcMain.handle('palette:rank', (_event, items, query) => fuzzyRank(items, query, x => x.label));
 
-const { lastAssistantContextTokens, modelContextLimit, sampleAndResetReadStats } = require('./lib/session-context-tokens');
+const { lastAssistantUsage, modelContextLimit, sampleAndResetReadStats } = require('./lib/session-context-tokens');
 
 // One-shot read of the live context-token count for a session.
 // Renderer calls this every ~10s while a Claude column is live.
@@ -4752,7 +4752,7 @@ ipcMain.handle('session:contextTokens', (_event, projectPath, sessionId, sinceMs
   // invocations and bytes read are tracked inside the lib and sampled by
   // perfSample below, so we can see cache effectiveness in the perf line.
   incrPerfCtxRead();
-  return lastAssistantContextTokens(filePath, sinceMs);
+  return lastAssistantUsage(filePath, sinceMs);
 });
 
 ipcMain.handle('session:modelContextLimit', (_event, model) => modelContextLimit(model));

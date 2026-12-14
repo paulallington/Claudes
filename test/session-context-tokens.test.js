@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const { lastAssistantContextTokens, modelContextLimit, sampleAndResetReadStats } = require('../lib/session-context-tokens');
+const { lastAssistantUsage, lastAssistantContextTokens, modelContextLimit, sampleAndResetReadStats } = require('../lib/session-context-tokens');
 
 function tmpFile(lines) {
   const p = path.join(os.tmpdir(), 'ctxtok-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.jsonl');
@@ -207,4 +207,30 @@ test('modelContextLimit returns the safe default for null/undefined/unknown', ()
   assert.strictEqual(modelContextLimit(null), 200000);
   assert.strictEqual(modelContextLimit(undefined), 200000);
   assert.strictEqual(modelContextLimit('gpt-4'), 200000);
+});
+
+const withModel = (n, model, extra) => Object.assign({ type: 'assistant', message: { model, usage: { input_tokens: n } } }, extra || {});
+
+test('lastAssistantUsage returns tokens and the model from the same line', () => {
+  const p = tmpFile([withModel(10, 'claude-sonnet-5-5'), withModel(90, 'claude-opus-5-5')]);
+  assert.deepStrictEqual(lastAssistantUsage(p), { tokens: 90, model: 'claude-opus-5-5' });
+  fs.unlinkSync(p);
+});
+
+test('lastAssistantUsage: <synthetic> or a missing model gives a null model', () => {
+  const a = tmpFile([withModel(5, '<synthetic>')]);
+  assert.deepStrictEqual(lastAssistantUsage(a), { tokens: 5, model: null });
+  const b = tmpFile([usageLine(7)]);
+  assert.deepStrictEqual(lastAssistantUsage(b), { tokens: 7, model: null });
+  fs.unlinkSync(a); fs.unlinkSync(b);
+});
+
+test('lastAssistantUsage: sinceMs filtering and missing files behave as for tokens', () => {
+  const old = withModel(900, 'claude-old', { timestamp: '2026-01-01T00:00:00Z' });
+  const fresh = withModel(40, 'claude-opus-5-5', { timestamp: '2026-03-01T00:00:00Z' });
+  const p = tmpFile([old, fresh]);
+  assert.deepStrictEqual(lastAssistantUsage(p, Date.parse('2026-02-01T00:00:00Z')), { tokens: 40, model: 'claude-opus-5-5' });
+  assert.strictEqual(lastAssistantUsage(p, Date.parse('2026-04-01T00:00:00Z')), null);
+  assert.strictEqual(lastAssistantUsage('/no/such/file.jsonl'), null);
+  fs.unlinkSync(p);
 });
