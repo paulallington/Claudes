@@ -531,11 +531,17 @@ if (window.electronAPI && window.electronAPI.onProfilesUpdated) {
 }
 
 
-// Each window has its own counter for new column/pty ids. Give popouts a high
-// offset so they can't collide with main when both windows spawn after a
-// transfer. Reattached ids from a transfer bump the counter above themselves
-// in addColumn; this just sets the initial floor.
+// Main hands out every new column/pty id (one counter for all windows, since
+// they share the pty-server). globalColumnId holds the last id assigned and is
+// only the local fallback if the IPC call fails; popouts floor it at 100000.
 var globalColumnId = 0;
+function allocateColumnId() {
+  var id;
+  try { id = window.electronAPI.allocateColumnId(); } catch (e) { id = null; }
+  if (!(Number.isInteger(id) && id > 0)) id = globalColumnId + 1;
+  globalColumnId = id;
+  return id;
+}
 var globalRowId = 0;
 var ws = null;
 
@@ -636,7 +642,7 @@ var popoutProjectKey = null;
       popoutMode = true;
       popoutProjectKey = params.get('projectKey');
       document.body.classList.add('mode-popout');
-      // Separate id space from main to avoid post-transfer collisions on pty-server.
+      // Fallback floor only: main allocates ids, this keeps local fallback ids clear of main's low range.
       globalColumnId = 100000;
     }
   } catch {}
@@ -1306,6 +1312,13 @@ function connectWS() {
         setColumnActivity(msg.id, 'exited');
         // Refresh run configs to update stop/restart controls
         if (col2.cmd) setTimeout(refreshRunConfigs, 300);
+      }
+    } else if (msg.type === 'create-refused') {
+      // Id already owned by another terminal. No exit overlay: its Respawn would hit the same refusal.
+      var colR = allColumns.get(msg.id);
+      if (colR) {
+        colR.terminal.write('\r\n\x1b[31mClaudes couldn\'t start this column: its number is already in use by another terminal. Kill it and spawn a new one.\x1b[0m\r\n');
+        setColumnActivity(msg.id, 'exited');
       }
     } else if (msg.type === 'reattach-failed') {
       // Pty died during sleep — auto-respawn with --resume if we have a session,
@@ -4524,7 +4537,7 @@ function restoreSessions(projectPath, workspaceId) {
           var mBuilt = await buildResumeForEntry(ment, minRowOpts);
           addColumn(mBuilt.resumeArgs, null, mBuilt.resumeRowOpts);
         }
-        // addColumn assigns id = ++globalColumnId and registers it synchronously.
+        // addColumn assigns id = allocateColumnId() and registers it synchronously.
         var newId = globalColumnId;
         minimizeColumn(newId);
         var mc = allColumns.get(newId);
@@ -5589,7 +5602,7 @@ function addColumn(args, targetRow, opts) {
     id = opts.reattachPtyId;
     if (id > globalColumnId) globalColumnId = id;
   } else {
-    id = ++globalColumnId;
+    id = allocateColumnId();
   }
 
   // Add column resize handle if there are existing columns in this row
@@ -6622,7 +6635,7 @@ function addDiffColumn(diffData, opts) {
   var row = getActiveRow(state);
   if (!row) row = addRowToProject(state);
 
-  var id = ++globalColumnId;
+  var id = allocateColumnId();
   var col = document.createElement('div');
   col.className = 'column diff-column';
   col.id = 'col-' + id;

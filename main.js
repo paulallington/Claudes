@@ -26,6 +26,7 @@ const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
 const { planPtyServerRestart, WINDOW_MS: PTY_RESTART_WINDOW_MS } = require('./lib/pty-restart-policy');
 const WorkspaceScrub = require('./lib/workspace-scrub');
+const { createColumnIdAllocator } = require('./lib/column-id-allocator');
 const { buildTtsRequest, buildVoicesRequest } = require('./lib/voice-request');
 const { normalizeVoiceSettings, redactVoiceSettings } = require('./lib/voice-settings');
 const { extractSpeakableText, lastAssistantUuid, splitSentences } = require('./lib/voice-text');
@@ -5997,6 +5998,10 @@ ipcMain.handle('hooks:disconnect', () => {
     return { ok: false, error: String(err && err.message || err) };
   }
 });
+// One id counter for every window: they share the pty-server, so per-window
+// counters collided. Sync so addColumn can use the id immediately.
+const columnIdAllocator = createColumnIdAllocator();
+ipcMain.on('column:allocateId', (event) => { event.returnValue = columnIdAllocator.next(); });
 ipcMain.handle('pty:getPort', () => ptyActualPort);
 ipcMain.handle('pty:getAuthToken', () => PTY_AUTH_TOKEN);
 
