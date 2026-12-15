@@ -1392,7 +1392,9 @@ function startPtyServer() {
           'Node.js not found',
           `Claudes needs Node.js to run its terminal server, but couldn't find a "node" binary.\n\n` +
           `Tried: ${nodePath}\n\n` +
-          `Install Node.js (e.g. via Homebrew: "brew install node") and relaunch Claudes.`
+          (process.platform === 'darwin'
+            ? `Install Node.js (for example with Homebrew: "brew install node") and relaunch Claudes.`
+            : `Install Node.js from https://nodejs.org and relaunch Claudes.`)
         );
       } else {
         dialog.showErrorBox('Failed to start terminal server', String(err && err.message || err));
@@ -2781,6 +2783,116 @@ ipcMain.handle('attachments:scanSession', (event, projectPath, sessionId, profil
   }
   return queueScanSession(() => scanSessionForAttachments(projectPath, sessionId, profileId));
 });
+
+// Images the user pasted or dropped into a Claude prompt exist only as base64
+// inside the transcript. Copy each one to ~/.claudes/pasted-images/<session>/
+// so the attachment strip can show it like any other image file. CONFIG_DIR is
+// already an allowed root, so attachments:readImage reads these without any
+// change to its guard.
+const PastedImages = require('./lib/pasted-images');
+const PASTED_IMAGES_DIR = path.join(CONFIG_DIR, 'pasted-images');
+const PASTED_SCAN_CHUNK = 1024 * 1024;
+const PASTED_MAX_LINE = 64 * 1024 * 1024;
+const PASTED_KEEP_DAYS = 30;
+const USER_LINE_MARK = Buffer.from('"type":"user"');
+const IMAGE_BLOCK_MARK = Buffer.from('"type":"image"');
+
+// Reads the transcript from `fromOffset` to its current end and returns the
+// pasted images found as strip records, plus the offset just past the last
+// complete line, so the next call reads only what was appended. A shorter
+// file than the offset means it was replaced: start again from 0.
+async function scanPastedImages(projectPath, sessionId, profileId, fromOffset) {
+  const jsonlPath = path.join(claudeRootFor(profileId), 'projects', projectPathToClaudeKey(projectPath), sessionId + '.jsonl');
+  let fh;
+  try { fh = await fs.promises.open(jsonlPath, 'r'); } catch { return { ok: false, error: 'read failed' }; }
+  const records = [];
+  let start = 0;
+  let consumed = 0;
+  try {
+    const size = (await fh.stat()).size;
+    start = (Number.isInteger(fromOffset) && fromOffset >= 0 && fromOffset <= size) ? fromOffset : 0;
+    const outDir = path.join(PASTED_IMAGES_DIR, sessionId);
+    let pending = [];
+    let pendingLen = 0;
+    let skipping = false; // inside a line longer than PASTED_MAX_LINE
+    let pos = start;
+    const handleLine = async (buf) => {
+      if (buf.indexOf(USER_LINE_MARK) === -1 || buf.indexOf(IMAGE_BLOCK_MARK) === -1) return;
+      const found = PastedImages.extractPastedImages(buf.toString('utf8'));
+      if (!found) return;
+      const files = [];
+      for (const im of found.images) {
+        if (PastedImages.decodedSize(im.data) > 8 * 1024 * 1024) continue; // over the readImage cap
+        const filePath = path.join(outDir, PastedImages.cacheFileName(found.uuid, im.index, im.ext));
+        try {
+          await fs.promises.mkdir(outDir, { recursive: true });
+          await fs.promises.writeFile(filePath, Buffer.from(im.data, 'base64'), { flag: 'wx' });
+        } catch (err) {
+          if (!err || err.code !== 'EEXIST') continue;
+        }
+        files.push({ path: filePath, name: im.label, ext: im.ext, kind: 'image' });
+      }
+      if (!files.length) return;
+      // Keeps the folder's age current for prunePastedImages while it is in use.
+      try { const now = new Date(); await fs.promises.utimes(outDir, now, now); } catch { /* ignore */ }
+      records.push({ toolUseId: null, caption: found.caption, timestamp: found.timestamp, source: 'pasted', files });
+      if (records.length > SCAN_SESSION_MAX_ATTACHMENTS) records.shift();
+    };
+    while (pos < size) {
+      const len = Math.min(PASTED_SCAN_CHUNK, size - pos);
+      const chunk = Buffer.alloc(len);
+      const { bytesRead } = await fh.read(chunk, 0, len, pos);
+      if (!bytesRead) break;
+      let from = 0;
+      let nl;
+      while ((nl = chunk.indexOf(0x0a, from)) !== -1 && nl < bytesRead) {
+        if (!skipping) {
+          pending.push(chunk.subarray(from, nl));
+          await handleLine(pending.length === 1 ? pending[0] : Buffer.concat(pending));
+        }
+        pending = []; pendingLen = 0; skipping = false;
+        consumed = pos + nl + 1 - start;
+        from = nl + 1;
+      }
+      if (from < bytesRead && !skipping) {
+        pending.push(chunk.subarray(from, bytesRead));
+        pendingLen += bytesRead - from;
+        if (pendingLen > PASTED_MAX_LINE) { pending = []; pendingLen = 0; skipping = true; }
+      }
+      pos += bytesRead;
+    }
+  } catch {
+    return { ok: false, error: 'read failed' };
+  } finally {
+    try { await fh.close(); } catch { /* ignore */ }
+  }
+  return { ok: true, records, nextOffset: start + consumed };
+}
+
+ipcMain.handle('attachments:scanPastedImages', (event, projectPath, sessionId, profileId, fromOffset) => {
+  if (!projectPath || typeof projectPath !== 'string' || typeof sessionId !== 'string' || !/^[A-Za-z0-9-]+$/.test(sessionId)) {
+    return Promise.resolve({ ok: false, error: 'invalid session' });
+  }
+  return queueScanSession(() => scanPastedImages(projectPath, sessionId, profileId, fromOffset));
+});
+
+// The images are copies of what is in the transcript, and a later scan writes
+// them again if needed, so session folders untouched for 30 days are removed.
+function prunePastedImages() {
+  let names;
+  try { names = fs.readdirSync(PASTED_IMAGES_DIR); } catch { return; }
+  const cutoff = Date.now() - PASTED_KEEP_DAYS * 24 * 60 * 60 * 1000;
+  for (const name of names) {
+    if (!/^[A-Za-z0-9-]+$/.test(name)) continue;
+    const dir = path.join(PASTED_IMAGES_DIR, name);
+    try {
+      const st = fs.lstatSync(dir);
+      if (!st.isDirectory() || st.mtimeMs > cutoff) continue;
+      assertInsideParent(dir, PASTED_IMAGES_DIR);
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch { /* leave it */ }
+  }
+}
 
 // Phase 3: detect which worktree the session is actively working in by
 // scanning the JSONL tail for `cd <path>` commands and `"file_path":"..."`
@@ -10752,6 +10864,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     seedAuthorizedProjectRoots(); // authorize pre-existing project roots BEFORE the renderer can persist new ones
     reconcileInterruptedHeadlessRuns();
+    setTimeout(prunePastedImages, 60 * 1000).unref();
     await startPtyServer();
     startHookServer();
     createTray();

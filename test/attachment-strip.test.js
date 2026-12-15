@@ -134,3 +134,34 @@ test('backfillAttachments returns the same existing reference when there are no 
   assert.equal(backfillAttachments(existing, []), existing);
   assert.equal(backfillAttachments(existing, null), existing);
 });
+
+test('mergeRecordsChronological interleaves pasted images and sent files by transcript time', () => {
+  const AS = require('../lib/attachment-strip');
+  const sent = { toolUseId: 't1', caption: 'poster', timestamp: '2026-12-15T10:05:00.000Z',
+    files: [{ path: '/x/poster.png', name: 'poster.png', ext: 'png', kind: 'image' }] };
+  const pastedEarly = { toolUseId: null, caption: 'why blue?', timestamp: '2026-12-15T10:00:00.000Z', source: 'pasted',
+    files: [{ path: '/c/a-0.png', name: 'Image #1', ext: 'png', kind: 'image' }] };
+  const pastedLate = { toolUseId: null, caption: null, timestamp: '2026-12-15T10:09:00.000Z', source: 'pasted',
+    files: [{ path: '/c/b-0.png', name: 'Image #2', ext: 'png', kind: 'image' }] };
+  let list = AS.mergeRecordsChronological([], [sent], { now: 1 });
+  list = AS.mergeRecordsChronological(list, [pastedEarly, pastedLate], { now: 2 });
+  assert.deepStrictEqual(list.map((e) => [e.path, e.source || 'claude']), [
+    ['/c/a-0.png', 'pasted'], ['/x/poster.png', 'claude'], ['/c/b-0.png', 'pasted'],
+  ]);
+});
+
+test('mergeRecordsChronological places live entries by receipt time and dedupes by path', () => {
+  const AS = require('../lib/attachment-strip');
+  const live = [{ toolUseId: 'l', path: '/x/live.png', name: 'live.png', ext: 'png', kind: 'image', caption: null, addedAt: Date.parse('2026-12-15T10:03:00.000Z') }];
+  const rec = (p, ts) => ({ toolUseId: null, timestamp: ts, source: 'pasted', files: [{ path: p, name: 'n', ext: 'png', kind: 'image' }] });
+  const list = AS.mergeRecordsChronological(live, [rec('/c/1.png', '2026-12-15T10:01:00.000Z'), rec('/c/1.png', '2026-12-15T10:01:00.000Z'), rec('/c/2.png', '2026-12-15T10:04:00.000Z')]);
+  assert.deepStrictEqual(list.map((e) => e.path), ['/c/1.png', '/x/live.png', '/c/2.png']);
+});
+
+test('mergeRecordsChronological returns the same list for no records and caps to max', () => {
+  const AS = require('../lib/attachment-strip');
+  const existing = [];
+  assert.strictEqual(AS.mergeRecordsChronological(existing, []), existing);
+  const recs = [1, 2, 3].map((n) => ({ timestamp: '2026-12-15T10:0' + n + ':00.000Z', source: 'pasted', files: [{ path: '/c/' + n + '.png', name: 'n', ext: 'png', kind: 'image' }] }));
+  assert.deepStrictEqual(AS.mergeRecordsChronological([], recs, { max: 2 }).map((e) => e.path), ['/c/2.png', '/c/3.png']);
+});

@@ -1319,7 +1319,9 @@ function connectWS() {
           tryEndpointFailover(msg.id);
           return;  // skip the default exit overlay; respawn replaces the column in place
         }
-        col2.element.appendChild(createExitOverlay(msg.id, msg.exitCode, col2));
+        // Only a quick failed start means Claude was not found; a later exit is normal.
+        var exitReason = (earlyExit && nonZero) ? msg.reason : null;
+        col2.element.appendChild(createExitOverlay(msg.id, msg.exitCode, col2, exitReason));
         setColumnActivity(msg.id, 'exited');
         // Refresh run configs to update stop/restart controls
         if (col2.cmd) setTimeout(refreshRunConfigs, 300);
@@ -2845,7 +2847,11 @@ async function collectColumnTransfer(state, projectPath) {
       title: col.customTitle || null,
       model: col.model || null,
       profileId: col.profileId || null,
-      isDiff: !!col.isDiff
+      isDiff: !!col.isDiff,
+      // Window state, so the column arrives as it was: minimised columns go
+      // back to the dock in the same order, and a maximised one stays so.
+      minimizedIndex: col.minimized ? state.minimized.indexOf(id) : -1,
+      maximized: maximizedColumnId === id
     };
     if (col.cmd === 'codex') {
       Object.assign(entry, window.CodexSpawn.codexTransferState(col));
@@ -2897,11 +2903,20 @@ function applyTransferredColumns(projIdx, transfer) {
     });
   });
 
+  transfer
+    .filter(function (entry) { return typeof entry.minimizedIndex === 'number' && entry.minimizedIndex >= 0; })
+    .sort(function (a, b) { return a.minimizedIndex - b.minimizedIndex; })
+    .forEach(function (entry) { minimizeColumn(entry.ptyId); });
+
   activeProjectKey = prevActive;
   if (popoutMode) {
     activatePopoutProject(projIdx);
   } else {
     setActiveProject(projIdx, false);
+  }
+  var maximizedEntry = transfer.find(function (entry) { return entry.maximized && !(entry.minimizedIndex >= 0); });
+  if (maximizedEntry && allColumns.has(maximizedEntry.ptyId) && maximizedColumnId == null) {
+    toggleMaximizeColumn(maximizedEntry.ptyId);
   }
   persistSessions(project.path, null);
 }
@@ -5549,11 +5564,25 @@ function startTitleEdit(id, titleEl) {
   });
 }
 
-function createExitOverlay(id, exitCode, col) {
+var CLAUDE_INSTALL_URL = 'https://code.claude.com/docs/en/setup';
+
+function createExitOverlay(id, exitCode, col, reason) {
   var overlay = document.createElement('div');
   overlay.className = 'exit-overlay';
   var msg = document.createElement('div');
   msg.textContent = (col.cmd || 'Claude') + ' exited (code ' + exitCode + ')';
+  var installBtn = null;
+  if (reason === 'claude-not-found' && !col.cmd) {
+    msg.textContent = 'Claude Code was not found. Install it, then Respawn.';
+    msg.className = 'exit-overlay-msg';
+    overlay.classList.add('exit-overlay--stacked');
+    installBtn = document.createElement('button');
+    installBtn.className = 'restart-btn';
+    installBtn.textContent = 'How to install';
+    installBtn.addEventListener('click', function () {
+      if (window.electronAPI && window.electronAPI.openExternal) window.electronAPI.openExternal(CLAUDE_INSTALL_URL);
+    });
+  }
   var restartBtn = document.createElement('button');
   restartBtn.className = 'restart-btn';
   restartBtn.textContent = col.cmd && col.cmd !== 'codex' ? 'Restart' : 'Respawn';
@@ -5604,6 +5633,7 @@ function createExitOverlay(id, exitCode, col) {
   });
 
   overlay.appendChild(msg);
+  if (installBtn) overlay.appendChild(installBtn);
   overlay.appendChild(restartBtn);
   if (col.codexRetryThreadId) {
     var directBtn = document.createElement('button');
@@ -5941,6 +5971,50 @@ function addColumn(args, targetRow, opts) {
               })(p, ln)
             });
           }
+          callback(links.length ? links : undefined);
+        }
+      });
+    } catch (e) { /* link provider optional */ }
+  }
+
+  // Image paths in the output (screenshots, exported designs): hover for a
+  // preview, click to open the attachment lightbox. Reads go through the same
+  // guarded attachments:readImage as the strip, so only images inside an
+  // allowed root show; anything else gets a toast on click.
+  if (terminal.registerLinkProvider && window.ImagePathLinks) {
+    try {
+      terminal.registerLinkProvider({
+        provideLinks: function (lineNo, callback) {
+          var buf = terminal.buffer.active;
+          var y = lineNo - 1;
+          if (!buf.getLine(y)) return callback(undefined);
+          // Long paths wrap onto the next row: match against the whole
+          // wrapped line, then map each match back to rows.
+          var first = y;
+          while (first > 0 && buf.getLine(first).isWrapped) first--;
+          var last = y;
+          while (buf.getLine(last + 1) && buf.getLine(last + 1).isWrapped) last++;
+          var cols = terminal.cols;
+          var text = '';
+          for (var r = first; r <= last; r++) text += buf.getLine(r).translateToString(r === last);
+          var at = function (off) { return { x: (off % cols) + 1, y: first + Math.floor(off / cols) + 1 }; };
+          var colData = allColumns.get(id);
+          var cwd = colData ? (colData.cwd || null) : null;
+          var links = [];
+          window.ImagePathLinks.findImagePaths(text).forEach(function (m) {
+            var startPos = at(m.start);
+            var endPos = at(m.start + m.length - 1);
+            if (endPos.y < lineNo || startPos.y > lineNo) return;
+            var full = window.ImagePathLinks.resolveImagePath(m.path, cwd, null);
+            if (!full) return;
+            links.push({
+              range: { start: startPos, end: endPos },
+              text: m.path,
+              activate: function () { openTerminalImagePath(full); },
+              hover: function (event) { showTerminalImagePreview(full, event); },
+              leave: function () { hideTerminalImagePreview(); },
+            });
+          });
           callback(links.length ? links : undefined);
         }
       });
@@ -7203,6 +7277,7 @@ function fetchAndSetSessionTitle(columnId, projectPath, sessionId) {
 // column (AttachmentStrip.backfillAttachments). A failed or empty scan
 // (new session, deleted transcript) is normal — leaves the strip as-is.
 function maybeBackfillAttachments(columnId, projectPath, sessionId) {
+  scanPastedImagesForColumn(columnId, projectPath, sessionId);
   if (!window.electronAPI || !window.electronAPI.scanSessionAttachments || !window.AttachmentStrip) return;
   var col = allColumns.get(columnId);
   if (!window.AttachmentStrip.shouldScanSession(col, sessionId)) return;
@@ -7214,6 +7289,37 @@ function maybeBackfillAttachments(columnId, projectPath, sessionId) {
     col2.attachments = window.AttachmentStrip.backfillAttachments(col2.attachments, res.records);
     renderAttachmentStrip(columnId);
   }).catch(function () {});
+}
+
+// Images the user pasted into a Claude column: main copies them out of the
+// transcript and this adds them to the strip. Reads only what was appended
+// since the last scan of this session (col.pastedScanOffset), so it is cheap
+// to call after every prompt. A call while one is running queues one rerun.
+function scanPastedImagesForColumn(columnId, projectPath, sessionId) {
+  if (!window.electronAPI || !window.electronAPI.scanPastedImages || !window.AttachmentStrip) return;
+  var col = allColumns.get(columnId);
+  if (!col || col.cmd) return;
+  var sid = sessionId || col.sessionId;
+  var proj = projectPath || col.cwd || col.projectKey;
+  if (!sid || !proj) return;
+  if (col.pastedScanFor !== sid) { col.pastedScanFor = sid; col.pastedScanOffset = 0; }
+  if (col.pastedScanBusy) { col.pastedScanAgain = true; return; }
+  col.pastedScanBusy = true;
+  col.pastedScanAgain = false;
+  window.electronAPI.scanPastedImages(proj, sid, col.profileId, col.pastedScanOffset || 0).then(function (res) {
+    var col2 = allColumns.get(columnId);
+    if (!col2 || col2.pastedScanFor !== sid || !res || !res.ok) return;
+    if (typeof res.nextOffset === 'number') col2.pastedScanOffset = res.nextOffset;
+    if (Array.isArray(res.records) && res.records.length) {
+      col2.attachments = window.AttachmentStrip.mergeRecordsChronological(col2.attachments, res.records);
+      renderAttachmentStrip(columnId);
+    }
+  }).catch(function () {}).then(function () {
+    var col3 = allColumns.get(columnId);
+    if (!col3) return;
+    col3.pastedScanBusy = false;
+    if (col3.pastedScanAgain) scanPastedImagesForColumn(columnId);
+  });
 }
 
 // Collect session IDs already claimed by other columns in the same project
@@ -12201,6 +12307,10 @@ function buildAttachmentItemEl(colId, entry) {
   var item = document.createElement('div');
   item.className = 'attachment-item ' + (vm.isImage ? 'attachment-item--image' : 'attachment-item--file');
   item.title = vm.title;
+  if (entry.source === 'pasted') {
+    item.classList.add('attachment-item--pasted');
+    item.title = 'You pasted this: ' + vm.title;
+  }
   if (vm.isImage) {
     if (entry._imgState === 'error') {
       renderAttachmentImageFallback(item, entry, vm);
@@ -12399,6 +12509,67 @@ function ensureAttachmentLightbox() {
   return overlay;
 }
 
+// --- Image paths in terminal output: hover preview and click to open ---
+var termImagePreviewEl = null;
+var termImagePreviewPath = null;
+
+function terminalImageEntry(fullPath) {
+  var f = window.UserFileAttachments ? window.UserFileAttachments.classifyFile(fullPath)
+    : { path: fullPath, name: fullPath.split(/[\\/]/).pop(), ext: '', kind: 'image' };
+  return { toolUseId: null, path: f.path, name: f.name, ext: f.ext, kind: 'image', caption: null, addedAt: Date.now() };
+}
+
+function openTerminalImagePath(fullPath) {
+  hideTerminalImagePreview();
+  if (!window.electronAPI || !window.electronAPI.readAttachmentImage) return;
+  readAttachmentImageLimited(fullPath).then(function (res) {
+    if (res && res.ok) { openAttachmentLightbox(terminalImageEntry(fullPath)); return; }
+    var why = res && res.error === 'too large' ? ' It is over 8 MB.'
+      : (res && res.error === 'not found' ? ' The file is not there.'
+      : (res && res.error === 'outside allowed roots' ? ' Only images inside your projects can be shown.' : ''));
+    if (typeof showToast === 'function') showToast('Can\'t show this image.' + why, { kind: 'error' });
+  }).catch(function () {});
+}
+
+function showTerminalImagePreview(fullPath, event) {
+  if (!window.electronAPI || !window.electronAPI.readAttachmentImage) return;
+  termImagePreviewPath = fullPath;
+  var x = event ? event.clientX : 0;
+  var y = event ? event.clientY : 0;
+  readAttachmentImageLimited(fullPath).then(function (res) {
+    if (termImagePreviewPath !== fullPath || !res || !res.ok || !res.dataUri) return;
+    if (!termImagePreviewEl) {
+      termImagePreviewEl = document.createElement('div');
+      termImagePreviewEl.className = 'term-image-preview';
+      termImagePreviewEl.appendChild(document.createElement('img'));
+      document.body.appendChild(termImagePreviewEl);
+    }
+    var img = termImagePreviewEl.firstChild;
+    img.onload = function () {
+      if (termImagePreviewPath !== fullPath) return;
+      // Above the pointer, or below it when there is no room; kept on screen.
+      var r = termImagePreviewEl.getBoundingClientRect();
+      var left = Math.min(Math.max(8, x + 12), window.innerWidth - r.width - 8);
+      var top = y - r.height - 12;
+      if (top < 8) top = Math.min(y + 18, window.innerHeight - r.height - 8);
+      termImagePreviewEl.style.left = left + 'px';
+      termImagePreviewEl.style.top = top + 'px';
+      termImagePreviewEl.style.visibility = 'visible';
+    };
+    termImagePreviewEl.style.visibility = 'hidden';
+    termImagePreviewEl.style.display = 'block';
+    img.src = res.dataUri;
+  }).catch(function () {});
+}
+
+function hideTerminalImagePreview() {
+  termImagePreviewPath = null;
+  if (!termImagePreviewEl) return;
+  termImagePreviewEl.style.display = 'none';
+  // Release the decoded image rather than holding it until the next hover.
+  termImagePreviewEl.firstChild.removeAttribute('src');
+}
+
 function openAttachmentLightbox(entry) {
   var overlay = ensureAttachmentLightbox();
   attachmentLightboxPreviouslyFocused = document.activeElement;
@@ -12560,6 +12731,14 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
           col.attachments = __nextAttachments;
           renderAttachmentStrip(colId);
         }
+      }
+      // A pasted image reaches the transcript around the time the prompt is
+      // submitted, so look again shortly after UserPromptSubmit, and at Stop
+      // in case that write came late.
+      if (col && !col.cmd && (evtName === 'UserPromptSubmit' || evtName === 'Stop')) {
+        (function (cid, delay) {
+          setTimeout(function () { scanPastedImagesForColumn(cid); }, delay);
+        })(colId, evtName === 'UserPromptSubmit' ? 1500 : 0);
       }
     } catch (e) {
       console.error('[attachments] onHookEvent handler failed', e);
