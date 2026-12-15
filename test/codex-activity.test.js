@@ -90,3 +90,12 @@ test('Codex context growth uses the first token sample and rebases after compact
   push('running', { ...tokens(350), compactedAt: 220 });
   assert.equal(col.deltaSessionEl.textContent, '\u0394 50');
 });
+
+test('Claude hooks cannot select a Codex column on a shared project', () => {
+  const ctx = { allColumns: new Map([[1, { cmd: 'codex', projectKey: 'sample', sessionId: 'stale' }]]) };
+  const start = renderer.indexOf('function clawdResolveHookColumnEx(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  assert.equal(ctx.clawdResolveHookColumnEx({ cwd: 'sample', session_id: 'stale' }).colId, null);
+  ctx.allColumns.set(2, { projectKey: 'sample' });
+  assert.equal(ctx.clawdResolveHookColumnEx({ cwd: 'sample' }).colId, 2);
+});

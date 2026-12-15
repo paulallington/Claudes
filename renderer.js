@@ -12046,7 +12046,7 @@ function clawdResolveHookColumnEx(event) {
   var match = null;
   if (sid) {
     allColumns.forEach(function (col, id) {
-      if (col.sessionId === sid) match = id;
+      if (!col.cmd && !col.isDiff && col.sessionId === sid) match = id;
     });
     if (match != null) return { colId: match, via: 'sid' };
   }
@@ -12055,7 +12055,7 @@ function clawdResolveHookColumnEx(event) {
     var ambiguous = false;
     var cwdColumns = [];
     allColumns.forEach(function (col, id) {
-      if (col.projectKey !== cwd) return;
+      if (col.cmd || col.isDiff || col.projectKey !== cwd) return;
       cwdColumns.push({ colId: id, lastInputAt: col.lastInputAt });
       if (found != null) ambiguous = true;
       else found = id;
