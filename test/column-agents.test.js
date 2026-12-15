@@ -73,6 +73,19 @@ test('shortcut and palette use plain Claude options unless the project defaults 
   assert.deepEqual(calls, [[null, null, { profileId: 'chosen' }], [null, 'codex']]);
 });
 
+test('remembering a background column clears the previous focus without taking window focus', () => {
+  const classes = new Set(['focused']);
+  const ctx = { allColumns: new Map([[1, { element: { classList: { remove: name => classes.delete(name) } } }]]),
+    lastFocusedColumnId: 3 };
+  const state = { focusedColumnId: 1 };
+  const start = renderer.indexOf('function rememberFocusedColumn(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  ctx.rememberFocusedColumn(state, 2);
+  assert.equal(classes.size, 0);
+  assert.equal(state.focusedColumnId, 2);
+  assert.equal(ctx.lastFocusedColumnId, 3);
+});
+
 test('Broadcast includes live Claude and Codex columns but skips commands, diffs, disconnected and exited agents', () => {
   const start = renderer.indexOf('function broadcastAgent(');
   const ctx = {};

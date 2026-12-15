@@ -6461,7 +6461,7 @@ function addColumn(args, targetRow, opts) {
   else if (cmd === 'codex') markCodexFallback(colData);
   else startContextMeterPoll(id);
   if (state === getActiveState()) setFocusedColumn(id);
-  else state.focusedColumnId = id;
+  else rememberFocusedColumn(state, id);
   if (lastPlanLimitsResult && lastPlanLimitsResult.ok && lastPlanLimitsResult.data) {
     var d0 = lastPlanLimitsResult.data;
     colData.spawnSessionPct = d0.five_hour ? d0.five_hour.utilization : null;
@@ -7928,17 +7928,21 @@ function clearColumnFlash(id, col) {
   }
 }
 
+function rememberFocusedColumn(state, id) {
+  if (state.focusedColumnId !== null && state.focusedColumnId !== id) {
+    var prev = allColumns.get(state.focusedColumnId);
+    if (prev) prev.element.classList.remove('focused');
+  }
+  state.focusedColumnId = id;
+}
+
 function setFocusedColumn(id, opts) {
   var col = allColumns.get(id);
   if (!col) return;
   var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
   if (!state) return;
 
-  if (state.focusedColumnId !== null && state.focusedColumnId !== id) {
-    var prev = allColumns.get(state.focusedColumnId);
-    if (prev) prev.element.classList.remove('focused');
-  }
-  state.focusedColumnId = id;
+  rememberFocusedColumn(state, id);
   // A column in a hidden (non-active) project/workspace must not take the
   // window-wide focus id, or the visible focused column would start batching.
   // getActiveState() is null in popouts, where we keep assigning.
