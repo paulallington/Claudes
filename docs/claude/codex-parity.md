@@ -9,6 +9,41 @@ against the code. Line numbers refer to that commit and will drift: search for t
 app-server bridge; "direct" means Codex running as a plain terminal command (the fallback when the
 bridge is unavailable).
 
+## Worktree evaluation, 15 December 2026
+
+The first build covers priorities 1 and 2, Broadcast, a project default and existing worktree
+paths. The numbered sections below describe the original gaps. See [Codex columns](codex-columns.md)
+for the updated behaviour. Keep the evaluation branch separate from master.
+
+### Try the build on Windows
+
+Run `npm.cmd test`, then `npm.cmd start` from the worktree. Use a disposable project the installed
+app does not have open. Both builds write the project's `.claudes/sessions.json`. The development
+build uses its own project list but can use your real Codex account. Sending prompts uses your plan.
+
+| Check | Expected result |
+| --- | --- |
+| Choose Codex under Spawn options, Project default. Try Spawn, Add Row, Ctrl+Shift+T and Ctrl+K followed by Spawn in the project. | Each opens a Codex column. The explicit Spawn Claude action leaves the default unchanged. Another project still defaults to Claude. |
+| Use a managed column for a turn with a quiet period longer than three seconds. | The dot, project count and Clawd show work until Codex changes state. Context growth starts at the first sample and resets on compaction. |
+| Leave the app unfocused for an approval request. | With notifications enabled, the column header, sidebar and taskbar alert once. The next running turn clears the previous flash. |
+| Send a harmless Broadcast with Press Enter off. | Only selected agent columns receive the text. Commands, diffs and exited columns are unavailable. |
+| After a completed turn, note the thread ID in the test project's session file. Pop out, dock, repeat using the window close button, save and restore a layout, then quit and reopen. | The same ID survives every step. Each window transfer reuses the terminal. No duplicate column appears. A pre-existing layout without an ID starts fresh. |
+| Use an existing worktree directory inside the project. | The Codex terminal opens there. A sibling directory must already be an authorised project for managed attach. |
+| If the bridge disconnects, choose Retry. | The original thread resumes. Opening a separate direct column leaves the disconnected column available for another retry. |
+
+### Verification boundary
+
+The automated Electron exercise used real PTYs and temporary projects with a simulated Codex
+service. It drove status and token events, Broadcast, both docking routes, layout restore, a lost
+PTY, bridge loss and Retry, Add Row, relaunch, toolbar Spawn, Ctrl+Shift+T and palette Spawn.
+The installed CLI was checked separately in a signed-out profile for catalogue and terminal startup.
+A signed-in approval, operating-system sleep and the Windows taskbar flash still need live evaluation.
+
+The remaining work starts with Codex-specific palette commands and mid-session effort. Confirm
+MCP isolation before enabling project server selection. Keep the history plugin separate.
+Evaluate limits and reporting independently of automation, then add the engine choice to the shared
+scheduler and run history last.
+
 ## Already in place
 
 These need no work and are the base to build on:

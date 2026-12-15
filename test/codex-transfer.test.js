@@ -1,0 +1,164 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const CodexSpawn = require('../lib/codex-spawn');
+const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
+const thread = '019fb86e-d6c5-7202-bf7c-258981429c4a';
+
+test('popout and docking reattach the same managed PTY without transient credentials', async () => {
+  const project = 'D:/project';
+  const col = { cmd: 'codex', cwd: project, codexManaged: true, codexThreadId: thread, spawnTicket: 'private',
+    cmdArgs: ['-a', 'untrusted', '-s', 'read-only'], spawnSessionTokens: 200 };
+  const state = { columns: new Map([[8, col]]) };
+  let sent, received;
+  const ctx = {
+    window: { CodexSpawn, electronAPI: { saveSessions() {}, popOutProject() {},
+      async popoutSetTransfer(_, transfer) { sent = transfer; } } },
+    projectStates: new Map([[project, state]]), activeProjectKey: project,
+    popoutMode: true, popoutProjectKey: project, config: { projects: [{ path: project }] },
+    disposeColumnLocalOnly() {}, persistSessions() {}, activatePopoutProject() {}, setActiveProject() {},
+    getOrCreateProjectState() { return state; }, addColumn(args, row, opts) { received = opts; }
+  };
+  vm.runInNewContext(renderer.slice(renderer.indexOf('async function prepareAndPopOut('),
+    renderer.indexOf('function disposeColumnLocalOnly(')), ctx);
+  await ctx.prepareAndPopOut(project);
+  ctx.projectStates.set(project, state);
+  for (const list of [sent, await ctx.window.collectPopoutTransferForClose()]) {
+    assert.equal(JSON.stringify(list).includes('private'), false);
+    ctx.applyTransferredColumns(0, list);
+    assert.equal(received.reattachPtyId, 8);
+    assert.equal(received.codexThreadId, thread);
+    assert.equal(received.codexManaged, true);
+    assert.equal(received.spawnSessionTokens, 200);
+    assert.equal(received.workspaceId, null);
+  }
+});
+
+test('a stuck transfer times out once and parks only pending Codex columns for Retry', { timeout: 2000 }, async () => {
+  const managed = { cmd: 'codex', codexManaged: true, codexThreadId: thread };
+  const state = { restoringLayout: true, restorePromise: new Promise(() => {}), columns: new Map([
+    [1, { ...managed, codexRestarting: true }],
+    [2, { cmd: 'codex', codexClaimId: 'pending', codexRetryThreadId: thread }],
+    [3, managed]
+  ]) };
+  let elapsed = 0, warnings = 0;
+  const ctx = {
+    window: { CodexSpawn }, Date: { now: () => elapsed }, console: { warn() { warnings++; } },
+    setTimeout(fn, ms) { elapsed += ms; assert.ok(elapsed <= 20100); fn(); }
+  };
+  const start = renderer.indexOf('async function collectColumnTransfer(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  const list = await ctx.collectColumnTransfer(state, 'project');
+  assert.equal(elapsed, 20000);
+  assert.equal(warnings, 1);
+  for (const entry of list.slice(0, 2)) {
+    assert.equal(entry.codexManaged, false);
+    assert.equal(entry.codexThreadId, null);
+    assert.equal(entry.codexRetryThreadId, thread);
+  }
+  assert.equal(list[2].codexManaged, true);
+  assert.equal(list[2].codexThreadId, thread);
+});
+
+test('Pop Out waits for concurrent Codex preparations including a failed one', { timeout: 2000 }, async () => {
+  const pending = [], state = { columns: new Map(), pendingCodexSpawns: 0 };
+  const ctx = {
+    projectStates: new Map([['project', state]]), stateKey: key => key,
+    window: { CodexSpawn, electronAPI: {
+      codexPrepareThread: () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
+    } },
+    globalColumnId: 0, allColumns: state.columns, persistSessions() {}, setTimeout,
+    addColumn(args, row, opts) { state.columns.set(++ctx.globalColumnId, opts); }
+  };
+  for (const name of ['spawnCodexColumn', 'collectColumnTransfer']) {
+    const start = renderer.indexOf('async function ' + name + '(');
+    vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  }
+  const spawn = () => ctx.spawnCodexColumn('project', null, null, { columnOpts: { projectKey: 'project' } });
+  const first = spawn(), second = spawn();
+  const transfer = ctx.collectColumnTransfer(state, 'project');
+  pending[0].reject(Error('unavailable'));
+  await first;
+  assert.equal(state.pendingCodexSpawns, 1);
+  pending[1].resolve({ ok: false });
+  await second;
+  assert.equal(state.pendingCodexSpawns, 0);
+  assert.equal((await transfer).length, 2);
+});
+
+test('only a validated retry ID prevents PTY reattachment', async () => {
+  const start = renderer.indexOf('  scheduleAttach(async function');
+  const attach = renderer.slice(start, renderer.indexOf('  terminal.onData(', start));
+  for (const raw of ['invalid', thread]) {
+    const sent = [];
+    const colData = { codexRetryThreadId: CodexSpawn.isCodexThreadId(raw) ? raw : null };
+    const ctx = {
+      colData, id: 8, cmd: 'codex', allColumns: new Map([[8, colData]]),
+      opts: { reattachPtyId: 8, codexRetryThreadId: raw }, scheduleAttach: run => run(),
+      fitTerminal() {}, fitAddon: {}, terminal: { write() {} }, wsSend: msg => sent.push(msg.type)
+    };
+    await vm.runInNewContext(attach, ctx);
+    assert.deepEqual(sent, raw === thread ? [] : ['reattach']);
+  }
+});
+
+test('Dock waits for the popout close handler to deliver the transfer before broadcasting', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const calls = [];
+  let dock;
+  const ctx = {
+    ipcMain: { handle: (name, fn) => { dock = fn; } },
+    readConfig: () => ({ projects: [{path:'project'}] }), scheduleWriteConfig() {},
+    broadcastConfigUpdated() { calls.push('broadcast'); },
+    popoutWindows: new Map([['project', { isDestroyed: () => false, close: () => calls.push('close') }]])
+  };
+  vm.runInNewContext(main.slice(main.indexOf("ipcMain.handle('project:popIn'"),
+    main.indexOf("ipcMain.handle('project:focusPopoutWindow'")), ctx);
+  dock({}, 'project');
+  assert.deepEqual(calls, ['close']);
+});
+
+test('a config broadcast keeps a popout on its own primary workspace and spawn settings', () => {
+  let update, reloads = 0;
+  const ctx = {
+    popoutMode: true, popoutProjectKey: 'driver', config: { projects: [] }, activeProjectNameEl: {},
+    document: {}, window: { electronAPI: { onConfigUpdated: fn => { update = fn; } } },
+    loadSpawnOptions() { reloads++; }
+  };
+  vm.runInNewContext(renderer.slice(renderer.indexOf('if (window.electronAPI && window.electronAPI.onConfigUpdated)'),
+    renderer.indexOf('async function prepareAndPopOut(')), ctx);
+  update({ activeProjectIndex: 0, projects: [{path:'other'}, {path:'driver', activeWorkspaceId:'sub',
+    spawnOptions: { defaultAgent: 'codex', bare: true } }] });
+  assert.equal(ctx.config.activeProjectIndex, 1);
+  assert.equal(ctx.config.projects[1].activeWorkspaceId, null);
+  assert.equal(reloads, 1);
+  update({ projects: [{path:'driver', name:'Renamed', spawnOptions: { bare: true, defaultAgent: 'codex' }},
+    {path:'other', spawnOptions: { bare: false }}] });
+  assert.equal(reloads, 1);
+  update({ projects: [{path:'driver', spawnOptions: { bare: false, defaultAgent: 'codex' }}] });
+  assert.equal(reloads, 2);
+  update({ projects: [{path:'driver'}] });
+  assert.equal(reloads, 3);
+});
+
+test('the popout can read the latest project default and popout flag on first load', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  let popOut, observed;
+  let disk = { projects: [{path:'project'}] };
+  let pending = { projects: [{ path:'project', spawnOptions:{defaultAgent:'codex'} }] };
+  const ctx = {
+    ipcMain: { handle: (name, fn) => { popOut = fn; } },
+    readConfig: () => structuredClone(disk),
+    scheduleWriteConfig(cfg) { pending = cfg; },
+    flushPendingConfig() { if (pending) disk = pending; pending = null; },
+    broadcastConfigUpdated() {}, createProjectWindow() { observed = disk.projects[0]; }
+  };
+  vm.runInNewContext(main.slice(main.indexOf("ipcMain.handle('project:popOut'"),
+    main.indexOf("ipcMain.handle('project:popIn'")), ctx);
+  popOut({}, 'project');
+  assert.equal(observed.poppedOut, true);
+  assert.equal(observed.spawnOptions.defaultAgent, 'codex');
+});

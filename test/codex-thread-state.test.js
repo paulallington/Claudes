@@ -3,8 +3,20 @@ const assert = require('node:assert/strict');
 
 const {
   createThreadState,
+  activityTransition,
   reduceThreadNotification
 } = require('../lib/codex-thread-state');
+
+test('an initial Codex attention snapshot updates the dot without repeating an alert', () => {
+  for (const status of ['needs-input', 'error']) {
+    for (const previous of [null, undefined]) {
+      const transition = activityTransition(previous, status);
+      assert.equal(transition.state, 'attention');
+      assert.equal(transition.notify, false);
+    }
+    assert.equal(activityTransition('running', status).notify, true);
+  }
+});
 
 test('reduces Codex notifications into the sanitized renderer state contract', () => {
   const threadId = '0198f064-8ec4-7a21-82db-0cc0f67c9612';

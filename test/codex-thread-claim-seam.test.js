@@ -153,7 +153,7 @@ test('fresh preparation launches managed remote argv without resuming the stale 
   };
   const spawn = new Function(
     'window', 'activeProjectKey', 'allColumns', 'addColumn', 'persistSessions',
-    `let globalColumnId = 0; ${source}; return spawnCodexColumn;`
+    `let globalColumnId = 0; const getActiveState = () => ({pendingCodexSpawns: 0}); ${source}; return spawnCodexColumn;`
   )(window, 'D:/project', columns, addColumn, persistSessions);
 
   const spec = CodexSpawn.buildCodexRestore({
@@ -214,7 +214,7 @@ test('reload restores a saved YOLO column to its verified thread without permiss
   };
   const spawn = new Function(
     'window', 'activeProjectKey', 'allColumns', 'addColumn', 'persistSessions',
-    `let globalColumnId = 0; ${source}; return spawnCodexColumn;`
+    `let globalColumnId = 0; const getActiveState = () => ({pendingCodexSpawns: 0}); ${source}; return spawnCodexColumn;`
   )(window, 'D:/project', columns, addColumn, () => {
     const col = columns.get(globalColumnId);
     persisted.push(CodexSpawn.codexPersistShape(col.persistedCmdArgs, col.codexThreadId, col.codexManaged));
@@ -303,10 +303,12 @@ test('expired fresh claims leave the loading state and persist an explicit untra
   const allColumns = new Map([[1, col]]);
   const persisted = [];
   const marked = [];
+  const activity = [];
   const handle = new Function(
-    'window', 'allColumns', 'persistSessions', 'markCodexClaimExpired',
+    'window', 'allColumns', 'persistSessions', 'markCodexClaimExpired', 'setColumnActivity',
     `${source}; return handleCodexClaimExpired;`
-  )({ CodexSpawn }, allColumns, (...args) => persisted.push(args), (...args) => marked.push(args));
+  )({ CodexSpawn }, allColumns, (...args) => persisted.push(args), (...args) => marked.push(args),
+    (...args) => activity.push(args));
 
   handle({ claimId: CLAIM, reason: 'timeout' });
   assert.equal(col.codexManaged, false);
@@ -314,6 +316,7 @@ test('expired fresh claims leave the loading state and persist an explicit untra
   assert.equal(col.codexClaimCwd, null);
   assert.deepStrictEqual(persisted, [['D:/project', null]]);
   assert.deepStrictEqual(marked, [[col, 'timeout']]);
+  assert.deepStrictEqual(activity, [[1, 'waiting']]);
 });
 
 test('restart uses the mode-aware attach builder and stores a pending fresh claim', () => {
@@ -352,7 +355,7 @@ test('respawn reattaches the YOLO conversation without changing its persisted pe
         }
       }
     },
-    fitTerminal() {}, bindColumnBaseUrl() {}, setColumnActivity() {},
+    fitTerminal() {}, bindColumnBaseUrl() {}, setColumnActivity(id, state) { col.activityState = state; },
     startCodexThreadState: (id) => watched.push(id),
     persistSessions: (projectKey, workspaceId) => persisted.push({
       projectKey, workspaceId,
@@ -374,6 +377,7 @@ test('respawn reattaches the YOLO conversation without changing its persisted pe
     }
   ]);
   assert.deepStrictEqual(watched, [1]);
+  assert.equal(col.activityState, 'waiting');
   assert.equal(col.codexThreadId, THREAD);
   assert.equal(col.codexManaged, true);
   assert.equal(col.codexClaimId, null);

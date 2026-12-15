@@ -30,12 +30,29 @@ Design: `docs/superpowers/specs/2026-07-12-spawn-codex-design.md` and
 - A stale empty UUID that reports `thread not loaded` or `no rollout found` becomes a fresh
   claimed attach.
 
+## Activity and continuity
+
+- A managed column follows native thread status. Running stays active through terminal silence.
+  Idle after running signals completion. Input requests and errors signal attention. Repeated
+  snapshots do not trigger another alert. Direct terminals still use terminal activity.
+- The first usage sample sets the context growth baseline. After compaction the next changed
+  sample sets a new baseline.
+- Popout and Dock transfer the live terminal ID, managed thread identity and baseline. Losing the
+  terminal on wake starts managed preparation again. Named layouts store validated Codex options,
+  the working directory and a resumable ID when known. Older layouts recover recognised settings.
+- On bridge loss, the column keeps a separate retry ID. Retry verifies the directory again and
+  reconnects on demand. Opening a new direct column keeps the retry column intact.
+- The project default in Spawn options applies across the project's workspaces. Claude remains
+  the default when the setting is absent. Both agents can receive Broadcast.
+
 ## Header data and fallback
 
 - Token usage, context-window size, thread status, settings, compaction events and the live
   model/effort/service-tier catalogue stream into the session header.
-- If app-server is unavailable, the static model catalogue and an ordinary direct CLI spawn are
-  the fallback. Direct fallback is visibly degraded and clears stale managed-thread state.
+- Fresh starts can fall back to a direct CLI and the static catalogue. The badge identifies direct
+  terminals. A failed resume with an existing thread ID offers Retry first.
+- Read Only uses `-a on-request -s read-only`. CLI 0.177.4 rejects the former `untrusted` value.
+  Older layouts using that value still resolve to the Read Only preset.
 - Approval presets map to Codex flags (`-a` approval, `-s` sandbox, plus a bypass flag).
 - Account rate-limit usage is scraped from `rate_limits` in the `~/.codex/sessions` rollout JSONL.
 

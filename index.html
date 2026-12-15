@@ -249,6 +249,13 @@
             <button id="btn-add" title="Spawn Claude (Ctrl+Shift+T)">+ Spawn Claude</button>
             <button id="btn-add-options" title="Spawn options" class="spawn-chevron">&#9662;</button>
             <div id="spawn-dropdown" class="spawn-dropdown hidden">
+              <div class="spawn-option spawn-codex-approval-row codex-hidden" id="opt-default-agent-row">
+                <label for="opt-default-agent">Project default</label>
+                <select id="opt-default-agent">
+                  <option value="claude">Claude</option>
+                  <option value="codex">Codex</option>
+                </select>
+              </div>
               <button type="button" id="btn-spawn-codex" class="spawn-codex-action codex-hidden" title="Launch the Codex CLI in a new column">+ Spawn Codex</button>
               <div class="spawn-option spawn-codex-approval-row codex-hidden" id="opt-codex-approval-row" title="Approval/sandbox level Codex starts with. Sandbox enforcement is OS-level (Seatbelt/Landlock); on Windows Codex may not fully sandbox.">
                 <label for="opt-codex-approval">Approval:</label>
@@ -273,6 +280,7 @@
                 <select id="opt-codex-tier"></select>
               </div>
               <div class="spawn-divider codex-hidden" id="spawn-codex-divider"></div>
+              <button type="button" id="btn-spawn-claude" class="spawn-codex-action codex-hidden">+ Spawn Claude</button>
               <label class="spawn-option" id="opt-headroom-label">
                 <input type="checkbox" id="opt-use-headroom"> Use Headroom
                 <span class="spawn-help" title="Route this column's Claude through the Headroom optimization proxy (headroom wrap claude — cuts token usage). Global toggle: applies to every project until turned off. Skipped automatically on local-endpoint columns.">?</span>
@@ -1533,7 +1541,7 @@
         <section class="shortcuts-section">
           <h3>Workflow speed</h3>
           <ul class="shortcuts-features">
-            <li><strong>Cross-column broadcast</strong> (&#10547;) — send the same prompt to multiple Claude columns at once. Picks up custom column titles and project names automatically.</li>
+            <li>Use <strong>Cross-column broadcast</strong> (&#10547;) to send the same prompt to Claude and Codex columns. Choose columns by title or project name.</li>
             <li><strong>Session full-text search</strong> (&#128270; / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>) — grep across every session JSONL on disk. Click a hit to switch project and resume that session.</li>
             <li><strong>My prompts search</strong> — same modal, "My prompts" radio mode. Searches <code>~/.claude/history.jsonl</code>. Click a hit to copy the prompt to your clipboard.</li>
             <li><strong>Cmd-K command palette</strong> — fuzzy search across projects (switch / spawn), slash commands (sent to focused column), and app actions (open Usage, kill column, respawn, etc.).</li>
@@ -1646,6 +1654,7 @@
   <script src="./lib/codex-models.js"></script>
   <script src="./lib/codex-badge-placement.js"></script>
   <script src="./lib/codex-spawn.js"></script>
+  <script src="./lib/codex-thread-state.js"></script>
   <script src="./lib/codex-handoff.js"></script>
   <script src="./lib/effort-relaunch.js"></script>
   <script src="./lib/spawn-session.js"></script>

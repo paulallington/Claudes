@@ -196,7 +196,7 @@ function isSafeCodexSemanticArgs(args) {
     const approval = args[i + 1];
     const sandbox = args[i + 2] === '-s' ? args[i + 3] : null;
     const pair = approval + ':' + sandbox;
-    if (pair !== 'untrusted:read-only' && pair !== 'on-request:workspace-write' && pair !== 'never:danger-full-access') return false;
+    if (pair !== 'on-request:read-only' && pair !== 'on-request:workspace-write' && pair !== 'never:danger-full-access') return false;
     i += 4;
   }
   if (args[i] === '--model') {
@@ -659,6 +659,9 @@ function handleConnection(ws, req) {
             PATH: AUGMENTED_PATH
           }
         };
+        // A non-interactive launcher can export TERM=dumb. The column
+        // itself has an xterm, so Codex need not pause for confirmation.
+        if (cmd === 'codex' && ptyOpts.env.TERM === 'dumb') ptyOpts.env.TERM = ptyOpts.name;
 
         let p;
         // Capture the resume/session target so crash-recovery respawns are

@@ -20,6 +20,8 @@ var claudeMdStatus = document.getElementById('claudemd-status');
 var themeSelect = document.getElementById('theme-select');
 
 var btnAddOptions = document.getElementById('btn-add-options');
+var optDefaultAgent = document.getElementById('opt-default-agent');
+var btnSpawnClaude = document.getElementById('btn-spawn-claude');
 var btnSpawnCodex = document.getElementById('btn-spawn-codex');
 var spawnCodexDivider = document.getElementById('spawn-codex-divider');
 var optCodexApproval = document.getElementById('opt-codex-approval');
@@ -1195,7 +1197,7 @@ function handleColumnData(id, data) {
   var col = allColumns.get(id);
   if (col) {
     col.terminal.write(data);
-    if (!resizeSuppressed.has(id) && data && col.hasUserInput) {
+    if (!col.codexManaged && !resizeSuppressed.has(id) && data && col.hasUserInput) {
       // Focused columns deliver chunk by chunk; unfocused ones get a 50 ms batch here.
       var trimmed = data.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trimEnd();
       // "Interrupted" with or without the middle-dot. The text can arrive
@@ -1295,7 +1297,7 @@ function connectWS() {
       }
     } else if (msg.type === 'exit') {
       var col2 = allColumns.get(msg.id);
-      if (col2) {
+      if (col2 && !col2.codexRetryThreadId) {
         // Endpoint failover: if this is a Claude column that died early with a
         // non-zero exit code, and the column was spawned with an endpoint that
         // has a fallback configured, transparently respawn with the fallback
@@ -1329,7 +1331,9 @@ function connectWS() {
       // otherwise fall back to the exit overlay so the user can decide.
       var col3 = allColumns.get(msg.id);
       if (col3 && !col3.element.querySelector('.exit-overlay')) {
-        if (!col3.cmd && col3.sessionId) {
+        if (col3.cmd === 'codex' && col3.codexManaged && window.CodexSpawn.isCodexThreadId(col3.codexThreadId)) {
+          restartColumn(msg.id, true);
+        } else if (!col3.cmd && col3.sessionId) {
           fitTerminal(col3.terminal, col3.fitAddon);
           var respawnMsg = {
             type: 'create',
@@ -1620,16 +1624,21 @@ function setColumnActivity(id, state) {
       updateActivityIndicator(id);
       updateSidebarActivity();
     }
-    // Fallback idle timer — fires notification if prompt detection didn't catch it
-    activityTimers.set(id, setTimeout(function () {
-      var c = allColumns.get(id);
-      if (c && c.activityState === 'working') {
-        c.activityState = 'attention';
-        updateActivityIndicator(id);
-        updateSidebarActivity();
-        notifyAttentionNeeded(id);
-      }
-    }, ACTIVITY_IDLE_MS));
+    // Codex may think silently for minutes. Only terminal-driven columns
+    // need the fallback when prompt detection misses the end of a turn.
+    if (col.codexManaged) {
+      activityTimers.delete(id);
+    } else {
+      activityTimers.set(id, setTimeout(function () {
+        var c = allColumns.get(id);
+        if (c && c.activityState === 'working') {
+          c.activityState = 'attention';
+          updateActivityIndicator(id);
+          updateSidebarActivity();
+          notifyAttentionNeeded(id);
+        }
+      }, ACTIVITY_IDLE_MS));
+    }
   } else {
     col.activityState = state; // 'exited' | 'waiting' | 'idle' | 'attention'
     activityTimers.delete(id);
@@ -1816,12 +1825,13 @@ function saveStartWithOS() {
   window.electronAPI.setStartWithOS(enabled);
 }
 
-function notifyAttentionNeeded(columnId) {
+function notifyAttentionNeeded(columnId, nativeTransition) {
   var col = allColumns.get(columnId);
   if (!col) return;
 
-  // Don't flash if user hasn't interacted, or already notified for this cycle
-  if (!col.hasUserInput || col.notified) return;
+  // Codex can start a seeded turn without any keyboard input. Its native
+  // transition is already de-duplicated against the last thread snapshot.
+  if (!nativeTransition && (!col.hasUserInput || col.notified)) return;
   col.notified = true;
 
   // Flash taskbar only if window is not focused (check renderer side too)
@@ -1896,6 +1906,7 @@ function getOrCreateProjectState(projectKey) {
     containerEl: containerEl,
     rows: [],         // array of { id, el, columnIds: [] }
     columns: new Map(),
+    pendingCodexSpawns: 0,
     focusedColumnId: null,
     minimized: []     // array of column ids currently minimised, in minimise order
   };
@@ -1914,12 +1925,10 @@ function getActiveState() {
 // Named layouts (save / restore)
 // ============================================================
 
-// Snapshot the project's current row/column shape into a serialisable layout
-// payload. Sessions deliberately aren't captured — restoring spawns fresh
-// columns; the user can then use the recent-sessions picker per column to
-// reattach if desired.
+// Codex layouts can resume a thread. Claude layouts keep their fresh-spawn behaviour.
 function snapshotProjectLayout(projectPath) {
-  var state = projectStates.get(projectPath);
+  var project = config.projects.find(function (p) { return p.path === projectPath; });
+  var state = projectStates.get(stateKey(projectPath, project && project.activeWorkspaceId));
   if (!state) return { rows: [] };
   return {
     rows: state.rows.map(function (row) {
@@ -1927,6 +1936,7 @@ function snapshotProjectLayout(projectPath) {
         columns: row.columnIds.map(function (id) {
           var c = state.columns.get(id);
           if (!c) return null;
+          if (c.cmd === 'codex') return window.CodexSpawn.codexLayoutEntry(c);
           return {
             cmd: c.cmd || null,
             cmdArgs: Array.isArray(c.cmdArgs) ? c.cmdArgs.filter(function (a) {
@@ -2029,47 +2039,44 @@ function showLayoutPickerModal(projectPath, layouts) {
   });
 }
 
-function restoreLayout(projectPath, layout) {
+async function restoreLayout(projectPath, layout) {
   if (!layout || !Array.isArray(layout.rows)) return;
-  // Make sure we're operating on the target project's state.
-  var idx = -1;
-  for (var i = 0; i < config.projects.length; i++) {
-    if (config.projects[i].path === projectPath) { idx = i; break; }
-  }
+  var idx = config.projects.findIndex(function (p) { return p.path === projectPath; });
   if (idx < 0) return;
-  if (config.activeProjectIndex !== idx) {
-    setActiveProject(idx, false, true);
+  if (config.activeProjectIndex !== idx) setActiveProject(idx, false, 'layout');
+  var state = getActiveState();
+  if (!state || activeProjectKey !== projectPath) return;
+  var workspaceId = config.projects[idx].activeWorkspaceId || null;
+  if (state.restorePromise) await state.restorePromise;
+  if (state.restoringLayout || projectStates.get(stateKey(projectPath, workspaceId)) !== state) return;
+  state.restoringLayout = true;
+  try {
+    var rows = layout.rows.filter(function (row) { return row && Array.isArray(row.columns) && row.columns.length; });
+    if (rows.some(function (row) {
+      return row.columns.some(function (c) { return c && (c.kind === 'codex' || c.cmd === 'codex'); });
+    })) await ensureCodexCatalog();
+    if (projectStates.get(stateKey(projectPath, workspaceId)) !== state) return;
+    state.rows.flatMap(function (row) { return row.columnIds; }).forEach(removeColumn);
+    for (var rowSpec of rows) {
+      var row = addRowToProject(state);
+      for (var c of rowSpec.columns) {
+        if (!c) continue;
+        var spec = window.CodexSpawn.buildCodexLayoutRestore(c, projectPath, codexRestoreModels, allColumns.values());
+        var target = { projectKey: projectPath, workspaceId: workspaceId };
+        if (spec) {
+          await spawnCodexColumn(spec.opts.cwd, row, spec, { columnOpts: target });
+        } else {
+          addColumn(c.cmd ? (c.cmdArgs || []) : null, row, Object.assign(target, {
+            title: c.title || null, cmd: c.cmd || null, env: c.env || null,
+            endpointId: c.endpointId || null, model: c.model || null
+          }));
+        }
+      }
+    }
+  } finally {
+    state.restoringLayout = false;
+    if (projectStates.get(stateKey(projectPath, workspaceId)) === state) persistSessions(projectPath, workspaceId);
   }
-  var state = getOrCreateProjectState(projectPath);
-  // Kill existing columns first so the restore yields exactly the saved shape.
-  var existingIds = [];
-  state.rows.forEach(function (r) { r.columnIds.forEach(function (cid) { existingIds.push(cid); }); });
-  existingIds.forEach(function (cid) { try { removeColumn(cid); } catch (e) { /* */ } });
-  // Spawn rows + columns. addColumn(args, row, opts) — with row=null it goes
-  // into the current row; with addRowToProject(state) we create a new one.
-  // Deliberately not addRow(): that helper is now async (it may await a
-  // worktree resolution) and also spawns its own default column as a side
-  // effect, neither of which this restore path wants — it needs the row
-  // synchronously so the forEach below can target it.
-  layout.rows.forEach(function (rowSpec, rIdx) {
-    // Row must be created in the SAME state addColumn resolves via
-    // getActiveState() — that's keyed on the project's activeWorkspaceId,
-    // while `state` above is Primary-keyed. On a sub-workspace restore the
-    // two would otherwise disagree, appending rows to Primary's hidden
-    // container while addColumn registers columns into the workspace state.
-    var row = rIdx === 0 ? null : addRowToProject(getActiveState() || state);
-    rowSpec.columns.forEach(function (colSpec) {
-      var opts = {
-        title: colSpec.title || null,
-        cmd: colSpec.cmd || null,
-        env: colSpec.env || null,
-        endpointId: colSpec.endpointId || null,
-        model: colSpec.model || null
-      };
-      var argList = colSpec.cmd ? (colSpec.cmdArgs || []) : null;
-      addColumn(argList, row, opts);
-    });
-  });
 }
 
 // Run FitAddon.fit(), then trim the row count down to what the renderer can
@@ -2729,6 +2736,9 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
       if (oldMap[p.path] === true && p.poppedOut === false) justPoppedIn.push(p.path);
     });
 
+    var previousProject = popoutMode && (config.projects || []).find(function (p) {
+      return p && p.path === popoutProjectKey;
+    });
     config = newCfg;
     // Keep every window on the same style when it is switched in another one.
     // Before the project list re-renders, so cards are built for the new style.
@@ -2736,6 +2746,17 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
     if (popoutMode) {
       var p = config.projects.find(function (x) { return x.path === popoutProjectKey; });
       if (p) {
+        // The main window may have switched projects since this popout opened.
+        config.activeProjectIndex = config.projects.indexOf(p);
+        p.activeWorkspaceId = null;
+        // Reloading clears the per-spawn profile override. Only compare the
+        // scalar settings saved by saveSpawnOptions for this project.
+        var before = (previousProject && previousProject.spawnOptions) || {};
+        var after = p.spawnOptions || {};
+        if (Object.keys(before).length !== Object.keys(after).length ||
+            Object.keys(after).some(function (key) { return before[key] !== after[key]; })) {
+          loadSpawnOptions();
+        }
         activeProjectNameEl.textContent = p.name;
         document.title = 'Claudes \u2013 ' + p.name;
       }
@@ -2765,45 +2786,13 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
   });
 }
 
-function prepareAndPopOut(projectPath) {
-  // Hand this project's columns off to a popout window. Doing it proactively
-  // (before the popout opens) avoids a race: the popout's renderer starts
-  // loading as soon as main.js creates the window, and it reads sessions.json
-  // on boot. If we relied on a reactive dispose in onConfigUpdated, the
-  // popout could read sessions.json before the snapshot-restore IPC was
-  // written to disk, and spawn a single blank column instead of resuming.
-  //
-  // Order:
-  //   1. Snapshot the current session list for the project.
-  //   2. Tear down main's DOM/xterms/ptys (removeColumn re-writes sessions
-  //      .json as it runs, ending at []).
-  //   3. Await saveSessions(snapshot) — IPCs are FIFO, so this lands after
-  //      every removeColumn's persistSessions has flushed.
-  //   4. Only then tell main.js to create the popout window.
-  if (!window.electronAPI || !window.electronAPI.saveSessions || !window.electronAPI.popOutProject) {
-    return;
-  }
+async function prepareAndPopOut(projectPath) {
+  if (!window.electronAPI || !window.electronAPI.popOutProject) return;
   var state = projectStates.get(projectPath);
   var transfer = [];
   if (state) {
-    state.columns.forEach(function (col, id) {
-      transfer.push({
-        ptyId: id,
-        cols: col.terminal ? col.terminal.cols : 120,
-        rows: col.terminal ? col.terminal.rows : 30,
-        cwd: col.cwd || projectPath,
-        cwdSource: col.cwdSource || null,
-        cmd: col.cmd || null,
-        cmdArgs: col.cmdArgs || [],
-        env: col.env || null,
-        sessionId: col.sessionId || null,
-        title: col.customTitle || null,
-        model: col.model || null,
-        profileId: col.profileId || null,
-        isDiff: !!col.isDiff
-      });
-    });
-
+    transfer = await collectColumnTransfer(state, projectPath);
+    if (projectStates.get(projectPath) !== state) return;
     var ids = Array.from(state.columns.keys());
     ids.forEach(function (id) { disposeColumnLocalOnly(id); });
 
@@ -2813,24 +2802,31 @@ function prepareAndPopOut(projectPath) {
       activeProjectKey = null;
     }
   }
-  window.electronAPI.popoutSetTransfer(projectPath, transfer).then(function () {
-    return window.electronAPI.popOutProject(projectPath);
-  });
+  await window.electronAPI.popoutSetTransfer(projectPath, transfer);
+  return window.electronAPI.popOutProject(projectPath);
 }
 
-// Invoked from main.js via webContents.executeJavaScript during popout close.
-// Collects this window's columns for the active project so main can reattach.
-window.collectPopoutTransferForClose = function () {
-  if (!popoutMode || !popoutProjectKey) return [];
-  var state = projectStates.get(popoutProjectKey);
-  if (!state) return [];
+// A fresh claim is private to its originating window. Allow its normal
+// completion or expiry before taking the snapshot, in either direction.
+async function collectColumnTransfer(state, projectPath) {
+  var deadline = Date.now() + 20000;
+  while (state.restorePromise || state.restoringLayout || state.pendingCodexSpawns ||
+      Array.from(state.columns.values()).some(function (col) {
+    return col.codexClaimId || col.codexRestarting;
+  })) {
+    if (Date.now() >= deadline) {
+      console.warn('Column transfer timed out after 20 seconds. Pending Codex columns will transfer unmanaged.');
+      break;
+    }
+    await new Promise(function (resolve) { setTimeout(resolve, 50); });
+  }
   var list = [];
   state.columns.forEach(function (col, id) {
-    list.push({
+    var entry = {
       ptyId: id,
       cols: col.terminal ? col.terminal.cols : 120,
       rows: col.terminal ? col.terminal.rows : 30,
-      cwd: col.cwd || popoutProjectKey,
+      cwd: col.cwd || projectPath,
       cwdSource: col.cwdSource || null,
       cmd: col.cmd || null,
       cmdArgs: col.cmdArgs || [],
@@ -2840,9 +2836,18 @@ window.collectPopoutTransferForClose = function () {
       model: col.model || null,
       profileId: col.profileId || null,
       isDiff: !!col.isDiff
-    });
+    };
+    if (col.cmd === 'codex') {
+      Object.assign(entry, window.CodexSpawn.codexTransferState(col));
+    }
+    list.push(entry);
   });
   return list;
+}
+
+window.collectPopoutTransferForClose = function () {
+  var state = popoutMode && projectStates.get(popoutProjectKey);
+  return state ? collectColumnTransfer(state, popoutProjectKey) : [];
 };
 
 function applyTransferredColumns(projIdx, transfer) {
@@ -2863,7 +2868,12 @@ function applyTransferredColumns(projIdx, transfer) {
   transfer.forEach(function (entry) {
     addColumn(entry.cmdArgs || [], null, {
       keepAutomationPage: true, // moving an existing terminal, not a spawn
+      projectKey: project.path,
       reattachPtyId: entry.ptyId,
+      codexManaged: entry.codexManaged,
+      codexThreadId: entry.codexThreadId,
+      codexRetryThreadId: entry.codexRetryThreadId,
+      spawnSessionTokens: entry.spawnSessionTokens,
       sessionId: entry.sessionId,
       title: entry.title,
       cmd: entry.cmd,
@@ -4061,7 +4071,7 @@ function renderProjectList() {
 // undefined for the popout/no-op paths) — callers that need ambient state
 // (currentProfileEnv, currentProfileId, ...) to be correct before acting can
 // await it; fire-and-forget callers are unaffected.
-function setActiveProject(index, isStartup) {
+function setActiveProject(index, isStartup, intent) {
   var project = config.projects[index];
   if (!project) return;
   var wsId = project.activeWorkspaceId;
@@ -4073,10 +4083,10 @@ function setActiveProject(index, isStartup) {
       wsId = null;
     }
   }
-  return setActiveWorkspace(index, wsId, isStartup);
+  return setActiveWorkspace(index, wsId, isStartup, intent);
 }
 
-function setActiveWorkspace(projectIndex, workspaceId, isStartup) {
+function setActiveWorkspace(projectIndex, workspaceId, isStartup, intent) {
   if (popoutMode) return;
   var project = config.projects[projectIndex];
   if (!project) return;
@@ -4161,7 +4171,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup) {
   refreshAutomations();
   var spawnOptionsPromise = loadSpawnOptions();
 
-  if (state.columns.size === 0) {
+  if (state.columns.size === 0 && intent !== 'layout') {
     if (state.suppressAutoSpawn) {
       // User explicitly killed all instances for this project/workspace —
       // don't surprise them by spawning a new one when they navigate back.
@@ -4171,7 +4181,9 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup) {
       // Always restore from disk when we have no in-memory columns for this
       // (project, workspace). restoreSessions internally falls back to a
       // default spawn when no sessions are saved.
-      restoreSessions(project.path, workspaceId);
+      restoreSessions(project.path, workspaceId, intent === 'spawn');
+    } else if (project.spawnOptions && project.spawnOptions.defaultAgent === 'codex') {
+      spawnFromOptions(null);
     } else {
       var spawnArgs = buildSpawnArgs();
       addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, { workspaceId: workspaceId });
@@ -4192,7 +4204,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup) {
   // Resolves once profile selection (currentProfileEnv/currentProfileId) for
   // the NEW project/workspace has landed — see loadSpawnOptions. Callers that
   // read that ambient state right after a programmatic switch can await it.
-  return spawnOptionsPromise;
+  return Promise.all([spawnOptionsPromise, state.restorePromise]);
 }
 
 // Popout windows display exactly one project's Primary columns. The normal
@@ -4240,10 +4252,15 @@ function activatePopoutProject(index) {
   loadHeadlessRunsForActiveProject();
 }
 
-function restoreSessions(projectPath, workspaceId) {
-  window.electronAPI.loadSessions(projectPath).then(async function (blob) {
+function restoreSessions(projectPath, workspaceId, skipDefault) {
+  var key = stateKey(projectPath, workspaceId);
+  var state = projectStates.get(key);
+  if (!state || state.restoringLayout || state.restorePromise) return state && state.restorePromise;
+  // Guard writes from the first disk read until the complete slice is ready.
+  state.restoringLayout = true;
+  state.restorePromise = window.electronAPI.loadSessions(projectPath).then(async function (blob) {
+    if (projectStates.get(key) !== state) return;
     var spawnArgs = buildSpawnArgs();
-    var state = projectStates.get(stateKey(projectPath, workspaceId));
 
     // Build endpoint-aware resume args + row opts for a saved entry. Shared by
     // the grid restore loop and the minimised restore loop so the endpoint /
@@ -4433,16 +4450,17 @@ function restoreSessions(projectPath, workspaceId) {
       }
     }
 
-    // Mark restore in progress so background timers (session-sync, title-edit) don't overwrite
-    // sessions.json with default-flex ratios before applyLayoutRatios runs.
-    if (state) state.restoringLayout = true;
-
-    try {
-      if (entries.length === 0 && minimizedEntries.length === 0) {
-        addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, { workspaceId: workspaceId, keepAutomationPage: true });
-        return;
+    if (entries.length === 0 && minimizedEntries.length === 0) {
+      if (skipDefault || state.columns.size) return;
+      var owner = config.projects.find(function (p) { return p.path === projectPath; });
+      if (owner && owner.spawnOptions && owner.spawnOptions.defaultAgent === 'codex') {
+        await spawnFromOptions(null, 'codex', { project: owner, workspaceId: workspaceId });
+      } else {
+        addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, {
+          projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true
+        });
       }
-
+    } else {
       var rowsByIdx = {};
       for (var k = 0; k < entries.length; k++) {
         var e = entries[k];
@@ -4454,7 +4472,7 @@ function restoreSessions(projectPath, workspaceId) {
           }
           targetRow = rowsByIdx[e.rowIdx];
         }
-        var rowOpts = { workspaceId: workspaceId, keepAutomationPage: true };
+        var rowOpts = { projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true };
         if (e.title) rowOpts.title = e.title;
         // Threaded through to addColumn's opts.model -> bindColumnBaseUrl's
         // oneMModel, so a Headroom-bound column restores pinned to the model
@@ -4514,7 +4532,7 @@ function restoreSessions(projectPath, workspaceId) {
       // restore lands the chip in a new bottom row when re-restored.
       for (var me = 0; me < minimizedEntries.length; me++) {
         var ment = minimizedEntries[me];
-        var minRowOpts = { workspaceId: workspaceId, keepAutomationPage: true };
+        var minRowOpts = { projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true };
         if (ment.title) minRowOpts.title = ment.title;
         if (ment.model) minRowOpts.model = ment.model;
         if (ment.profileId) minRowOpts.profileId = ment.profileId;
@@ -4547,18 +4565,19 @@ function restoreSessions(projectPath, workspaceId) {
         var mc = allColumns.get(newId);
         if (mc) mc.minimizeOrigin = null;
       }
-    } finally {
-      // Always clear the flag — even if a synchronous call above threw — so background
-      // persists are not silently disabled for the rest of the session. persistSessions
-      // runs after the reset so the canonicalising write actually happens.
-      if (state) state.restoringLayout = false;
-      persistSessions(projectPath, workspaceId);
     }
-
+    state.restoringLayout = false;
     if (typeof window.__renderStickyNotesForActiveProject === 'function') {
       window.__renderStickyNotesForActiveProject();
     }
+    if (projectStates.get(key) === state) await persistSessions(projectPath, workspaceId);
+  }).catch(function (error) {
+    console.error('Could not restore workspace sessions', error);
+  }).finally(function () {
+    state.restoringLayout = false;
+    state.restorePromise = null;
   });
+  return state.restorePromise;
 }
 
 // Strip args that don't apply to the target column's endpoint kind.
@@ -5527,17 +5546,21 @@ function createExitOverlay(id, exitCode, col) {
   msg.textContent = (col.cmd || 'Claude') + ' exited (code ' + exitCode + ')';
   var restartBtn = document.createElement('button');
   restartBtn.className = 'restart-btn';
-  restartBtn.textContent = col.cmd ? 'Restart' : 'Respawn';
+  restartBtn.textContent = col.cmd && col.cmd !== 'codex' ? 'Restart' : 'Respawn';
   var closeBtn = document.createElement('button');
   closeBtn.className = 'close-btn';
-  closeBtn.textContent = 'Close';
+  closeBtn.textContent = col.cmd === 'codex' ? 'Kill' : 'Close';
+  if (col.codexRetryThreadId) {
+    msg.textContent = 'Could not reconnect to Codex. Your conversation is saved.';
+    restartBtn.textContent = 'Retry';
+  }
 
   restartBtn.addEventListener('click', function () {
-    overlay.remove();
     if (col.cmd === 'codex') {
       restartColumn(id);
       return;
     }
+    overlay.remove();
     fitTerminal(col.terminal, col.fitAddon);
     var sendMsg = { type: 'create', id: id, cols: col.terminal.cols, rows: col.terminal.rows, cwd: window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey) };
     if (col.cmd) {
@@ -5572,6 +5595,20 @@ function createExitOverlay(id, exitCode, col) {
 
   overlay.appendChild(msg);
   overlay.appendChild(restartBtn);
+  if (col.codexRetryThreadId) {
+    var directBtn = document.createElement('button');
+    directBtn.className = restartBtn.className;
+    directBtn.textContent = 'Spawn direct column';
+    directBtn.addEventListener('click', function () {
+      if (directBtn.disabled) return;
+      directBtn.disabled = true;
+      var direct = window.CodexSpawn.buildCodexRestore(window.CodexSpawn.codexColumnIntent(col),
+        col.cwd, codexRestoreModels(window.CodexSpawn.codexTuningFromArgs(col.cmdArgs).model));
+      addColumn(direct.args, null, { cmd: 'codex', cwd: col.cwd, projectKey: col.projectKey, workspaceId: col.workspaceId });
+      persistSessions(col.projectKey, col.workspaceId);
+    });
+    overlay.appendChild(directBtn);
+  }
   overlay.appendChild(closeBtn);
   return overlay;
 }
@@ -5582,10 +5619,11 @@ function createExitOverlay(id, exitCode, col) {
 
 function addColumn(args, targetRow, opts) {
   opts = opts || {};
-  if (!activeProjectKey) return;
-
-  var state = getActiveState();
-  if (!state) return;
+  // Managed preparation may finish after a project or workspace switch.
+  var projectKey = opts.projectKey || activeProjectKey;
+  if (!projectKey) return;
+  var state = opts.projectKey ? projectStates.get(stateKey(projectKey, opts.workspaceId)) : getActiveState();
+  if (!state || (targetRow && !state.rows.includes(targetRow))) return;
   // Allocate first: a throw here must leave no row, page or hint change behind.
   var id;
   if (opts.reattachPtyId != null) {
@@ -5597,7 +5635,7 @@ function addColumn(args, targetRow, opts) {
   // A column the user spawns belongs on screen, so it takes over from the
   // automation page. Restore and transfer paths add columns on their own
   // schedule (possibly after the user opened a page) and pass keepAutomationPage.
-  if (!opts.keepAutomationPage) closeAutomationPage();
+  if (!opts.keepAutomationPage && state === getActiveState()) closeAutomationPage();
   // User is spawning a column — clear the post-killAll suppression and hide
   // the empty-state hint.
   state.suppressAutoSpawn = false;
@@ -5982,7 +6020,7 @@ function addColumn(args, targetRow, opts) {
     return true;
   });
 
-  var cwd = opts.cwd || activeProjectKey;
+  var cwd = opts.cwd || projectKey;
   var claudeArgs = args || [];
   var cmd = opts.cmd || null;
   // Project root for MCP-selection lookup: captured synchronously here (before
@@ -5992,7 +6030,7 @@ function addColumn(args, targetRow, opts) {
   // mcp:buildProjectConfig in main.js), which is exactly what `activeProjectKey`
   // holds (set to `project.path` on project switch) — NOT `cwd`, which may be a
   // worktree/custom subdirectory distinct from the project root.
-  var mcpProjectRoot = activeProjectKey;
+  var mcpProjectRoot = projectKey;
 
   // Pin a deterministic session id for fresh local Claude spawns by injecting
   // --session-id, so voice/attribution resolves to the exact JSONL the CLI
@@ -6016,7 +6054,10 @@ function addColumn(args, targetRow, opts) {
     ? window.electronAPI.getRecentSessions(cwd, opts.profileId)
     : Promise.resolve([]);
 
-  requestAnimationFrame(async function () {
+  // An occluded window may not get a frame before a Codex ticket expires.
+  var scheduleAttach = cmd === 'codex' || opts.reattachPtyId != null ? queueMicrotask : requestAnimationFrame;
+  scheduleAttach(async function () {
+    if (allColumns.get(id) !== colData || colData.codexRetryThreadId) return;
     fitTerminal(terminal, fitAddon);
     if (opts.reattachPtyId != null) {
       // Pty already exists in pty-server — just rebind it to this window's WS.
@@ -6123,24 +6164,7 @@ function addColumn(args, targetRow, opts) {
       if (c.activityState === 'attention') {
         c.hasUserInput = false;
         c.notified = true;
-        if (c.headerEl) c.headerEl.classList.remove('attention-flash');
-        var projKey = c.projectKey;
-        if (projKey) {
-          var sidebarItem = projectListEl.querySelector('.project-item[data-project-path="' + CSS.escape(projKey) + '"]');
-          if (sidebarItem && sidebarItem.classList.contains('attention-flash')) {
-            var otherFlashing = false;
-            allColumns.forEach(function (other) {
-              if (other !== c && other.projectKey === projKey && other.headerEl &&
-                  other.headerEl.classList.contains('attention-flash')) {
-                otherFlashing = true;
-              }
-            });
-            if (!otherFlashing) {
-              projectsNeedingAttention.delete(projKey);
-              sidebarItem.classList.remove('attention-flash');
-            }
-          }
-        }
+        clearColumnFlash(id, c);
         // Stop taskbar flash too (only if window is focused — clicking already stops it)
         if (window.electronAPI && window.electronAPI.stopFlashFrame && document.hasFocus()) {
           window.electronAPI.stopFlashFrame();
@@ -6165,7 +6189,7 @@ function addColumn(args, targetRow, opts) {
         // path because we *know* the user just submitted. (Column id is
         // the closure variable `id`; the column object itself has no
         // `id` property — Map key only.)
-        if (window.Clawd && window.Clawd.setColumnAnimation) {
+        if (!c.codexManaged && window.Clawd && window.Clawd.setColumnAnimation) {
           window.Clawd.setColumnAnimation(id, 'thinking');
         }
       }
@@ -6337,7 +6361,7 @@ function addColumn(args, targetRow, opts) {
     attachments: [],  // files Claude has sent via SendUserFile; see renderAttachmentStrip
     cwd: cwd,
     cwdSource: opts.cwdSource || null,
-    projectKey: activeProjectKey,
+    projectKey: projectKey,
     // Stamp the workspaceId so later persist/restore/focus-flow can route to
     // the right bucket. Honor explicit opts.workspaceId (popout transfers,
     // restoreSessions, setActiveWorkspace) otherwise read the active project's
@@ -6357,6 +6381,7 @@ function addColumn(args, targetRow, opts) {
     codexClaimId: window.CodexSpawn.isCodexClaimId(opts.codexClaimId) ? opts.codexClaimId : null,
     codexClaimCwd: window.CodexSpawn.isCodexClaimId(opts.codexClaimId) && opts.codexClaimCwd === cwd ? cwd : null,
     codexManaged: !!opts.codexManaged,
+    codexRetryThreadId: window.CodexSpawn.isCodexThreadId(opts.codexRetryThreadId) ? opts.codexRetryThreadId : null,
     model: detectedModel,    // for ctx meter limit (200k vs 1M)
     effort: detectedEffort,  // current effort; source of truth for the header badge + respawns
     env: opts.env || null,
@@ -6371,7 +6396,7 @@ function addColumn(args, targetRow, opts) {
     notified: false,
     spawnSessionPct: null,    // (unused) five_hour.utilization at spawn — kept for backward compat
     spawnWeeklyPct: null,     // (unused) reserved
-    spawnSessionTokens: null, // context-token count at spawn — set on first ctx poll
+    spawnSessionTokens: Number.isFinite(opts.spawnSessionTokens) ? opts.spawnSessionTokens : null,
     // For resumed columns the meter is enabled immediately so the existing
     // context is shown. For brand-new columns it stays disabled until the
     // user actually submits — Claude CLI writes a synthetic assistant entry
@@ -6447,11 +6472,13 @@ function addColumn(args, targetRow, opts) {
   var effortBadgeEl = header.querySelector('.col-effort');
   if (effortBadgeEl && colData.effort && isValidEffort(colData.effort)) effortBadgeEl.value = colData.effort;
   updateColumnTargetBadge(id);
-  if (cmd === 'codex' && colData.codexThreadId) startCodexThreadState(id);
+  if (cmd === 'codex' && colData.codexRetryThreadId) showCodexRetry(id, colData);
+  else if (cmd === 'codex' && colData.codexThreadId) startCodexThreadState(id);
   else if (cmd === 'codex' && colData.codexManaged && colData.codexClaimId) showCtxMeterPlaceholder(colData, '…');
   else if (cmd === 'codex') markCodexFallback(colData);
   else startContextMeterPoll(id);
-  setFocusedColumn(id);
+  if (state === getActiveState()) setFocusedColumn(id);
+  else rememberFocusedColumn(state, id);
   if (lastPlanLimitsResult && lastPlanLimitsResult.ok && lastPlanLimitsResult.data) {
     var d0 = lastPlanLimitsResult.data;
     colData.spawnSessionPct = d0.five_hour ? d0.five_hour.utilization : null;
@@ -7425,7 +7452,7 @@ function persistSessions(projectKey, workspaceId) {
           // storing a `cmd` there turns a data file into an execution vector on
           // project open. Store validated intent and rebuild the command from
           // our own catalogue on restore instead.
-          Object.assign(entry, window.CodexSpawn.codexPersistShape(col2.cmdArgs || [], col2.codexThreadId, col2.codexManaged));
+          Object.assign(entry, window.CodexSpawn.codexColumnIntent(col2));
         }
         rowEntries.push(entry);
       }
@@ -7457,7 +7484,7 @@ function persistSessions(projectKey, workspaceId) {
       if (mcol.model) ment.model = mcol.model;
       if (mcol.cmd) {
         // See the security note in the grid loop above.
-        Object.assign(ment, window.CodexSpawn.codexPersistShape(mcol.cmdArgs || [], mcol.codexThreadId, mcol.codexManaged));
+        Object.assign(ment, window.CodexSpawn.codexColumnIntent(mcol));
       }
       sessionData.push(ment);
     }
@@ -7699,11 +7726,37 @@ function migrateColumnToWorkspace(colId, targetWsId) {
   saveColumnCounts();
 }
 
-async function restartColumn(id) {
+async function restartColumn(id, ptyMissing) {
   var col = allColumns.get(id);
-  if (!col) return;
-  if (col.isDiff) return;
+  if (!col || col.isDiff || col.codexRestarting) return;
   var hadExitOverlay = !!col.element.querySelector('.exit-overlay');
+  var requestedId = col.codexRetryThreadId || col.codexThreadId;
+  var remoteResumeArgs = null;
+  if (col.cmd === 'codex') {
+    col.codexRestarting = true;
+    try {
+      var preparedThread = await window.electronAPI.codexPrepareThread({
+        cwd: window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey),
+        threadId: window.CodexSpawn.isCodexThreadId(requestedId) ? requestedId : undefined
+      });
+      if (preparedThread && preparedThread.ok && /^[0-9a-f]{64}$/i.test(preparedThread.spawnTicket || '')) {
+        remoteResumeArgs = window.CodexSpawn.buildCodexRemoteAttach(col.cmdArgs || [], preparedThread);
+      }
+    } catch (e) { /* a saved conversation stays retriable below */ }
+    finally { col.codexRestarting = false; }
+    if (allColumns.get(id) !== col) return;
+    if (!remoteResumeArgs && requestedId) {
+      if (!ptyMissing && !hadExitOverlay && col.codexManaged) {
+        showToast('Could not resume Codex. The current terminal is still open.', { kind: 'warn' });
+      } else {
+        showCodexRetry(id, col);
+        persistSessions(col.projectKey, col.workspaceId);
+      }
+      return;
+    }
+    col.codexThreadState = null;
+    col.codexRetryThreadId = null;
+  }
 
   // Reset the per-column delta baseline so the Δ pill measures from this respawn,
   // not from the original spawn. The next ctx poll repopulates spawnSessionTokens.
@@ -7743,36 +7796,22 @@ async function restartColumn(id) {
   if (col.cmd) {
     sendMsg.cmd = col.cmd;
     sendMsg.args = col.cmdArgs || [];
-    var codexRestartManaged = false;
-    if (col.cmd === 'codex' && window.electronAPI && window.electronAPI.codexPrepareThread) {
-      try {
-        var preparedThread = await window.electronAPI.codexPrepareThread({
-          cwd: sendMsg.cwd,
-          threadId: window.CodexSpawn.isCodexThreadId(col.codexThreadId) ? col.codexThreadId : undefined
-        });
-        var remoteResumeArgs = preparedThread && preparedThread.ok && /^[0-9a-f]{64}$/i.test(preparedThread.spawnTicket || '')
-          ? window.CodexSpawn.buildCodexRemoteAttach(col.cmdArgs || [], preparedThread)
-          : null;
-        if (remoteResumeArgs) {
-          sendMsg.args = remoteResumeArgs;
-          sendMsg.spawnTicket = preparedThread.spawnTicket;
-          col.codexManaged = true;
-          codexRestartManaged = true;
-          if (preparedThread.mode === 'resume') {
-            col.codexThreadId = preparedThread.threadId;
-            col.codexClaimId = null;
-            col.codexClaimCwd = null;
-            startCodexThreadState(id);
-          } else if (preparedThread.mode === 'fresh') {
-            col.codexThreadId = null;
-            col.codexClaimId = preparedThread.claimId;
-            col.codexClaimCwd = sendMsg.cwd;
-            showCtxMeterPlaceholder(col, '…');
-          }
-        }
-      } catch (e) { /* retain the direct CLI fallback argv */ }
-    }
-    if (col.cmd === 'codex' && !codexRestartManaged) {
+    if (remoteResumeArgs) {
+      sendMsg.args = remoteResumeArgs;
+      sendMsg.spawnTicket = preparedThread.spawnTicket;
+      col.codexManaged = true;
+      if (preparedThread.mode === 'resume') {
+        col.codexThreadId = preparedThread.threadId;
+        col.codexClaimId = null;
+        col.codexClaimCwd = null;
+        startCodexThreadState(id);
+      } else if (preparedThread.mode === 'fresh') {
+        col.codexThreadId = null;
+        col.codexClaimId = preparedThread.claimId;
+        col.codexClaimCwd = sendMsg.cwd;
+        showCtxMeterPlaceholder(col, '…');
+      }
+    } else if (col.cmd === 'codex') {
       col.codexThreadId = null;
       col.codexClaimId = null;
       col.codexClaimCwd = null;
@@ -7811,7 +7850,7 @@ async function restartColumn(id) {
   // removes that exact PTY generation from its map before its async exit
   // callback runs, so the killed generation cannot emit an exit message here.
   // Do not suppress the next renderer exit: it would belong to the replacement.
-  if (!hadExitOverlay) {
+  if (!hadExitOverlay && !ptyMissing) {
     wsSend({ type: 'kill', id: id });
   }
   gatedWsSend(sendMsg);
@@ -7819,7 +7858,7 @@ async function restartColumn(id) {
   // hooks now reach the column it will never re-flag; if they still don't, the
   // sweep can surface the hint again after the grace window.
   col.hookEverSeen = false; col.lastHookAt = 0; col.staleHintShown = false;
-  setColumnActivity(id, 'working');
+  setColumnActivity(id, col.codexManaged && col.codexThreadId ? 'waiting' : 'working');
 }
 
 function tryEndpointFailover(colId) {
@@ -7875,30 +7914,7 @@ function tryEndpointFailover(colId) {
   });
 }
 
-function setFocusedColumn(id, opts) {
-  var col = allColumns.get(id);
-  if (!col) return;
-  var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
-  if (!state) return;
-
-  if (state.focusedColumnId !== null && state.focusedColumnId !== id) {
-    var prev = allColumns.get(state.focusedColumnId);
-    if (prev) prev.element.classList.remove('focused');
-  }
-  state.focusedColumnId = id;
-  // A column in a hidden (non-active) project/workspace must not take the
-  // window-wide focus id, or the visible focused column would start batching.
-  // getActiveState() is null in popouts, where we keep assigning.
-  var activeState = getActiveState();
-  if (!activeState || activeState === state) lastFocusedColumnId = id;
-  // Show output held while the column was unfocused before the user types.
-  if (outputBatcher) outputBatcher.flush(id);
-  col.element.classList.add('focused');
-  if (col.terminal) col.terminal.focus();
-  if (window.Clawd && typeof window.Clawd.setFocusedColumn === 'function') {
-    window.Clawd.setFocusedColumn(id);
-  }
-
+function clearColumnFlash(id, col) {
   // Clear attention flash on this column's header
   if (col.headerEl) col.headerEl.classList.remove('attention-flash');
 
@@ -7927,6 +7943,37 @@ function setFocusedColumn(id, opts) {
     var item = projectListEl.querySelector(sel);
     if (item) item.classList.remove('attention-flash');
   }
+}
+
+function rememberFocusedColumn(state, id) {
+  if (state.focusedColumnId !== null && state.focusedColumnId !== id) {
+    var prev = allColumns.get(state.focusedColumnId);
+    if (prev) prev.element.classList.remove('focused');
+  }
+  state.focusedColumnId = id;
+}
+
+function setFocusedColumn(id, opts) {
+  var col = allColumns.get(id);
+  if (!col) return;
+  var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
+  if (!state) return;
+
+  rememberFocusedColumn(state, id);
+  // A column in a hidden (non-active) project/workspace must not take the
+  // window-wide focus id, or the visible focused column would start batching.
+  // getActiveState() is null in popouts, where we keep assigning.
+  var activeState = getActiveState();
+  if (!activeState || activeState === state) lastFocusedColumnId = id;
+  // Show output held while the column was unfocused before the user types.
+  if (outputBatcher) outputBatcher.flush(id);
+  col.element.classList.add('focused');
+  if (col.terminal) col.terminal.focus();
+  if (window.Clawd && typeof window.Clawd.setFocusedColumn === 'function') {
+    window.Clawd.setFocusedColumn(id);
+  }
+
+  clearColumnFlash(id, col);
 
   invalidatePathExists(gitTargetCwd());
   invalidateProjectRootBranch(col.projectKey);
@@ -8542,12 +8589,17 @@ async function spawnCodexColumn(cwd, targetRow, semanticSpec, options) {
   var requestedThreadId = options.threadId || columnOpts.codexThreadId || null;
   var prepared = null;
   if (window.electronAPI && window.electronAPI.codexPrepareThread) {
+    var state = columnOpts.projectKey
+      ? projectStates.get(stateKey(columnOpts.projectKey, columnOpts.workspaceId)) : getActiveState();
+    if (!state) return;
+    state.pendingCodexSpawns++;
     try {
       prepared = await window.electronAPI.codexPrepareThread({
         cwd: effectiveCwd,
         threadId: window.CodexSpawn.isCodexThreadId(requestedThreadId) ? requestedThreadId : undefined
       });
     } catch (e) { prepared = null; }
+    finally { state.pendingCodexSpawns--; }
   }
   var managedArgs = prepared && prepared.ok && /^[0-9a-f]{64}$/i.test(prepared.spawnTicket || '')
     ? window.CodexSpawn.buildCodexRemoteAttach(semanticArgs, prepared, options.prompt)
@@ -8573,15 +8625,13 @@ async function spawnCodexColumn(cwd, targetRow, semanticSpec, options) {
     };
   }
 
-  // App-server is intentionally a progressive enhancement. If it cannot be
-  // started, keep the shipped direct CLI path fully usable.
+  // Only fresh starts fall back automatically. Keep an unavailable resume
+  // parked in its original row until the user can retry it.
   var directArgs = semanticArgs.slice();
   if (typeof options.prompt === 'string' && options.prompt.trim()) directArgs.push(options.prompt.trim());
-  // A direct TUI starts a different conversation. Carrying the old managed
-  // id would make the next app launch jump backwards to the pre-fallback
-  // thread, so deliberately sever that association.
   delete columnOpts.codexThreadId;
   columnOpts.codexManaged = false;
+  if (window.CodexSpawn.isCodexThreadId(requestedThreadId)) columnOpts.codexRetryThreadId = requestedThreadId;
   addColumn(directArgs, targetRow, columnOpts);
   var directColumn = allColumns.get(globalColumnId);
   if (directColumn) persistSessions(directColumn.projectKey, directColumn.workspaceId);
@@ -8768,6 +8818,7 @@ async function handoffColumnToCodex(id) {
     tier: optCodexTier ? optCodexTier.value : ''
   });
   await spawnCodexColumn(cwd, null, spec, {
+    columnOpts: { projectKey: col.projectKey, workspaceId: col.workspaceId },
     prompt: window.CodexHandoff.buildHandoffPrompt(relPath)
   });
   showToast('Handed off to a new Codex column (' + turns.length + ' turn(s))', { kind: 'success' });
@@ -9194,7 +9245,7 @@ document.addEventListener('keydown', function (e) {
   var mod = cmdOrCtrl(e);
   if (mod && e.shiftKey && (e.key === 'T' || e.key === 't')) {
     e.preventDefault();
-    addColumn(null, null, spawnOpts());
+    spawnProjectDefault();
     return;
   }
   if (mod && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
@@ -12027,7 +12078,7 @@ function clawdResolveHookColumnEx(event) {
   var match = null;
   if (sid) {
     allColumns.forEach(function (col, id) {
-      if (col.sessionId === sid) match = id;
+      if (!col.cmd && !col.isDiff && col.sessionId === sid) match = id;
     });
     if (match != null) return { colId: match, via: 'sid' };
   }
@@ -12036,7 +12087,7 @@ function clawdResolveHookColumnEx(event) {
     var ambiguous = false;
     var cwdColumns = [];
     allColumns.forEach(function (col, id) {
-      if (col.projectKey !== cwd) return;
+      if (col.cmd || col.isDiff || col.projectKey !== cwd) return;
       cwdColumns.push({ colId: id, lastInputAt: col.lastInputAt });
       if (found != null) ambiguous = true;
       else found = id;
@@ -13284,6 +13335,21 @@ function clawdForceRefresh() {
 // Init
 // ============================================================
 
+// Keyboard and palette Claude spawns inherit the profile and endpoint only.
+async function spawnProjectDefault() {
+  var state = getActiveState();
+  if (state && state.restorePromise) {
+    await state.restorePromise;
+    if (getActiveState() !== state) return;
+  }
+  var project = config.projects[config.activeProjectIndex];
+  if (!project || project.path !== activeProjectKey) return;
+  if (project.spawnOptions && project.spawnOptions.defaultAgent === 'codex') {
+    return spawnFromOptions(null, 'codex');
+  }
+  addColumn(null, null, spawnOpts());
+}
+
 // Shared by the Spawn button and Add Row: both must apply the dropdown's
 // options (permission mode, --bare, --model, worktree, ...) via
 // buildSpawnArgs(), and must go through the spawnOpts() *helper* (below) —
@@ -13293,18 +13359,47 @@ function clawdForceRefresh() {
 // `makeRow` is a lazy row-creation callback rather than an already-created
 // row so that an aborted spawn (project switched mid worktree-resolve)
 // doesn't leave a stray empty row behind.
-async function spawnFromOptions(makeRow) {
-  var projectAtClick = activeProjectKey;
-  var raw = optWorktree.value.trim();
-  var resolved = { kind: 'none' };
-  if (raw && projectAtClick) {
-    resolved = await window.electronAPI.resolveWorktree(projectAtClick, raw);
+async function spawnFromOptions(makeRow, explicitAgent, restore) {
+  var project = restore ? restore.project : config.projects[config.activeProjectIndex];
+  if (!project || (!restore && project.path !== activeProjectKey)) return;
+  var state = getActiveState();
+  if (!restore && state && state.restorePromise) {
+    await state.restorePromise;
+    if (getActiveState() !== state) return;
   }
-  if (activeProjectKey !== projectAtClick) return;
+  var options = project.spawnOptions || {};
+  var agent = explicitAgent || options.defaultAgent;
+  var workspaceId = restore ? restore.workspaceId : project.activeWorkspaceId;
+  var raw = (restore ? options.worktree || '' : optWorktree.value).trim();
+  var resolved = { kind: 'none' };
+  if (raw && window.electronAPI) {
+    resolved = await window.electronAPI.resolveWorktree(project.path, raw);
+  }
+  if (!restore && getActiveState() !== state) return;
   var extra = {};
   if (resolved.kind === 'cwd') {
     extra.cwd = resolved.path;
     extra.cwdSource = 'manual';
+  }
+  if (agent === 'codex') {
+    if (!codexPresent && !(window.electronAPI && await window.electronAPI.hasCodex())) {
+      showToast('Codex is unavailable. Choose Claude in Spawn options.', { kind: 'warn' });
+      return;
+    }
+    if (raw && !extra.cwd) {
+      showToast('The worktree does not exist yet. Codex will start in the project folder.', { kind: 'warn' });
+    }
+    await ensureCodexCatalog();
+    if (!restore && getActiveState() !== state) return;
+    var cwd = extra.cwd || project.path;
+    var spec = window.CodexSpawn.buildCodexRestore({
+      kind: 'codex', codexPreset: options.codexApprovalMode,
+      codexModel: options.codexModel, codexEffort: options.codexEffort, codexTier: options.codexTier
+    }, cwd, codexRestoreModels(options.codexModel));
+    extra.projectKey = project.path;
+    extra.workspaceId = workspaceId || null;
+    extra.keepAutomationPage = !!restore;
+    return spawnCodexColumn(cwd, makeRow ? makeRow() : null, spec, { columnOpts: extra });
   }
   // Threaded through to bindColumnBaseUrl (via addColumn's opts.model) so a
   // Headroom-bound spawn pins ANTHROPIC_MODEL to the dropdown pick even
@@ -13331,23 +13426,16 @@ btnAdd.addEventListener('click', async function () {
     btnAdd.disabled = false;
   }
 });
-// Spawn Codex — a first-class action in the spawn dropdown. Deliberately
-// bypasses buildSpawnArgs() and every Claude-only spawn option: a Codex column
-// is just a cmd column running `codex`, which the rest of the app already
-// treats as "not Claude" (no headroom/voice/session machinery attaches).
-if (btnSpawnCodex) {
-  btnSpawnCodex.addEventListener('click', async function (e) {
+// Keep both agents one click away without changing the project default.
+function spawnOnce(button, agent) {
+  button.addEventListener('click', async function (e) {
     e.stopPropagation();
-    var preset = optCodexApproval ? optCodexApproval.value : window.CodexSpawn.DEFAULT_CODEX_APPROVAL;
-    var spec = window.CodexSpawn.buildCodexSpawn(null, preset, {
-      model: optCodexModel ? optCodexModel.value : '',
-      effort: optCodexEffort ? optCodexEffort.value : '',
-      tier: optCodexTier ? optCodexTier.value : ''
-    });
-    await spawnCodexColumn(null, null, spec);
     closeSpawnDropdown();
+    await spawnFromOptions(null, agent);
   });
 }
+spawnOnce(btnSpawnCodex, 'codex');
+spawnOnce(btnSpawnClaude, 'claude');
 btnAddRow.addEventListener('click', addRow);
 btnToggleSidebar.addEventListener('click', toggleSidebar);
 themeSelect.addEventListener('change', function () {
@@ -13474,6 +13562,16 @@ function truncateLabel(s, max) {
 }
 
 function updateSpawnButtonLabel() {
+  var useCodex = optDefaultAgent.value === 'codex';
+  btnAdd.title = (useCodex ? 'Spawn Codex' : 'Spawn Claude') + ' (Ctrl+Shift+T)';
+  btnSpawnClaude.classList.toggle('codex-hidden', !useCodex);
+  document.getElementById('opt-default-agent-row').classList.toggle('codex-hidden', !codexPresent && !useCodex);
+  if (useCodex) {
+    btnAdd.textContent = '+ Spawn Codex';
+    btnAdd.classList.remove('has-options');
+    btnAddOptions.classList.remove('has-options');
+    return;
+  }
   var tags = [];
   var preset = currentEndpointId
     ? endpointPresets.find(function (p) { return p.id === currentEndpointId; })
@@ -13507,6 +13605,7 @@ function updateSpawnButtonLabel() {
 function saveSpawnOptions() {
   if (config.activeProjectIndex == null || !config.projects[config.activeProjectIndex]) return;
   config.projects[config.activeProjectIndex].spawnOptions = {
+    defaultAgent: optDefaultAgent.value,
     permissionMode: optPermissionMode.value,
     remoteControl: optRemoteControl.checked,
     bare: optBare.checked,
@@ -13529,6 +13628,7 @@ function loadSpawnOptions() {
   if (config.activeProjectIndex != null && config.projects[config.activeProjectIndex]) {
     opts = config.projects[config.activeProjectIndex].spawnOptions || {};
   }
+  optDefaultAgent.value = opts.defaultAgent === 'codex' ? 'codex' : 'claude';
   optPermissionMode.value = PermissionMode.migratePermissionMode(opts);
   optRemoteControl.checked = !!opts.remoteControl;
   optBare.checked = !!opts.bare;
@@ -13621,6 +13721,9 @@ btnAddOptions.addEventListener('click', function (e) {
 
 // Update button label and persist when any option changes
 function onSpawnOptionChanged() { updateSpawnButtonLabel(); saveSpawnOptions(); }
+optDefaultAgent.addEventListener('change', onSpawnOptionChanged);
+optDefaultAgent.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+optDefaultAgent.addEventListener('click', function (e) { e.stopPropagation(); });
 optPermissionMode.addEventListener('change', onSpawnOptionChanged);
 optRemoteControl.addEventListener('change', onSpawnOptionChanged);
 optBare.addEventListener('change', onSpawnOptionChanged);
@@ -13711,6 +13814,7 @@ function initCodexUI() {
   if (!btnSpawnCodex || !window.electronAPI || !window.electronAPI.hasCodex) return;
   window.electronAPI.hasCodex().then(function (present) {
     codexPresent = !!present;
+    updateSpawnButtonLabel();
     if (!present) return;
     btnSpawnCodex.classList.remove('codex-hidden');
     if (spawnCodexDivider) spawnCodexDivider.classList.remove('codex-hidden');
@@ -16578,6 +16682,36 @@ function showDeltaPillPlaceholder(col) {
   col.deltaSessionEl.title = 'Waiting for first assistant turn…';
 }
 
+function showCodexRetry(id, col) {
+  col.codexRetryThreadId = col.codexThreadId || col.codexRetryThreadId;
+  col.codexManaged = false;
+  col.codexThreadId = null;
+  col.codexThreadState = null;
+  var overlay = col.element.querySelector('.exit-overlay');
+  if (overlay) overlay.remove();
+  var badge = col.headerEl.querySelector('.col-codex-badge');
+  if (badge) {
+    badge.textContent = 'Disconnected';
+    badge.classList.add('col-codex-badge-fallback');
+    updateCodexBadgeAccessibility(badge, null, 'Disconnected. Retry to resume Codex.');
+  }
+  showCtxMeterPlaceholder(col, '—');
+  col.element.appendChild(createExitOverlay(id, null, col));
+  setColumnActivity(id, 'exited');
+}
+
+if (window.electronAPI && window.electronAPI.onCodexBridgeLost) {
+  window.electronAPI.onCodexBridgeLost(function () {
+    allColumns.forEach(function (col, id) {
+      if (col.cmd !== 'codex' || !col.codexManaged || !col.codexThreadId) return;
+      // This TUI was bound to the lost server. It cannot change endpoints.
+      wsSend({ type: 'kill', id: id });
+      showCodexRetry(id, col);
+      persistSessions(col.projectKey, col.workspaceId);
+    });
+  });
+}
+
 function markCodexFallback(col) {
   if (!col || col.cmd !== 'codex') return;
   showCtxMeterPlaceholder(col, '—');
@@ -16595,9 +16729,25 @@ function markCodexFallback(col) {
   }
 }
 
-function applyCodexThreadState(col, threadState) {
-  if (!col || !threadState || threadState.threadId !== col.codexThreadId) return;
+function applyCodexThreadState(id, threadState) {
+  var col = allColumns.get(id);
+  if (!col || !col.codexManaged || col.activityState === 'exited' ||
+      !threadState || threadState.threadId !== col.codexThreadId) return;
+  var previous = col.codexThreadState;
+  var transition = window.CodexThreadState.activityTransition(previous && previous.status, threadState.status);
   col.codexThreadState = threadState;
+  if (transition) {
+    if (transition.state === 'working') {
+      col.notified = false;
+      clearColumnFlash(id, col);
+    }
+    setColumnActivity(id, transition.state);
+    // setColumnActivity already idles Clawd when a turn ends.
+    if (transition.state !== 'waiting' && window.Clawd && window.Clawd.setColumnAnimation) {
+      window.Clawd.setColumnAnimation(id, transition.animation);
+    }
+    if (transition.notify) notifyAttentionNeeded(id, true);
+  }
   var settings = threadState.settings || {};
   var detail = [settings.model, settings.reasoningEffort, settings.serviceTier, threadState.status]
     .filter(function (value) { return !!value; }).join(' · ');
@@ -16608,6 +16758,18 @@ function applyCodexThreadState(col, threadState) {
     updateCodexBadgeAccessibility(badge, settings, detail);
   }
 
+  // A compaction event still carries the previous usage snapshot. Rebase
+  // when the next distinct sample arrives, even if the limit is unknown.
+  var tokens = threadState.context && threadState.context.usedTokens;
+  var previousTokens = previous && previous.context && previous.context.usedTokens;
+  if (previous && threadState.compactedAt != null && threadState.compactedAt !== previous.compactedAt) {
+    col.spawnSessionTokens = null;
+    if (col.deltaSessionEl) col.deltaSessionEl.setAttribute('hidden', '');
+  }
+  if (Number.isFinite(tokens) && tokens >= 0 && tokens !== previousTokens) {
+    if (col.spawnSessionTokens == null || tokens < col.spawnSessionTokens) col.spawnSessionTokens = tokens;
+    updateColumnDeltaFromTokens(col, tokens);
+  }
   var display = window.CodexSpawn.codexContextDisplay(threadState);
   if (!display) {
     showCtxMeterPlaceholder(col, threadState.status === 'running' ? '…' : '—');
@@ -16626,9 +16788,9 @@ function applyCodexThreadState(col, threadState) {
 
 function handleCodexThreadState(threadState) {
   if (!threadState || !window.CodexSpawn.isCodexThreadId(threadState.threadId)) return;
-  allColumns.forEach(function (col) {
+  allColumns.forEach(function (col, id) {
     if (col && col.cmd === 'codex' && col.codexThreadId === threadState.threadId) {
-      applyCodexThreadState(col, threadState);
+      applyCodexThreadState(id, threadState);
     }
   });
 }
@@ -16637,17 +16799,18 @@ function markCodexClaimExpired(col, reason) {
   if (!col || col.cmd !== 'codex') return;
   showCtxMeterPlaceholder(col, '—');
   var label = reason === 'unavailable' ? 'Attach unavailable' : 'Attach timed out';
-  col.ctxMeterEl.title = label + ' · live context and native resume are unavailable.\nRelaunch Claudes to retry the managed connection safely.';
+  var action = reason === 'unavailable' ? 'Respawn to retry.' : 'Relaunch Claudes to retry.';
+  col.ctxMeterEl.title = label + ' · live context and native resume are unavailable.\n' + action;
   col.ctxMeterEl.setAttribute('aria-valuetext', label + '; live Codex context unavailable');
   var badge = col.headerEl && col.headerEl.querySelector('.col-codex-badge');
   if (badge) {
     badge.textContent = label;
     badge.classList.add('col-codex-badge-fallback');
-    updateCodexBadgeAccessibility(badge, null, label + ' · Relaunch Claudes to retry');
+    updateCodexBadgeAccessibility(badge, null, label + ' · ' + action);
   }
   if (!codexAttachWarningShown) {
     codexAttachWarningShown = true;
-    showToast(label + ' — relaunch Claudes to retry live context and native resume.', { kind: 'warn', duration: 7000 });
+    showToast(label + '. ' + action, { kind: 'warn', duration: 7000 });
   }
 }
 
@@ -16675,15 +16838,16 @@ function handleCodexClaimExpired(claim) {
   if (!claim || !window.CodexSpawn.isCodexClaimId(claim.claimId) ||
       (claim.reason !== 'timeout' && claim.reason !== 'unavailable')) return;
   var matches = [];
-  allColumns.forEach(function (col) {
+  allColumns.forEach(function (col, id) {
     if (col && col.cmd === 'codex' && col.codexManaged && !col.codexThreadId &&
-        col.codexClaimId === claim.claimId) matches.push(col);
+        col.codexClaimId === claim.claimId) matches.push({ id: id, col: col });
   });
   if (matches.length !== 1) return;
-  var col = matches[0];
+  var col = matches[0].col;
   col.codexClaimId = null;
   col.codexClaimCwd = null;
   col.codexManaged = false;
+  setColumnActivity(matches[0].id, 'waiting');
   persistSessions(col.projectKey, col.workspaceId);
   markCodexClaimExpired(col, claim.reason);
 }
@@ -16693,9 +16857,10 @@ function startCodexThreadState(colId) {
   if (!col || col.cmd !== 'codex' || !col.codexThreadId) return;
   showCtxMeterPlaceholder(col, '…');
   if (!window.electronAPI || !window.electronAPI.codexGetThreadState) return;
+  var beforeRead = col.codexThreadState;
   window.electronAPI.codexGetThreadState(col.codexThreadId).then(function (threadState) {
-    var live = allColumns.get(colId);
-    if (live) applyCodexThreadState(live, threadState);
+    // A pushed update may have arrived while the snapshot was in flight.
+    if (allColumns.get(colId) === col && col.codexThreadState === beforeRead) applyCodexThreadState(colId, threadState);
   }).catch(function () { /* pushed updates will retry naturally */ });
 }
 
@@ -22212,6 +22377,12 @@ function openAutomationOutputInClaude(automationName, output) {
   renderForActiveProject();
 })();
 
+function broadcastAgent(col) {
+  if (!col || col.isDiff || col.activityState === 'exited' || col.codexRetryThreadId) return null;
+  if (!col.cmd) return 'Claude';
+  return col.cmd === 'codex' ? 'Codex' : null;
+}
+
 (function setupBroadcast() {
   var btn = document.getElementById('btn-broadcast');
   var popover = document.getElementById('broadcast-popover');
@@ -22224,14 +22395,11 @@ function openAutomationOutputInClaude(automationName, output) {
 
   function refreshTargets() {
     targetsEl.innerHTML = '';
-    var ordinalByProject = new Map();  // projectKey -> running count
     var any = false;
     allColumns.forEach(function (c, id) {
-      if (c.cmd) return;       // skip custom-command columns
-      if (c.isDiff) return;    // skip diff columns
+      var agent = broadcastAgent(c);
+      if (!agent) return;
       any = true;
-      var ord = (ordinalByProject.get(c.projectKey) || 0) + 1;
-      ordinalByProject.set(c.projectKey, ord);
       var proj = (config && config.projects)
         ? config.projects.find(function (p) { return p.path === c.projectKey; })
         : null;
@@ -22244,9 +22412,7 @@ function openAutomationOutputInClaude(automationName, output) {
       cb.dataset.colId = id;
       cb.checked = true;
       var span = document.createElement('span');
-      span.textContent = c.customTitle
-        ? projName + ' — ' + c.customTitle
-        : projName + ' — Claude #' + ord;
+      span.textContent = projName + ' · ' + agent + (c.customTitle ? ' · ' + c.customTitle : ' #' + id);
       label.appendChild(cb);
       label.appendChild(span);
       targetsEl.appendChild(label);
@@ -22255,7 +22421,7 @@ function openAutomationOutputInClaude(automationName, output) {
       var empty = document.createElement('div');
       empty.className = 'broadcast-target';
       empty.style.opacity = '0.6';
-      empty.textContent = 'No Claude columns open.';
+      empty.textContent = 'No Claude or Codex columns available.';
       targetsEl.appendChild(empty);
     }
   }
@@ -22289,7 +22455,7 @@ function openAutomationOutputInClaude(automationName, output) {
     checks.forEach(function (cb) {
       var id = parseInt(cb.dataset.colId, 10);
       var col = allColumns.get(id);
-      if (!col) return;
+      if (!broadcastAgent(col)) return;
       wsSend({ type: 'write', id: id, data: text + (pressEnter ? '\r' : '') });
     });
     popover.classList.add('hidden');
@@ -22423,7 +22589,7 @@ function openAutomationOutputInClaude(automationName, output) {
     });
   }
 
-  function openHit(h) {
+  async function openHit(h) {
     if (!h.sessionId) {
       // Prompt-mode hit — copy the full prompt text to the clipboard.
       if (window.electronAPI && window.electronAPI.clipboardWriteText) {
@@ -22441,7 +22607,9 @@ function openAutomationOutputInClaude(automationName, output) {
       alert('That session\'s project is not in your project list. Add it first.');
       return;
     }
-    setActiveProject(idx, false, true);
+    var path = config.projects[idx].path;
+    await setActiveProject(idx, false, 'spawn');
+    if (activeProjectKey !== path) return;
     addColumn(['--resume', h.sessionId], null, spawnOpts({ sessionId: h.sessionId }));
     close();
   }
@@ -22484,9 +22652,9 @@ function openAutomationOutputInClaude(automationName, output) {
         cmds.push({
           label: 'Spawn in ' + (p.name || projectKeyToName(p.path)),
           kind: 'spawn',
-          run: function () {
-            setActiveProject(config.projects.indexOf(p), false, true);
-            addColumn(null, null, spawnOpts());
+          run: async function () {
+            await setActiveProject(config.projects.indexOf(p), false, 'spawn');
+            if (activeProjectKey === p.path) await spawnProjectDefault();
           }
         });
       });

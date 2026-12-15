@@ -182,3 +182,23 @@ test('PTY private control accepts only exact fresh claim or resume thread author
   }) + '\n');
   assert.equal(vm.runInContext(`codexSpawnTickets.has('${rejectedTicket}')`, sandbox), false);
 });
+
+test('the PTY accepts the Read Only preset offered by the renderer', () => {
+  const sandbox = loadBindingSandbox();
+  const { codexApprovalArgs } = require('../lib/codex-spawn');
+  sandbox.preset = codexApprovalArgs('read-only');
+  assert.equal(vm.runInContext('isSafeCodexSemanticArgs(preset)', sandbox), true);
+  assert.equal(vm.runInContext("isSafeCodexSemanticArgs(['-a','on-request','-s','danger-full-access'])", sandbox), false);
+});
+
+test('Codex gets the xterm type when the parent was launched by a non-interactive runner', () => {
+  const sandbox = loadBindingSandbox();
+  sandbox.process.env.TERM = 'dumb';
+  const source = fs.readFileSync(path.join(__dirname, '..', 'pty-server.js'), 'utf8');
+  const start = source.indexOf('const ptyOpts = {');
+  const end = source.indexOf('let p;', start);
+  const make = vm.runInContext('(cmd) => { const safeCols=80,safeRows=24,cwd="/repo",env={},codexBridgeEnv={};' +
+    source.slice(start,end) + 'return ptyOpts.env.TERM; }', sandbox);
+  assert.equal(make('codex'), 'xterm-256color');
+  assert.equal(make('other'), 'dumb');
+});

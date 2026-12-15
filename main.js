@@ -419,7 +419,6 @@ let codexAppServer = null;
 let codexStartingService = null;
 let codexBridgeRemoteUrl = '';
 let codexBridgeStartPromise = null;
-let codexBridgeDisabled = false;
 const codexSpawnTicketStore = createSpawnTicketStore();
 const ptyControlAcks = new Map();
 
@@ -581,6 +580,12 @@ function preserveManagedSettings(cfg) {
     if (onDisk) {
       if (onDisk.voice !== undefined) cfg.voice = onDisk.voice;
       if (onDisk.terminal !== undefined) cfg.terminal = onDisk.terminal;
+      // layouts:save/delete write immediately, even during a queued resize.
+      const projects = new Map(onDisk.projects.map(p => [p.path, p]));
+      for (const project of cfg.projects || []) {
+        const saved = project && projects.get(project.path);
+        if (saved && Array.isArray(saved.layouts)) project.layouts = saved.layouts;
+      }
     }
   } catch (e) {}
   return cfg;
@@ -1691,13 +1696,15 @@ function createProjectWindow(projectKey) {
     // proceed on the second entry into this handler.
     if (!win._transferCollected && !isQuitting) {
       event.preventDefault();
-      win._transferCollected = true;
+      if (win._collectingTransfer) return;
+      win._collectingTransfer = true;
       const collectJs = 'typeof collectPopoutTransferForClose === "function" ? collectPopoutTransferForClose() : []';
       win.webContents.executeJavaScript(collectJs, true).then((transfer) => {
         if (transfer && transfer.length > 0) {
           pendingPopoutTransfers.set(projectKey, transfer);
         }
       }).catch(() => {}).finally(() => {
+        win._transferCollected = true;
         if (!win.isDestroyed()) win.close();
       });
       return;
@@ -1705,6 +1712,7 @@ function createProjectWindow(projectKey) {
 
     try {
       const b = win.getBounds();
+      flushPendingConfig();
       const cfg = readConfig();
       const p = cfg.projects.find((x) => x.path === projectKey);
       if (p) {
@@ -2511,27 +2519,34 @@ ipcMain.handle('popout:takeTransfer', (event, projectKey) => {
 });
 
 ipcMain.handle('project:popOut', (event, projectKey) => {
+  // A choice made immediately before moving the column may still be queued.
+  flushPendingConfig();
   const cfg = readConfig();
   const project = cfg.projects.find((p) => p.path === projectKey);
   if (!project) return false;
   project.poppedOut = true;
   scheduleWriteConfig(cfg);
+  // The receiving window reads projects from disk as soon as it opens.
+  flushPendingConfig();
   broadcastConfigUpdated(cfg);
   createProjectWindow(projectKey);
   return true;
 });
 
 ipcMain.handle('project:popIn', (event, projectKey) => {
+  // The close handler broadcasts after collecting the live PTYs. An earlier
+  // broadcast races it and starts a second set from sessions.json.
+  const win = popoutWindows.get(projectKey);
+  if (win && !win.isDestroyed()) {
+    win.close();
+    return true;
+  }
   const cfg = readConfig();
   const project = cfg.projects.find((p) => p.path === projectKey);
   if (!project) return false;
   project.poppedOut = false;
   scheduleWriteConfig(cfg);
   broadcastConfigUpdated(cfg);
-  const win = popoutWindows.get(projectKey);
-  if (win && !win.isDestroyed()) {
-    win.close();
-  }
   return true;
 });
 
@@ -8410,7 +8425,6 @@ function publishCodexClaimExpired(claim) {
 }
 
 async function startCodexAppServer() {
-  if (codexBridgeDisabled) return false;
   if (!hasCodex()) return false;
   let service = null;
   try {
@@ -8428,14 +8442,18 @@ async function startCodexAppServer() {
         if (codexAppServer === service) {
           codexAppServer = null;
           codexBridgeRemoteUrl = '';
-          codexBridgeDisabled = true;
-          diagLog('[codex-bridge] app-server exited; using direct CLI fallback until restart');
+          diagLog('[codex-bridge] app-server exited; retry on next request');
+          if (!isQuitting) {
+            for (const win of BrowserWindow.getAllWindows()) {
+              if (!win.isDestroyed()) win.webContents.send('codex:bridgeLost');
+            }
+          }
         }
       }
     });
     codexStartingService = service;
     await service.ensureStarted();
-    if (isQuitting) {
+    if (isQuitting || service.unavailable) {
       service.stop();
       codexStartingService = null;
       return false;
@@ -8444,26 +8462,25 @@ async function startCodexAppServer() {
     codexStartingService = null;
     codexBridgeRemoteUrl = service.remoteUrl;
     await configurePtyCodexBridge();
-    return true;
+    return !isQuitting && codexAppServer === service;
   } catch (err) {
     if (service) service.stop();
     if (codexStartingService === service) codexStartingService = null;
     codexAppServer = null;
     codexBridgeRemoteUrl = '';
-    codexBridgeDisabled = true;
-    diagLog('[codex-bridge] unavailable; direct CLI fallback remains active:', err && err.message);
+    diagLog('[codex-bridge] unavailable; retry on next request:', err && err.message);
     return false;
   }
 }
 
 function ensureCodexAppServer() {
+  if (isQuitting) return Promise.resolve(null);
+  // The service exists before the PTY has acknowledged its bridge credentials.
+  if (codexBridgeStartPromise) return codexBridgeStartPromise;
   if (codexAppServer) return Promise.resolve(codexAppServer);
-  if (codexBridgeDisabled) return Promise.resolve(null);
-  if (!codexBridgeStartPromise) {
-    codexBridgeStartPromise = startCodexAppServer()
-      .then((ok) => ok ? codexAppServer : null)
-      .finally(() => { codexBridgeStartPromise = null; });
-  }
+  codexBridgeStartPromise = startCodexAppServer()
+    .then((ok) => ok ? codexAppServer : null)
+    .finally(() => { codexBridgeStartPromise = null; });
   return codexBridgeStartPromise;
 }
 

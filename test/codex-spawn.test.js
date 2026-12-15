@@ -30,7 +30,10 @@ test('CODEX_APPROVAL_PRESETS: exact keys and order', () => {
 });
 
 test('codexApprovalArgs: maps each preset to its flags', () => {
-  assert.deepStrictEqual(codexApprovalArgs('read-only'), ['-a', 'untrusted', '-s', 'read-only']);
+  assert.deepStrictEqual(codexApprovalArgs('read-only'), ['-a', 'on-request', '-s', 'read-only']);
+  const legacy = codexPersistShape(['-a', 'untrusted', '-s', 'read-only']);
+  assert.equal(legacy.codexPreset, 'read-only');
+  assert.deepStrictEqual(buildCodexRestore(legacy, '/repo').args, codexApprovalArgs('read-only'));
   assert.deepStrictEqual(codexApprovalArgs('auto'), ['-a', 'on-request', '-s', 'workspace-write']);
   assert.deepStrictEqual(codexApprovalArgs('full-access'), ['-a', 'never', '-s', 'danger-full-access']);
   assert.deepStrictEqual(codexApprovalArgs('yolo'), ['--dangerously-bypass-approvals-and-sandbox']);

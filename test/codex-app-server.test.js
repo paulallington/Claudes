@@ -561,3 +561,36 @@ test('Windows service shutdown terminates only the owned app-server process tree
   }]);
   assert.equal(directKillCount, 0);
 });
+
+test('server input requests cannot satisfy an in-flight client RPC with the same id', async () => {
+  const socket = new EventEmitter();
+  socket.send = () => {};
+  const threadId = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const states = [];
+  const service = new CodexAppServerService({
+    token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {},
+    onState: (state) => states.push(state)
+  });
+  const client = new CodexRpcClient(socket, { onNotification: (msg) => service.handleNotification(msg) });
+  const pending = client.request('model/list', {});
+  for (const method of [
+    'item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
+    'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request'
+  ]) {
+    socket.emit('message', JSON.stringify({ id: 1, method, params: { threadId, command: 'private' } }));
+  }
+  socket.emit('message', JSON.stringify({ id: 1, result: { data: [] } }));
+  assert.deepStrictEqual(await pending, { data: [] });
+  assert.deepStrictEqual(states.map(s => s.status), Array(5).fill('needs-input'));
+  assert.equal(JSON.stringify(states).includes('private'), false);
+});
+
+test('a compaction without a server timestamp still signals a new context baseline', () => {
+  const threadId = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const service = new CodexAppServerService({
+    token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {},
+    now: () => 12345
+  });
+  service.handleNotification({ method: 'thread/compacted', params: { threadId } });
+  assert.equal(service.getThreadState(threadId).compactedAt, 12345);
+});
