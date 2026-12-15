@@ -1391,7 +1391,9 @@ function startPtyServer() {
           'Node.js not found',
           `Claudes needs Node.js to run its terminal server, but couldn't find a "node" binary.\n\n` +
           `Tried: ${nodePath}\n\n` +
-          `Install Node.js (e.g. via Homebrew: "brew install node") and relaunch Claudes.`
+          (process.platform === 'darwin'
+            ? `Install Node.js (for example with Homebrew: "brew install node") and relaunch Claudes.`
+            : `Install Node.js from https://nodejs.org and relaunch Claudes.`)
         );
       } else {
         dialog.showErrorBox('Failed to start terminal server', String(err && err.message || err));

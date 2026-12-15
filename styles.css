@@ -2789,7 +2789,17 @@ html[data-platform="darwin"] #toolbar {
   z-index: 20;
 }
 
+/* A longer message sits on its own line above the buttons. */
+.exit-overlay--stacked {
+  flex-wrap: wrap;
+}
+.exit-overlay--stacked .exit-overlay-msg {
+  flex-basis: 100%;
+  text-align: center;
+}
+
 .exit-overlay button {
+  white-space: nowrap;
   padding: 6px 16px;
   background: var(--bg-button);
   color: var(--text-primary);
