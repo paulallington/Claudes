@@ -2845,7 +2845,11 @@ async function collectColumnTransfer(state, projectPath) {
       title: col.customTitle || null,
       model: col.model || null,
       profileId: col.profileId || null,
-      isDiff: !!col.isDiff
+      isDiff: !!col.isDiff,
+      // Window state, so the column arrives as it was: minimised columns go
+      // back to the dock in the same order, and a maximised one stays so.
+      minimizedIndex: col.minimized ? state.minimized.indexOf(id) : -1,
+      maximized: maximizedColumnId === id
     };
     if (col.cmd === 'codex') {
       Object.assign(entry, window.CodexSpawn.codexTransferState(col));
@@ -2897,11 +2901,20 @@ function applyTransferredColumns(projIdx, transfer) {
     });
   });
 
+  transfer
+    .filter(function (entry) { return typeof entry.minimizedIndex === 'number' && entry.minimizedIndex >= 0; })
+    .sort(function (a, b) { return a.minimizedIndex - b.minimizedIndex; })
+    .forEach(function (entry) { minimizeColumn(entry.ptyId); });
+
   activeProjectKey = prevActive;
   if (popoutMode) {
     activatePopoutProject(projIdx);
   } else {
     setActiveProject(projIdx, false);
+  }
+  var maximizedEntry = transfer.find(function (entry) { return entry.maximized && !(entry.minimizedIndex >= 0); });
+  if (maximizedEntry && allColumns.has(maximizedEntry.ptyId) && maximizedColumnId == null) {
+    toggleMaximizeColumn(maximizedEntry.ptyId);
   }
   persistSessions(project.path, null);
 }
