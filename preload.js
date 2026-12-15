@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   revealAttachment: (filePath) => ipcRenderer.invoke('attachments:reveal', filePath),
   openAttachment: (filePath) => ipcRenderer.invoke('attachments:openPath', filePath),
   scanSessionAttachments: (projectPath, sessionId, profileId) => ipcRenderer.invoke('attachments:scanSession', projectPath, sessionId, profileId),
+  scanPastedImages: (projectPath, sessionId, profileId, fromOffset) => ipcRenderer.invoke('attachments:scanPastedImages', projectPath, sessionId, profileId, fromOffset),
   writeFile: (filePath, content) => ipcRenderer.invoke('fs:writeFile', filePath, content),
   gitStatus: (projectPath, branch) => ipcRenderer.invoke('git:status', projectPath, branch),
   gitBranch: (projectPath, branch) => ipcRenderer.invoke('git:branch', projectPath, branch),

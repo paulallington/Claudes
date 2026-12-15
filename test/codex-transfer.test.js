@@ -15,6 +15,7 @@ test('popout and docking reattach the same managed PTY without transient credent
   const state = { columns: new Map([[8, col]]) };
   let sent, received;
   const ctx = {
+    maximizedColumnId: null, // a renderer global the transfer code reads
     window: { CodexSpawn, electronAPI: { saveSessions() {}, popOutProject() {},
       async popoutSetTransfer(_, transfer) { sent = transfer; } } },
     projectStates: new Map([[project, state]]), activeProjectKey: project,
@@ -46,6 +47,7 @@ test('a stuck transfer times out once and parks only pending Codex columns for R
   ]) };
   let elapsed = 0, warnings = 0;
   const ctx = {
+    maximizedColumnId: null, // a renderer global the transfer code reads
     window: { CodexSpawn }, Date: { now: () => elapsed }, console: { warn() { warnings++; } },
     setTimeout(fn, ms) { elapsed += ms; assert.ok(elapsed <= 20100); fn(); }
   };
@@ -66,6 +68,7 @@ test('a stuck transfer times out once and parks only pending Codex columns for R
 test('Pop Out waits for concurrent Codex preparations including a failed one', { timeout: 2000 }, async () => {
   const pending = [], state = { columns: new Map(), pendingCodexSpawns: 0 };
   const ctx = {
+    maximizedColumnId: null, // a renderer global the transfer code reads
     projectStates: new Map([['project', state]]), stateKey: key => key,
     window: { CodexSpawn, electronAPI: {
       codexPrepareThread: () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
@@ -161,4 +164,55 @@ test('the popout can read the latest project default and popout flag on first lo
   popOut({}, 'project');
   assert.equal(observed.poppedOut, true);
   assert.equal(observed.spawnOptions.defaultAgent, 'codex');
+});
+
+test('popout keeps minimised columns in dock order and the maximised column', async () => {
+  const project = 'D:/project';
+  const cols = new Map([
+    [1, { cwd: project }],
+    [2, { cwd: project, minimized: true }],
+    [3, { cwd: project }],
+    [4, { cwd: project, minimized: true }],
+  ]);
+  const state = { columns: cols, minimized: [4, 2] };
+  let sent;
+  const minimised = [], maximised = [];
+  const ctx = {
+    maximizedColumnId: 3,
+    window: { CodexSpawn, electronAPI: { saveSessions() {}, popOutProject() {},
+      async popoutSetTransfer(_, transfer) { sent = transfer; } } },
+    projectStates: new Map([[project, state]]), activeProjectKey: project,
+    popoutMode: true, popoutProjectKey: project, config: { projects: [{ path: project }] },
+    disposeColumnLocalOnly() {}, persistSessions() {}, activatePopoutProject() {}, setActiveProject() {},
+    getOrCreateProjectState() { return state; }, addColumn() {},
+    allColumns: { has: (id) => cols.has(id) },
+    minimizeColumn(id) { minimised.push(id); },
+    toggleMaximizeColumn(id) { maximised.push(id); },
+  };
+  vm.runInNewContext(renderer.slice(renderer.indexOf('async function prepareAndPopOut('),
+    renderer.indexOf('function disposeColumnLocalOnly(')), ctx);
+  await ctx.prepareAndPopOut(project);
+  assert.deepEqual(Array.from(sent, (e) => [e.ptyId, e.minimizedIndex, e.maximized]),
+    [[1, -1, false], [2, 1, false], [3, -1, true], [4, 0, false]]);
+  ctx.maximizedColumnId = null; // the receiving window has nothing maximised
+  ctx.applyTransferredColumns(0, sent);
+  assert.deepEqual(minimised, [4, 2]);
+  assert.deepEqual(maximised, [3]);
+});
+
+test('docking does not take over a column already maximised in the receiving window', () => {
+  const project = 'D:/project';
+  const maximised = [];
+  const ctx = {
+    maximizedColumnId: 99, activeProjectKey: null,
+    window: { CodexSpawn }, config: { projects: [{ path: project }] }, popoutMode: false,
+    getOrCreateProjectState() { return { columns: new Map() }; }, addColumn() {},
+    setActiveProject() {}, persistSessions() {}, minimizeColumn() {},
+    allColumns: { has: () => true },
+    toggleMaximizeColumn(id) { maximised.push(id); },
+  };
+  const start = renderer.indexOf('function applyTransferredColumns(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('function disposeColumnLocalOnly(')), ctx);
+  ctx.applyTransferredColumns(0, [{ ptyId: 5, minimizedIndex: -1, maximized: true }]);
+  assert.deepEqual(maximised, []);
 });

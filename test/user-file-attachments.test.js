@@ -72,6 +72,7 @@ test('extractSendUserFileRecords parses a SendUserFile tool_use block from a tra
       files: [
         { path: 'C:\\Users\\paul\\Git\\The Code Zone\\hero-poster-home.jpeg', name: 'hero-poster-home.jpeg', ext: 'jpeg', kind: 'image' },
       ],
+      timestamp: '2026-08-28T07:32:42.711Z',
     },
   ]);
 });
