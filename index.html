@@ -249,138 +249,161 @@
             <button id="btn-add" title="Spawn Claude (Ctrl+Shift+T)">+ Spawn Claude</button>
             <button id="btn-add-options" title="Spawn options" class="spawn-chevron">&#9662;</button>
             <div id="spawn-dropdown" class="spawn-dropdown hidden">
-              <div class="spawn-option spawn-codex-approval-row codex-hidden" id="opt-default-agent-row">
-                <label for="opt-default-agent">Project default</label>
-                <select id="opt-default-agent">
+              <div id="opt-default-agent-row" class="spawn-hidden-field">
+                <select id="opt-default-agent" tabindex="-1" aria-hidden="true">
                   <option value="claude">Claude</option>
                   <option value="codex">Codex</option>
                 </select>
               </div>
-              <button type="button" id="btn-spawn-codex" class="spawn-codex-action codex-hidden" title="Launch the Codex CLI in a new column">+ Spawn Codex</button>
-              <div class="spawn-option spawn-codex-approval-row codex-hidden" id="opt-codex-approval-row" title="Approval/sandbox level Codex starts with. Sandbox enforcement is OS-level (Seatbelt/Landlock); on Windows Codex may not fully sandbox.">
-                <label for="opt-codex-approval">Approval:</label>
-                <select id="opt-codex-approval">
-                  <option value="read-only">Read Only</option>
-                  <option value="auto">Auto</option>
-                  <option value="full-access">Full Access</option>
-                  <option value="yolo">Yolo (bypass)</option>
-                  <option value="codex-default">Codex default</option>
-                </select>
+              <div class="spawn-agent-switch codex-hidden" id="spawn-agent-switch" role="group" aria-label="Agent">
+                <button type="button" class="spawn-agent-seg active" id="spawn-seg-claude" data-agent="claude" aria-pressed="true">
+                  <img src="claude-small.png" width="14" height="14" alt="" aria-hidden="true"> Claude
+                </button>
+                <button type="button" class="spawn-agent-seg" id="spawn-seg-codex" data-agent="codex" aria-pressed="false">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2"/><path d="M4.5 6l2 1.75-2 1.75M8 10.5h3"/></svg> Codex
+                </button>
               </div>
-              <div class="spawn-option spawn-codex-approval-row codex-hidden" id="opt-codex-model-row" title="Model Codex starts with (--model). Leave on 'Codex default' to inherit whatever ~/.codex/config.toml specifies.">
-                <label for="opt-codex-model">Model:</label>
-                <select id="opt-codex-model"></select>
+
+              <div class="spawn-form" id="spawn-form-claude">
+                <div class="spawn-option spawn-field spawn-model-row" id="opt-model-row">
+                  <label for="opt-model">Model</label>
+                  <select id="opt-model">
+                    <option value="">Default</option>
+                    <option value="sonnet">Sonnet</option>
+                    <option value="opus">Opus</option>
+                    <option value="haiku">Haiku</option>
+                  </select>
+                </div>
+                <div class="spawn-option spawn-field spawn-endpoint-model-row hidden" id="opt-endpoint-model-row">
+                  <label for="opt-endpoint-model">Model</label>
+                  <select id="opt-endpoint-model" title="Model loaded by the endpoint. Defaults to the preset's chosen model.">
+                    <option value="">(loading…)</option>
+                  </select>
+                  <button type="button" id="opt-endpoint-model-refresh" class="spawn-icon-btn" title="Re-fetch loaded models from endpoint">&#8634;</button>
+                </div>
+                <div class="spawn-option spawn-field spawn-effort-row" id="opt-effort-cloud-row">
+                  <label for="opt-default-effort-cloud">Effort</label>
+                  <select id="opt-default-effort-cloud" title="Default reasoning effort applied to cloud Claude columns at spawn">
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high" selected>High</option>
+                    <option value="xhigh">XHigh</option>
+                    <option value="max">Max</option>
+                  </select>
+                </div>
+                <div class="spawn-option spawn-field spawn-effort-row hidden" id="opt-effort-local-row">
+                  <label for="opt-default-effort-local">Effort</label>
+                  <select id="opt-default-effort-local" title="Default reasoning effort applied to local-endpoint columns at spawn">
+                    <option value="low">Low</option>
+                    <option value="medium" selected>Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">XHigh</option>
+                    <option value="max">Max</option>
+                  </select>
+                </div>
+                <div class="spawn-option spawn-field spawn-perm-row">
+                  <label for="opt-permission-mode">Permissions</label>
+                  <select id="opt-permission-mode" title="Permission mode the column launches with. default = normal prompts; plan = read-only, proposes a plan first; acceptEdits = auto-accept file edits; dontAsk = auto-approve safe ops; auto = Claude classifies each operation; bypassPermissions = skip ALL prompts (--dangerously-skip-permissions, use with caution).">
+                    <option value="default">Default &middot; normal prompts</option>
+                    <option value="plan">Plan &middot; read-only, plans first</option>
+                    <option value="acceptEdits">Accept Edits &middot; auto-accept edits</option>
+                    <option value="dontAsk">Don&rsquo;t Ask &middot; auto-approve safe ops</option>
+                    <option value="auto">Auto &middot; classify per operation</option>
+                    <option value="bypassPermissions">Bypass &#9888; &middot; skip all (yolo)</option>
+                  </select>
+                </div>
+                <div class="spawn-option spawn-field spawn-custom-row" id="spawn-worktree-row">
+                  <label for="opt-worktree">Worktree</label>
+                  <input type="text" id="opt-worktree" placeholder="Worktree name or path..." title="Worktree name (passed as --worktree) OR an absolute/relative directory path. If it resolves to an existing directory, the column spawns there.">
+                </div>
+                <div class="spawn-option spawn-field spawn-endpoint-row" id="opt-endpoint-row">
+                  <label for="opt-endpoint">Endpoint</label>
+                  <select id="opt-endpoint">
+                    <option value="">Anthropic (cloud)</option>
+                  </select>
+                </div>
+                <div class="spawn-option spawn-field spawn-profile-row hidden" id="opt-profile-row">
+                  <label for="opt-profile">Subscription</label>
+                  <select id="opt-profile">
+                    <option value="">Inherit</option>
+                  </select>
+                </div>
+                <div class="spawn-divider"></div>
+                <button type="button" id="spawn-advanced-toggle" class="spawn-advanced-toggle" aria-expanded="false" aria-controls="spawn-advanced">
+                  <span class="spawn-advanced-chevron" aria-hidden="true">&#9656;</span> Advanced
+                </button>
+                <div class="spawn-advanced hidden" id="spawn-advanced">
+                  <label class="spawn-option" id="opt-headroom-label">
+                    <input type="checkbox" id="opt-use-headroom"> Use Headroom
+                    <span class="spawn-help" title="Route this column's Claude through the Headroom optimization proxy (headroom wrap claude, which cuts token usage). Global toggle: applies to every project until turned off. Skipped automatically on local-endpoint columns.">?</span>
+                  </label>
+                  <div class="spawn-option spawn-headroom-extra" id="opt-headroom-extra">
+                    <a href="#" id="headroom-dashboard-link" class="spawn-link" title="Open the Headroom savings dashboard">Dashboard &#8599;</a>
+                    <span id="headroom-required-note" class="spawn-required hidden">Headroom Required &middot; <a href="#" id="headroom-install-link" class="spawn-link">github.com/headroomlabs-ai/headroom</a></span>
+                  </div>
+                  <div class="spawn-headroom-subs" id="opt-headroom-subs">
+                    <label class="spawn-option spawn-headroom-sub" id="opt-headroom-1m-label">
+                      <input type="checkbox" id="opt-headroom-1m"> 1M context
+                      <span class="spawn-help" title="Keep the full 1M context window through the proxy (--1m). Behind Headroom's proxy Claude Code otherwise drops the 1M beta header and caps at 200k. On by default.">?</span>
+                    </label>
+                  </div>
+                  <label class="spawn-option">
+                    <input type="checkbox" id="opt-remote-control"> Remote Control
+                    <span class="spawn-help" title="Enable remote access from claude.ai/code or the Claude mobile app (--remote-control).">?</span>
+                  </label>
+                  <label class="spawn-option">
+                    <input type="checkbox" id="opt-bare"> Bare Mode
+                    <span class="spawn-help" title="Skip hooks, LSP, plugin sync, attribution, auto-memory, background prefetches, keychain reads, and CLAUDE.md auto-discovery (--bare). Auto-ticked when you select a local endpoint preset.">?</span>
+                  </label>
+                  <label class="spawn-option">
+                    <input type="checkbox" id="opt-strip-mcps"> Strip MCPs
+                    <span class="spawn-help" title="Disable all MCP servers for this column (--strict-mcp-config + empty config). Useful on local models where MCP tool schemas can chew through the context budget. Off by default. Turn it on if autocompact starts thrashing.">?</span>
+                  </label>
+                  <label class="spawn-option">
+                    <input type="checkbox" id="opt-headless"> Headless
+                    <span class="spawn-help" title="Run the prompt without a terminal column. Output streams into the headless dock at the bottom.">?</span>
+                  </label>
+                  <div class="spawn-option spawn-field spawn-custom-row">
+                    <label for="opt-custom-args">Custom args</label>
+                    <input type="text" id="opt-custom-args" placeholder="--flag value" title="Additional CLI arguments">
+                  </div>
+                  <button type="button" id="btn-manage-endpoints" class="spawn-manage-btn">&#9881; Manage endpoints&hellip;</button>
+                </div>
               </div>
-              <div class="spawn-option spawn-codex-approval-row codex-hidden" id="opt-codex-effort-row" title="Reasoning effort (model_reasoning_effort). Higher rungs think longer and consume more of your weekly allowance. Unsupported model/effort pairs are silently normalised by the CLI rather than rejected.">
-                <label for="opt-codex-effort">Effort:</label>
-                <select id="opt-codex-effort"></select>
+
+              <div class="spawn-form hidden" id="spawn-form-codex">
+                <div class="spawn-option spawn-field spawn-codex-approval-row" id="opt-codex-model-row" title="Model Codex starts with (--model). Leave on 'Codex default' to inherit whatever ~/.codex/config.toml specifies.">
+                  <label for="opt-codex-model">Model</label>
+                  <select id="opt-codex-model"></select>
+                </div>
+                <div class="spawn-option spawn-field spawn-codex-approval-row" id="opt-codex-effort-row" title="Reasoning effort (model_reasoning_effort). Higher rungs think longer and consume more of your weekly allowance. Unsupported model/effort pairs are silently normalised by the CLI rather than rejected.">
+                  <label for="opt-codex-effort">Effort</label>
+                  <select id="opt-codex-effort"></select>
+                </div>
+                <div class="spawn-option spawn-field spawn-codex-approval-row" id="opt-codex-approval-row" title="Approval/sandbox level Codex starts with. Sandbox enforcement is OS-level (Seatbelt/Landlock); on Windows Codex may not fully sandbox.">
+                  <label for="opt-codex-approval">Permissions</label>
+                  <select id="opt-codex-approval">
+                    <option value="read-only">Read Only</option>
+                    <option value="auto">Auto</option>
+                    <option value="full-access">Full Access</option>
+                    <option value="yolo">Yolo (bypass)</option>
+                    <option value="codex-default">Codex default</option>
+                  </select>
+                </div>
+                <div id="spawn-codex-worktree-slot"></div>
+                <div class="spawn-option spawn-field spawn-codex-approval-row" id="opt-codex-tier-row" title="Service tier (service_tier). 'Priority (faster)' is the priority-processing tier: noticeably quicker, but it may draw down your subscription allowance faster.">
+                  <label for="opt-codex-tier">Speed</label>
+                  <select id="opt-codex-tier"></select>
+                </div>
               </div>
-              <div class="spawn-option spawn-codex-approval-row codex-hidden" id="opt-codex-tier-row" title="Service tier (service_tier). 'Priority (faster)' is the priority-processing tier — noticeably quicker, but it may draw down your subscription allowance faster.">
-                <label for="opt-codex-tier">Speed:</label>
-                <select id="opt-codex-tier"></select>
+
+              <div class="spawn-divider" id="spawn-codex-divider"></div>
+              <div class="spawn-footer">
+                <span id="spawn-default-text" class="spawn-default-text">Project default &middot; Claude</span>
+                <button type="button" id="spawn-make-default" class="spawn-make-default hidden"></button>
               </div>
-              <div class="spawn-divider codex-hidden" id="spawn-codex-divider"></div>
-              <button type="button" id="btn-spawn-claude" class="spawn-codex-action codex-hidden">+ Spawn Claude</button>
-              <label class="spawn-option" id="opt-headroom-label">
-                <input type="checkbox" id="opt-use-headroom"> Use Headroom
-                <span class="spawn-help" title="Route this column's Claude through the Headroom optimization proxy (headroom wrap claude — cuts token usage). Global toggle: applies to every project until turned off. Skipped automatically on local-endpoint columns.">?</span>
-              </label>
-              <div class="spawn-option spawn-headroom-extra" id="opt-headroom-extra">
-                <a href="#" id="headroom-dashboard-link" class="spawn-link" title="Open the Headroom savings dashboard">Dashboard &#8599;</a>
-                <span id="headroom-required-note" class="spawn-required hidden">Headroom Required &middot; <a href="#" id="headroom-install-link" class="spawn-link">github.com/headroomlabs-ai/headroom</a></span>
-              </div>
-              <div class="spawn-headroom-subs" id="opt-headroom-subs">
-                <label class="spawn-option spawn-headroom-sub" id="opt-headroom-1m-label">
-                  <input type="checkbox" id="opt-headroom-1m"> 1M context
-                  <span class="spawn-help" title="Keep the full 1M context window through the proxy (--1m). Behind Headroom's proxy Claude Code otherwise drops the 1M beta header and caps at 200k. On by default.">?</span>
-                </label>
-              </div>
-              <label class="spawn-option">
-                <input type="checkbox" id="opt-remote-control"> Remote Control
-                <span class="spawn-help" title="Enable remote access from claude.ai/code or the Claude mobile app (--remote-control).">?</span>
-              </label>
-              <label class="spawn-option">
-                <input type="checkbox" id="opt-bare"> Bare Mode
-                <span class="spawn-help" title="Skip hooks, LSP, plugin sync, attribution, auto-memory, background prefetches, keychain reads, and CLAUDE.md auto-discovery (--bare). Auto-ticked when you select a local endpoint preset.">?</span>
-              </label>
-              <label class="spawn-option">
-                <input type="checkbox" id="opt-strip-mcps"> Strip MCPs
-                <span class="spawn-help" title="Disable all MCP servers for this column (--strict-mcp-config + empty config). Useful on local models where MCP tool schemas can chew through the context budget. Off by default — flip on if autocompact starts thrashing.">?</span>
-              </label>
-              <label class="spawn-option">
-                <input type="checkbox" id="opt-headless"> Headless
-                <span class="spawn-help" title="Run the prompt without a terminal column. Output streams into the headless dock at the bottom.">?</span>
-              </label>
-              <div class="spawn-divider"></div>
-              <div class="spawn-option spawn-perm-row">
-                <label for="opt-permission-mode">Permission:</label>
-                <select id="opt-permission-mode" title="Permission mode the column launches with. default = normal prompts; plan = read-only, proposes a plan first; acceptEdits = auto-accept file edits; dontAsk = auto-approve safe ops; auto = Claude classifies each operation; bypassPermissions = skip ALL prompts (--dangerously-skip-permissions, use with caution).">
-                  <option value="default">Default &middot; normal prompts</option>
-                  <option value="plan">Plan &middot; read-only, plans first</option>
-                  <option value="acceptEdits">Accept Edits &middot; auto-accept edits</option>
-                  <option value="dontAsk">Don&rsquo;t Ask &middot; auto-approve safe ops</option>
-                  <option value="auto">Auto &middot; classify per operation</option>
-                  <option value="bypassPermissions">Bypass &#9888; &middot; skip all (yolo)</option>
-                </select>
-              </div>
-              <div class="spawn-option spawn-endpoint-row">
-                <label for="opt-endpoint">Endpoint:</label>
-                <select id="opt-endpoint">
-                  <option value="">Anthropic (cloud)</option>
-                </select>
-              </div>
-              <div class="spawn-option spawn-profile-row hidden" id="opt-profile-row">
-                <label for="opt-profile">Subscription:</label>
-                <select id="opt-profile">
-                  <option value="">Inherit</option>
-                </select>
-              </div>
-              <div class="spawn-option spawn-model-row" id="opt-model-row">
-                <label for="opt-model">Model:</label>
-                <select id="opt-model">
-                  <option value="">Default</option>
-                  <option value="sonnet">Sonnet</option>
-                  <option value="opus">Opus</option>
-                  <option value="haiku">Haiku</option>
-                </select>
-              </div>
-              <div class="spawn-option spawn-endpoint-model-row hidden" id="opt-endpoint-model-row">
-                <label for="opt-endpoint-model">Model:</label>
-                <select id="opt-endpoint-model" title="Model loaded by the endpoint. Defaults to the preset's chosen model.">
-                  <option value="">(loading…)</option>
-                </select>
-                <button type="button" id="opt-endpoint-model-refresh" class="spawn-icon-btn" title="Re-fetch loaded models from endpoint">&#8634;</button>
-              </div>
-              <div class="spawn-option spawn-effort-row">
-                <label for="opt-default-effort-cloud">Cloud effort:</label>
-                <select id="opt-default-effort-cloud" title="Default reasoning effort applied to cloud Claude columns at spawn">
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high" selected>High</option>
-                  <option value="xhigh">XHigh</option>
-                  <option value="max">Max</option>
-                </select>
-              </div>
-              <div class="spawn-option spawn-effort-row">
-                <label for="opt-default-effort-local">Local effort:</label>
-                <select id="opt-default-effort-local" title="Default reasoning effort applied to local-endpoint columns at spawn">
-                  <option value="low">Low</option>
-                  <option value="medium" selected>Medium</option>
-                  <option value="high">High</option>
-                  <option value="xhigh">XHigh</option>
-                  <option value="max">Max</option>
-                </select>
-              </div>
-              <div class="spawn-divider"></div>
-              <div class="spawn-option spawn-custom-row">
-                <input type="text" id="opt-worktree" placeholder="Worktree name or path..." title="Worktree name (passed as --worktree) OR an absolute/relative directory path. If it resolves to an existing directory, the column spawns there.">
-              </div>
-              <div class="spawn-option spawn-custom-row">
-                <input type="text" id="opt-custom-args" placeholder="Custom args..." title="Additional CLI arguments">
-              </div>
-              <div class="spawn-divider"></div>
-              <button type="button" id="btn-manage-endpoints" class="spawn-manage-btn">&#9881; Manage endpoints&hellip;</button>
-              <div class="spawn-hint">Options apply to the Spawn button</div>
+              <button type="button" id="btn-spawn-claude" class="spawn-primary">+ Spawn Claude</button>
+              <button type="button" id="btn-spawn-codex" class="spawn-primary codex-hidden" title="Launch the Codex CLI in a new column">+ Spawn Codex</button>
             </div>
           </div>
           <button id="btn-add-row" class="toolbar-btn" title="Add Row (Ctrl+Shift+R)" aria-label="Add Row">
@@ -1630,6 +1653,7 @@
   <script src="./lib/plan-limit-windows.js"></script>
   <script src="./lib/headroom-card.js"></script>
   <script src="./lib/ui-style.js"></script>
+  <script src="./lib/spawn-menu.js"></script>
   <script src="./lib/maximize-layout.js"></script>
   <script src="./lib/row-layout.js"></script>
   <script src="./lib/minimize-dock.js"></script>
