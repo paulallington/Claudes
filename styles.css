@@ -1149,6 +1149,9 @@ html[data-platform="darwin"] #toolbar {
   letter-spacing: 0.2px;
   box-shadow: 0 1px 2px rgba(0,0,0,0.18);
   transition: filter 0.12s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .spawn-split-btn #btn-add:hover { filter: brightness(1.08); }
@@ -1172,6 +1175,29 @@ html[data-platform="darwin"] #toolbar {
 }
 
 .spawn-chevron:hover { filter: brightness(1.08); }
+
+/* Tint the orange starburst white so it reads on the accent button. */
+#btn-add .spawn-btn-icon-claude { width: 14px; height: 14px; filter: brightness(0) invert(1); }
+#btn-add svg { flex: none; }
+
+/* Codex is dark slate so the agent is obvious at a glance. */
+.spawn-split-btn #btn-add.agent-codex,
+.spawn-chevron.agent-codex,
+#btn-spawn-codex.spawn-primary {
+  background: #3b4252;
+  border-color: #3b4252;
+  color: #fff;
+}
+.spawn-split-btn #btn-add.agent-codex:hover,
+.spawn-chevron.agent-codex:hover,
+#btn-spawn-codex.spawn-primary:hover {
+  background: #465063;
+  border-color: #465063;
+}
+.spawn-chevron.agent-codex,
+.spawn-chevron.agent-codex:hover {
+  border-left-color: rgba(255,255,255,0.28);
+}
 
 .spawn-split-btn #btn-add.has-options,
 .spawn-chevron.has-options {
@@ -1419,8 +1445,7 @@ html[data-platform="darwin"] #toolbar {
 
 .spawn-form.hidden,
 .spawn-advanced.hidden,
-.spawn-field.hidden,
-.spawn-make-default.hidden { display: none; }
+.spawn-field.hidden { display: none; }
 
 .spawn-field { cursor: default; }
 .spawn-field:hover { background: transparent; }
@@ -1462,26 +1487,6 @@ html[data-platform="darwin"] #toolbar {
 .spawn-advanced-chevron { display: inline-block; width: 10px; transition: transform .12s; }
 .spawn-advanced-toggle[aria-expanded="true"] .spawn-advanced-chevron { transform: rotate(90deg); }
 .spawn-advanced .spawn-manage-btn { margin-top: 6px; }
-
-.spawn-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 12px 6px;
-  font-size: 11px;
-}
-.spawn-default-text { color: var(--text-dim); }
-.spawn-make-default {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-.spawn-make-default:hover { color: var(--text-primary); text-decoration: underline; }
 
 /* Full-width primary Spawn buttons (ids btn-spawn-claude / btn-spawn-codex). */
 .spawn-primary {

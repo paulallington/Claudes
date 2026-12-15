@@ -30,8 +30,6 @@ var spawnFormCodex = document.getElementById('spawn-form-codex');
 var spawnWorktreeRow = document.getElementById('spawn-worktree-row');
 var spawnCodexWorktreeSlot = document.getElementById('spawn-codex-worktree-slot');
 var spawnEndpointRow = document.getElementById('opt-endpoint-row');
-var spawnDefaultText = document.getElementById('spawn-default-text');
-var spawnMakeDefault = document.getElementById('spawn-make-default');
 var spawnAdvancedToggle = document.getElementById('spawn-advanced-toggle');
 var spawnAdvanced = document.getElementById('spawn-advanced');
 var spawnMenuAgent = 'claude';  // which agent the Spawn options menu is showing
@@ -108,6 +106,7 @@ function ensureCodexCatalog() {
     codexCatalog = window.CodexModels.normalizeCatalog(raw);
     codexCatalogLive = !!(raw && raw.ok);
     initCodexPickers();
+    updateSpawnButtonLabel(); // the saved Codex model may only exist once the catalogue loads
     return codexCatalog;
   }).catch(function () { return codexCatalog; });
   return codexCatalogPromise;
@@ -13394,7 +13393,7 @@ async function spawnFromOptions(makeRow, explicitAgent, restore) {
   }
   if (agent === 'codex') {
     if (!codexPresent && !(window.electronAPI && await window.electronAPI.hasCodex())) {
-      showToast('Codex is unavailable. Choose Claude in Spawn options.', { kind: 'warn' });
+      showToast('Codex is unavailable. Use Spawn Claude in the Spawn menu.', { kind: 'warn' });
       return;
     }
     if (raw && !extra.cwd) {
@@ -13437,11 +13436,24 @@ btnAdd.addEventListener('click', async function () {
     btnAdd.disabled = false;
   }
 });
-// Keep both agents one click away without changing the project default.
+// Spawning from the menu remembers that agent as the project default, so the
+// main button and Ctrl+Shift+T follow the last agent used. Merely switching the
+// segment changes nothing persisted.
 function spawnOnce(button, agent) {
   button.addEventListener('click', async function (e) {
     e.stopPropagation();
     closeSpawnDropdown();
+    if (optDefaultAgent.value !== agent) {
+      // Update only the agent: onSpawnOptionChanged would rebuild and save every option.
+      optDefaultAgent.value = agent;
+      var proj = config.projects[config.activeProjectIndex];
+      if (proj) {
+        if (!proj.spawnOptions) proj.spawnOptions = {};
+        proj.spawnOptions.defaultAgent = agent;
+        saveConfig();
+      }
+      updateSpawnButtonLabel();
+    }
     if (agent === 'claude' && optHeadless.checked) {
       // Same as the toolbar button: the flag is transient, never persisted.
       optHeadless.checked = false;
@@ -13495,7 +13507,7 @@ if (btnToggleSort) {
 function toggleSpawnDropdown() {
   var opening = spawnDropdown.classList.contains('hidden');
   if (opening) {
-    // The switch starts on the project default each time the menu opens.
+    // The switch starts on the project default (the last agent spawned from the menu).
     spawnMenuAgent = window.SpawnMenu.initialAgent(optDefaultAgent.value, codexPresent);
     refreshSpawnMenu();
   }
@@ -13584,9 +13596,8 @@ function truncateLabel(s, max) {
   return s.length > max ? s.slice(0, max - 1) + '\u2026' : s;
 }
 
-// Shows the form, Spawn button and footer for the agent the switch is on.
+// Shows the form and Spawn button for the agent the switch is on.
 function refreshSpawnMenu() {
-  var SM = window.SpawnMenu;
   var agent = codexPresent ? spawnMenuAgent : 'claude';
   var isCodex = agent === 'codex';
   spawnAgentSwitch.classList.toggle('codex-hidden', !codexPresent);
@@ -13605,10 +13616,6 @@ function refreshSpawnMenu() {
   }
   btnSpawnClaude.classList.toggle('codex-hidden', isCodex);
   btnSpawnCodex.classList.toggle('codex-hidden', !isCodex);
-  spawnDefaultText.textContent = SM.projectDefaultText(optDefaultAgent.value);
-  var link = SM.makeDefaultLabel(agent, optDefaultAgent.value);
-  spawnMakeDefault.textContent = link;
-  spawnMakeDefault.classList.toggle('hidden', !link);
 }
 
 // Cloud endpoints show the cloud effort select, local endpoints the local one.
@@ -13618,44 +13625,61 @@ function refreshEffortRows() {
   document.getElementById('opt-effort-local-row').classList.toggle('hidden', !local);
 }
 
+// Icon + text for the main Spawn button. Built with DOM APIs, never innerHTML.
+function setSpawnButtonContent(agent, text) {
+  var icon;
+  if (agent === 'codex') {
+    var src = document.querySelector('#spawn-seg-codex svg');
+    icon = src ? src.cloneNode(true) : null;
+  } else {
+    icon = document.createElement('img');
+    icon.src = 'claude-small.png';
+    icon.alt = '';
+    icon.className = 'spawn-btn-icon-claude';
+    icon.width = 14;
+    icon.height = 14;
+  }
+  var label = document.createElement('span');
+  label.textContent = text;
+  if (icon) btnAdd.replaceChildren(icon, label); else btnAdd.replaceChildren(label);
+}
+
 function updateSpawnButtonLabel() {
-  var useCodex = optDefaultAgent.value === 'codex';
+  var agent = optDefaultAgent.value === 'codex' ? 'codex' : 'claude';
+  var useCodex = agent === 'codex';
   btnAdd.title = (useCodex ? 'Spawn Codex' : 'Spawn Claude') + ' (Ctrl+Shift+T)';
   refreshSpawnMenu();
-  if (useCodex) {
-    btnAdd.textContent = '+ Spawn Codex';
-    btnAdd.classList.remove('has-options');
-    btnAddOptions.classList.remove('has-options');
-    return;
-  }
   var tags = [];
-  var preset = currentEndpointId
-    ? endpointPresets.find(function (p) { return p.id === currentEndpointId; })
-    : null;
-  if (preset) {
-    tags.push(truncateLabel(preset.name || 'endpoint', 16));
-  } else if (optModel && optModel.value) {
-    tags.push(optModel.value);
-  }
-  var permMode = optPermissionMode.value;
-  if (permMode === 'bypassPermissions') tags.push('yolo');
-  else if (permMode && permMode !== 'default') tags.push(permMode);
-  if (optRemoteControl.checked) tags.push('remote');
-  if (optBare.checked || (currentEndpointEnv && currentEndpointEnv.ANTHROPIC_CUSTOM_HEADERS)) tags.push('bare');
-  if (optStripMcps.checked) tags.push('no-mcp');
-  if (optUseHeadroom && optUseHeadroom.checked) tags.push('headroom');
-  if (optWorktree.value.trim()) tags.push('worktree');
-  if (optCustomArgs.value.trim()) tags.push('custom');
-
-  if (tags.length > 0) {
-    btnAdd.textContent = '+ Spawn \u00b7 ' + tags.join(' \u00b7 ');
-    btnAdd.classList.add('has-options');
-    btnAddOptions.classList.add('has-options');
+  if (useCodex) {
+    tags = window.SpawnMenu.codexTags({
+      approval: optCodexApproval ? optCodexApproval.value : '',
+      model: optCodexModel ? optCodexModel.value : '',
+      worktree: optWorktree.value
+    }, window.CodexSpawn.DEFAULT_CODEX_APPROVAL);
   } else {
-    btnAdd.textContent = '+ Spawn Claude';
-    btnAdd.classList.remove('has-options');
-    btnAddOptions.classList.remove('has-options');
+    var preset = currentEndpointId
+      ? endpointPresets.find(function (p) { return p.id === currentEndpointId; })
+      : null;
+    if (preset) {
+      tags.push(truncateLabel(preset.name || 'endpoint', 16));
+    } else if (optModel && optModel.value) {
+      tags.push(optModel.value);
+    }
+    var permMode = optPermissionMode.value;
+    if (permMode === 'bypassPermissions') tags.push('yolo');
+    else if (permMode && permMode !== 'default') tags.push(permMode);
+    if (optRemoteControl.checked) tags.push('remote');
+    if (optBare.checked || (currentEndpointEnv && currentEndpointEnv.ANTHROPIC_CUSTOM_HEADERS)) tags.push('bare');
+    if (optStripMcps.checked) tags.push('no-mcp');
+    if (optUseHeadroom && optUseHeadroom.checked) tags.push('headroom');
+    if (optWorktree.value.trim()) tags.push('worktree');
+    if (optCustomArgs.value.trim()) tags.push('custom');
   }
+  setSpawnButtonContent(agent, window.SpawnMenu.buttonText(agent, tags));
+  btnAdd.classList.toggle('has-options', tags.length > 0);
+  btnAddOptions.classList.toggle('has-options', tags.length > 0);
+  btnAdd.classList.toggle('agent-codex', useCodex);
+  btnAddOptions.classList.toggle('agent-codex', useCodex);
 }
 
 function saveSpawnOptions() {
@@ -13775,7 +13799,7 @@ btnAddOptions.addEventListener('click', function (e) {
   toggleSpawnDropdown();
 });
 
-// Spawn menu: agent switch, Make default link, Advanced section
+// Spawn menu: agent switch, Advanced section
 spawnAgentSwitch.addEventListener('mousedown', function (e) { e.stopPropagation(); });
 spawnAgentSwitch.addEventListener('click', function (e) {
   e.stopPropagation();
@@ -13783,12 +13807,6 @@ spawnAgentSwitch.addEventListener('click', function (e) {
   if (!seg) return;
   spawnMenuAgent = seg.getAttribute('data-agent') === 'codex' ? 'codex' : 'claude';
   refreshSpawnMenu();
-});
-spawnMakeDefault.addEventListener('mousedown', function (e) { e.stopPropagation(); });
-spawnMakeDefault.addEventListener('click', function (e) {
-  e.stopPropagation();
-  optDefaultAgent.value = codexPresent ? spawnMenuAgent : 'claude';
-  onSpawnOptionChanged();
 });
 spawnAdvancedToggle.addEventListener('mousedown', function (e) { e.stopPropagation(); });
 spawnAdvancedToggle.addEventListener('click', function (e) {
@@ -13809,10 +13827,9 @@ optStripMcps.addEventListener('change', onSpawnOptionChanged);
 optModel.addEventListener('change', onSpawnOptionChanged);
 optWorktree.addEventListener('input', onSpawnOptionChanged);
 optCustomArgs.addEventListener('input', onSpawnOptionChanged);
-// Codex approval preset persists per-project. Use saveSpawnOptions DIRECTLY (not
-// onSpawnOptionChanged) so the Claude "+ Spawn · …" tag summary is left untouched.
+// Codex selects persist per-project and feed the Codex tags on the main Spawn button.
 if (optCodexApproval) {
-  optCodexApproval.addEventListener('change', function () { saveSpawnOptions(); });
+  optCodexApproval.addEventListener('change', onSpawnOptionChanged);
   [optCodexModel, optCodexEffort, optCodexTier].forEach(function (sel) {
     if (!sel) return;
     sel.addEventListener('change', function () {
@@ -13820,7 +13837,7 @@ if (optCodexApproval) {
       else if (sel === optCodexEffort) codexPendingSelections.effort = sel.value;
       else if (sel === optCodexTier) codexPendingSelections.tier = sel.value;
       if (sel === optCodexModel) refreshCodexCapabilityPickers();
-      saveSpawnOptions();
+      onSpawnOptionChanged();
     });
     sel.addEventListener('mousedown', function (e) { e.stopPropagation(); });
     sel.addEventListener('click', function (e) { e.stopPropagation(); });

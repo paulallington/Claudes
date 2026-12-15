@@ -23,7 +23,7 @@ build uses its own project list but can use your real Codex account. Sending pro
 
 | Check | Expected result |
 | --- | --- |
-| Choose Codex under Spawn options, Project default. Try Spawn, Add Row, Ctrl+Shift+T and Ctrl+K followed by Spawn in the project. | Each opens a Codex column. The explicit Spawn Claude action leaves the default unchanged. Another project still defaults to Claude. |
+| Choose Codex under Spawn options, Project default. Try Spawn, Add Row, Ctrl+Shift+T and Ctrl+K followed by Spawn in the project. | Each opens a Codex column. Spawning from the Spawn menu makes that agent the project default, so the main button, Ctrl+Shift+T and Add Row then follow it. Another project still defaults to Claude. |
 | Use a managed column for a turn with a quiet period longer than three seconds. | The dot, project count and Clawd show work until Codex changes state. Context growth starts at the first sample and resets on compaction. |
 | Leave the app unfocused for an approval request. | With notifications enabled, the column header, sidebar and taskbar alert once. The next running turn clears the previous flash. |
 | Send a harmless Broadcast with Press Enter off. | Only selected agent columns receive the text. Commands, diffs and exited columns are unavailable. |
