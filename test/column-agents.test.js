@@ -86,6 +86,19 @@ test('remembering a background column clears the previous focus without taking w
   assert.equal(ctx.lastFocusedColumnId, 3);
 });
 
+test('the Project default picker keeps mouse events inside the Spawn dropdown', () => {
+  const listeners = {};
+  const ctx = { optDefaultAgent: { addEventListener(type, handler) { listeners[type] = handler; } },
+    onSpawnOptionChanged() {} };
+  const start = renderer.indexOf('optDefaultAgent.addEventListener(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('optPermissionMode.addEventListener(', start)), ctx);
+  for (const type of ['mousedown', 'click']) {
+    let stopped = false;
+    listeners[type]({ stopPropagation() { stopped = true; } });
+    assert.equal(stopped, true);
+  }
+});
+
 test('Broadcast includes live Claude and Codex columns but skips commands, diffs, disconnected and exited agents', () => {
   const start = renderer.indexOf('function broadcastAgent(');
   const ctx = {};

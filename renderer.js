@@ -13722,6 +13722,8 @@ btnAddOptions.addEventListener('click', function (e) {
 // Update button label and persist when any option changes
 function onSpawnOptionChanged() { updateSpawnButtonLabel(); saveSpawnOptions(); }
 optDefaultAgent.addEventListener('change', onSpawnOptionChanged);
+optDefaultAgent.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+optDefaultAgent.addEventListener('click', function (e) { e.stopPropagation(); });
 optPermissionMode.addEventListener('change', onSpawnOptionChanged);
 optRemoteControl.addEventListener('change', onSpawnOptionChanged);
 optBare.addEventListener('change', onSpawnOptionChanged);
