@@ -580,6 +580,12 @@ function preserveManagedSettings(cfg) {
     if (onDisk) {
       if (onDisk.voice !== undefined) cfg.voice = onDisk.voice;
       if (onDisk.terminal !== undefined) cfg.terminal = onDisk.terminal;
+      // layouts:save/delete write immediately, even during a queued resize.
+      const projects = new Map(onDisk.projects.map(p => [p.path, p]));
+      for (const project of cfg.projects || []) {
+        const saved = project && projects.get(project.path);
+        if (saved && Array.isArray(saved.layouts)) project.layouts = saved.layouts;
+      }
     }
   } catch (e) {}
   return cfg;
