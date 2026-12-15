@@ -77,3 +77,16 @@ test('managed activity ignores terminal guesses and alerts once per native trans
   assert.equal(col.activityState, 'working');
   assert.ok(ctx.activityTimers.has(1));
 });
+
+test('Codex context growth uses the first token sample and rebases after compaction', () => {
+  const { col, push } = fixture();
+  col.deltaSessionEl = { removeAttribute() {}, setAttribute() {} };
+  const tokens = usedTokens => ({ context: { usedTokens } });
+  push('running', tokens(100));
+  push('running', tokens(600));
+  assert.equal(col.deltaSessionEl.textContent, '\u0394 500');
+  push('running', { ...tokens(600), compactedAt: 220 });
+  push('running', { ...tokens(300), compactedAt: 220 });
+  push('running', { ...tokens(350), compactedAt: 220 });
+  assert.equal(col.deltaSessionEl.textContent, '\u0394 50');
+});

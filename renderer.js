@@ -16617,6 +16617,18 @@ function applyCodexThreadState(id, threadState) {
     updateCodexBadgeAccessibility(badge, settings, detail);
   }
 
+  // A compaction event still carries the previous usage snapshot. Rebase
+  // when the next distinct sample arrives, even if the limit is unknown.
+  var tokens = threadState.context && threadState.context.usedTokens;
+  var previousTokens = previous && previous.context && previous.context.usedTokens;
+  if (previous && threadState.compactedAt != null && threadState.compactedAt !== previous.compactedAt) {
+    col.spawnSessionTokens = null;
+    if (col.deltaSessionEl) col.deltaSessionEl.setAttribute('hidden', '');
+  }
+  if (Number.isFinite(tokens) && tokens >= 0 && tokens !== previousTokens) {
+    if (col.spawnSessionTokens == null || tokens < col.spawnSessionTokens) col.spawnSessionTokens = tokens;
+    updateColumnDeltaFromTokens(col, tokens);
+  }
   var display = window.CodexSpawn.codexContextDisplay(threadState);
   if (!display) {
     showCtxMeterPlaceholder(col, threadState.status === 'running' ? '…' : '—');
