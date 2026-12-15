@@ -2058,7 +2058,7 @@ async function restoreLayout(projectPath, layout) {
       var row = addRowToProject(state);
       for (var c of rowSpec.columns) {
         if (!c) continue;
-        var spec = window.CodexSpawn.buildCodexLayoutRestore(c, projectPath, codexRestoreModels);
+        var spec = window.CodexSpawn.buildCodexLayoutRestore(c, projectPath, codexRestoreModels, allColumns.values());
         var target = { projectKey: projectPath, workspaceId: workspaceId };
         if (spec) {
           await spawnCodexColumn(spec.opts.cwd, row, spec, { columnOpts: target });

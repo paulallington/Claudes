@@ -42,6 +42,20 @@ test('layout restore validates semantic settings and ignores executable data in 
   assert.equal(legacy.opts.codexThreadId, undefined);
 });
 
+test('a layout starts fresh when another workspace owns the thread or keeps it for Retry', () => {
+  const entry = { kind: 'codex', codexThreadId: threadId, title: 'Driver', codexPreset: 'read-only' };
+  for (const field of ['codexThreadId', 'codexRetryThreadId']) {
+    const columns = new Map([[1, {}], [2, { workspaceId: 'other', [field]: threadId }]]);
+    const fresh = CodexSpawn.buildCodexLayoutRestore(entry, 'D:/project', models, columns.values());
+    assert.equal(fresh.opts.codexThreadId, undefined);
+    assert.equal(fresh.opts.title, entry.title);
+    assert.deepEqual(fresh.args, CodexSpawn.codexApprovalArgs('read-only'));
+    columns.delete(2);
+    const resume = CodexSpawn.buildCodexLayoutRestore(entry, 'D:/project', models, columns.values());
+    assert.equal(resume.opts.codexThreadId, threadId);
+  }
+});
+
 test('explicit Spawn waits for an unopened workspace to load saved columns without an extra default', async () => {
   const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
   const state = { columns: new Map(), rows: [] };
