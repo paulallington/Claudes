@@ -419,7 +419,6 @@ let codexAppServer = null;
 let codexStartingService = null;
 let codexBridgeRemoteUrl = '';
 let codexBridgeStartPromise = null;
-let codexBridgeDisabled = false;
 const codexSpawnTicketStore = createSpawnTicketStore();
 const ptyControlAcks = new Map();
 
@@ -8410,7 +8409,6 @@ function publishCodexClaimExpired(claim) {
 }
 
 async function startCodexAppServer() {
-  if (codexBridgeDisabled) return false;
   if (!hasCodex()) return false;
   let service = null;
   try {
@@ -8428,14 +8426,18 @@ async function startCodexAppServer() {
         if (codexAppServer === service) {
           codexAppServer = null;
           codexBridgeRemoteUrl = '';
-          codexBridgeDisabled = true;
-          diagLog('[codex-bridge] app-server exited; using direct CLI fallback until restart');
+          diagLog('[codex-bridge] app-server exited; retry on next request');
+          if (!isQuitting) {
+            for (const win of BrowserWindow.getAllWindows()) {
+              if (!win.isDestroyed()) win.webContents.send('codex:bridgeLost');
+            }
+          }
         }
       }
     });
     codexStartingService = service;
     await service.ensureStarted();
-    if (isQuitting) {
+    if (isQuitting || service.unavailable) {
       service.stop();
       codexStartingService = null;
       return false;
@@ -8444,26 +8446,25 @@ async function startCodexAppServer() {
     codexStartingService = null;
     codexBridgeRemoteUrl = service.remoteUrl;
     await configurePtyCodexBridge();
-    return true;
+    return !isQuitting && codexAppServer === service;
   } catch (err) {
     if (service) service.stop();
     if (codexStartingService === service) codexStartingService = null;
     codexAppServer = null;
     codexBridgeRemoteUrl = '';
-    codexBridgeDisabled = true;
-    diagLog('[codex-bridge] unavailable; direct CLI fallback remains active:', err && err.message);
+    diagLog('[codex-bridge] unavailable; retry on next request:', err && err.message);
     return false;
   }
 }
 
 function ensureCodexAppServer() {
+  if (isQuitting) return Promise.resolve(null);
+  // The service exists before the PTY has acknowledged its bridge credentials.
+  if (codexBridgeStartPromise) return codexBridgeStartPromise;
   if (codexAppServer) return Promise.resolve(codexAppServer);
-  if (codexBridgeDisabled) return Promise.resolve(null);
-  if (!codexBridgeStartPromise) {
-    codexBridgeStartPromise = startCodexAppServer()
-      .then((ok) => ok ? codexAppServer : null)
-      .finally(() => { codexBridgeStartPromise = null; });
-  }
+  codexBridgeStartPromise = startCodexAppServer()
+    .then((ok) => ok ? codexAppServer : null)
+    .finally(() => { codexBridgeStartPromise = null; });
   return codexBridgeStartPromise;
 }
 

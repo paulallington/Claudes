@@ -124,6 +124,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   codexPrepareThread: (opts) => ipcRenderer.invoke('codex:prepareThread', opts),
   codexGetThreadState: (threadId) => ipcRenderer.invoke('codex:getThreadState', threadId),
   onCodexThreadState: (cb) => ipcRenderer.on('codex:threadState', (_e, state) => cb(state)),
+  onCodexBridgeLost: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('codex:bridgeLost', listener);
+    return () => ipcRenderer.removeListener('codex:bridgeLost', listener);
+  },
   onCodexThreadClaimed: (cb) => {
     const listener = (_e, claim) => {
       if (!claim || typeof claim.claimId !== 'string' || !/^[0-9a-f]{32}$/.test(claim.claimId)) return;
