@@ -41,3 +41,32 @@ test('layout restore validates semantic settings and ignores executable data in 
   assert.equal(legacy.opts.env, undefined);
   assert.equal(legacy.opts.codexThreadId, undefined);
 });
+
+test('explicit Spawn waits for an unopened workspace to load saved columns without an extra default', async () => {
+  const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
+  const state = { columns: new Map(), rows: [] };
+  const loads = [], saves = [], starts = [];
+  const ctx = {
+    stateKey: k => k, projectStates: new Map([['project', state]]), config: { projects: [{path:'project'}] },
+    window: { CodexSpawn, electronAPI: { loadSessions: () => new Promise(r => loads.push(r)) } },
+    buildSpawnArgs: () => [], ensureCodexCatalog() {}, codexRestoreModels: () => models,
+    addColumn() { throw Error('unexpected default'); },
+    addRowToProject(s) { const row = {}; s.rows.push(row); return row; },
+    spawnCodexColumn(cwd, row, spec) { starts.push(spec.opts.codexThreadId); },
+    persistSessions() { saves.push(starts.slice()); }, applyLayoutRatios() {}, removeRowIfEmpty() {}
+  };
+  const start = renderer.indexOf('function restoreSessions(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('// Strip args that', start)), ctx);
+  const first = ctx.restoreSessions('project', null, true);
+  const duplicate = ctx.restoreSessions('project', null, true);
+  assert.equal(loads.length, 1);
+  assert.ok(state.restoringLayout);
+  loads.shift()({ sessions: [{ kind: 'codex', codexThreadId: threadId }] });
+  await Promise.all([first, duplicate]);
+  assert.deepEqual(saves, [[threadId]]);
+  assert.equal(state.restoringLayout, false);
+  const empty = ctx.restoreSessions('project', null, true);
+  loads.shift()({sessions: []});
+  await empty;
+  assert.deepEqual(starts, [threadId]);
+});

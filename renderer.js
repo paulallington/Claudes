@@ -2042,7 +2042,7 @@ async function restoreLayout(projectPath, layout) {
   if (!layout || !Array.isArray(layout.rows)) return;
   var idx = config.projects.findIndex(function (p) { return p.path === projectPath; });
   if (idx < 0) return;
-  if (config.activeProjectIndex !== idx) setActiveProject(idx, false, true);
+  if (config.activeProjectIndex !== idx) setActiveProject(idx, false, 'layout');
   var state = getActiveState();
   if (!state || activeProjectKey !== projectPath || state.restoringLayout) return;
   var workspaceId = config.projects[idx].activeWorkspaceId || null;
@@ -2792,9 +2792,10 @@ async function prepareAndPopOut(projectPath) {
 // A fresh claim is private to its originating window. Allow its normal
 // completion or expiry before taking the snapshot, in either direction.
 async function collectColumnTransfer(state, projectPath) {
-  var deadline = Date.now() + 16000;
-  while (Date.now() < deadline && (state.restoringLayout ||
-      Array.from(state.columns.values()).some(function (col) { return col.codexClaimId || col.codexRestarting; }))) {
+  if (state.restorePromise) await state.restorePromise;
+  while (state.restoringLayout || Array.from(state.columns.values()).some(function (col) {
+    return col.codexClaimId || col.codexRestarting;
+  })) {
     await new Promise(function (resolve) { setTimeout(resolve, 50); });
   }
   var list = [];
@@ -4051,7 +4052,7 @@ function renderProjectList() {
 // undefined for the popout/no-op paths) — callers that need ambient state
 // (currentProfileEnv, currentProfileId, ...) to be correct before acting can
 // await it; fire-and-forget callers are unaffected.
-function setActiveProject(index, isStartup, skipRestore) {
+function setActiveProject(index, isStartup, intent) {
   var project = config.projects[index];
   if (!project) return;
   var wsId = project.activeWorkspaceId;
@@ -4063,10 +4064,10 @@ function setActiveProject(index, isStartup, skipRestore) {
       wsId = null;
     }
   }
-  return setActiveWorkspace(index, wsId, isStartup, skipRestore);
+  return setActiveWorkspace(index, wsId, isStartup, intent);
 }
 
-function setActiveWorkspace(projectIndex, workspaceId, isStartup, skipRestore) {
+function setActiveWorkspace(projectIndex, workspaceId, isStartup, intent) {
   if (popoutMode) return;
   var project = config.projects[projectIndex];
   if (!project) return;
@@ -4151,7 +4152,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, skipRestore) {
   refreshAutomations();
   var spawnOptionsPromise = loadSpawnOptions();
 
-  if (state.columns.size === 0 && !skipRestore) {
+  if (state.columns.size === 0 && intent !== 'layout') {
     if (state.suppressAutoSpawn) {
       // User explicitly killed all instances for this project/workspace —
       // don't surprise them by spawning a new one when they navigate back.
@@ -4161,7 +4162,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, skipRestore) {
       // Always restore from disk when we have no in-memory columns for this
       // (project, workspace). restoreSessions internally falls back to a
       // default spawn when no sessions are saved.
-      restoreSessions(project.path, workspaceId);
+      restoreSessions(project.path, workspaceId, intent === 'spawn');
     } else {
       spawnFromOptions(null);
     }
@@ -4181,7 +4182,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, skipRestore) {
   // Resolves once profile selection (currentProfileEnv/currentProfileId) for
   // the NEW project/workspace has landed — see loadSpawnOptions. Callers that
   // read that ambient state right after a programmatic switch can await it.
-  return spawnOptionsPromise;
+  return Promise.all([spawnOptionsPromise, state.restorePromise]);
 }
 
 // Popout windows display exactly one project's Primary columns. The normal
@@ -4229,13 +4230,14 @@ function activatePopoutProject(index) {
   loadHeadlessRunsForActiveProject();
 }
 
-function restoreSessions(projectPath, workspaceId) {
+function restoreSessions(projectPath, workspaceId, skipDefault) {
   var key = stateKey(projectPath, workspaceId);
   var state = projectStates.get(key);
-  if (!state || state.restoringLayout) return;
-  window.electronAPI.loadSessions(projectPath).then(async function (blob) {
-    // A transferred PTY or a named layout may have won the race with disk.
-    if (projectStates.get(key) !== state || state.restoringLayout || state.columns.size) return;
+  if (!state || state.restoringLayout || state.restorePromise) return state && state.restorePromise;
+  // Guard writes from the first disk read until the complete slice is ready.
+  state.restoringLayout = true;
+  state.restorePromise = window.electronAPI.loadSessions(projectPath).then(async function (blob) {
+    if (projectStates.get(key) !== state) return;
     var spawnArgs = buildSpawnArgs();
 
     // Build endpoint-aware resume args + row opts for a saved entry. Shared by
@@ -4426,23 +4428,17 @@ function restoreSessions(projectPath, workspaceId) {
       }
     }
 
-    // Mark restore in progress so background timers (session-sync, title-edit) don't overwrite
-    // sessions.json with default-flex ratios before applyLayoutRatios runs.
-    if (state) state.restoringLayout = true;
-
-    try {
-      if (entries.length === 0 && minimizedEntries.length === 0) {
-        var owner = config.projects.find(function (p) { return p.path === projectPath; });
-        if (owner && owner.spawnOptions && owner.spawnOptions.defaultAgent === 'codex') {
-          await spawnFromOptions(null, 'codex', { project: owner, workspaceId: workspaceId });
-        } else {
-          addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, {
-            projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true
-          });
-        }
-        return;
+    if (entries.length === 0 && minimizedEntries.length === 0) {
+      if (skipDefault || state.columns.size) return;
+      var owner = config.projects.find(function (p) { return p.path === projectPath; });
+      if (owner && owner.spawnOptions && owner.spawnOptions.defaultAgent === 'codex') {
+        await spawnFromOptions(null, 'codex', { project: owner, workspaceId: workspaceId });
+      } else {
+        addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, {
+          projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true
+        });
       }
-
+    } else {
       var rowsByIdx = {};
       for (var k = 0; k < entries.length; k++) {
         var e = entries[k];
@@ -4547,18 +4543,17 @@ function restoreSessions(projectPath, workspaceId) {
         var mc = allColumns.get(newId);
         if (mc) mc.minimizeOrigin = null;
       }
-    } finally {
-      // Always clear the flag — even if a synchronous call above threw — so background
-      // persists are not silently disabled for the rest of the session. persistSessions
-      // runs after the reset so the canonicalising write actually happens.
-      state.restoringLayout = false;
-      if (projectStates.get(key) === state) persistSessions(projectPath, workspaceId);
     }
-
+    state.restoringLayout = false;
     if (typeof window.__renderStickyNotesForActiveProject === 'function') {
       window.__renderStickyNotesForActiveProject();
     }
+    if (projectStates.get(key) === state) await persistSessions(projectPath, workspaceId);
+  }).finally(function () {
+    state.restoringLayout = false;
+    state.restorePromise = null;
   });
+  return state.restorePromise;
 }
 
 // Strip args that don't apply to the target column's endpoint kind.
@@ -13316,6 +13311,10 @@ async function spawnFromOptions(makeRow, explicitAgent, restore) {
   var project = restore ? restore.project : config.projects[config.activeProjectIndex];
   if (!project || (!restore && project.path !== activeProjectKey)) return;
   var state = getActiveState();
+  if (!restore && state && state.restorePromise) {
+    await state.restorePromise;
+    if (getActiveState() !== state) return;
+  }
   var options = project.spawnOptions || {};
   var agent = explicitAgent || options.defaultAgent;
   var workspaceId = restore ? restore.workspaceId : project.activeWorkspaceId;
@@ -22535,7 +22534,7 @@ function broadcastAgent(col) {
     });
   }
 
-  function openHit(h) {
+  async function openHit(h) {
     if (!h.sessionId) {
       // Prompt-mode hit — copy the full prompt text to the clipboard.
       if (window.electronAPI && window.electronAPI.clipboardWriteText) {
@@ -22553,7 +22552,9 @@ function broadcastAgent(col) {
       alert('That session\'s project is not in your project list. Add it first.');
       return;
     }
-    setActiveProject(idx, false, true);
+    var path = config.projects[idx].path;
+    await setActiveProject(idx, false, 'spawn');
+    if (activeProjectKey !== path) return;
     addColumn(['--resume', h.sessionId], null, spawnOpts({ sessionId: h.sessionId }));
     close();
   }
@@ -22597,7 +22598,7 @@ function broadcastAgent(col) {
           label: 'Spawn in ' + (p.name || projectKeyToName(p.path)),
           kind: 'spawn',
           run: async function () {
-            await setActiveProject(config.projects.indexOf(p), false, true);
+            await setActiveProject(config.projects.indexOf(p), false, 'spawn');
             if (activeProjectKey === p.path) await spawnFromOptions(null);
           }
         });
