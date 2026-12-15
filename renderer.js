@@ -20,6 +20,8 @@ var claudeMdStatus = document.getElementById('claudemd-status');
 var themeSelect = document.getElementById('theme-select');
 
 var btnAddOptions = document.getElementById('btn-add-options');
+var optDefaultAgent = document.getElementById('opt-default-agent');
+var btnSpawnClaude = document.getElementById('btn-spawn-claude');
 var btnSpawnCodex = document.getElementById('btn-spawn-codex');
 var spawnCodexDivider = document.getElementById('spawn-codex-divider');
 var optCodexApproval = document.getElementById('opt-codex-approval');
@@ -4161,8 +4163,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, skipRestore) {
       // default spawn when no sessions are saved.
       restoreSessions(project.path, workspaceId);
     } else {
-      var spawnArgs = buildSpawnArgs();
-      addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, { workspaceId: workspaceId });
+      spawnFromOptions(null);
     }
   } else {
     if (state.focusedColumnId !== null) {
@@ -4431,7 +4432,14 @@ function restoreSessions(projectPath, workspaceId) {
 
     try {
       if (entries.length === 0 && minimizedEntries.length === 0) {
-        addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, { workspaceId: workspaceId, keepAutomationPage: true });
+        var owner = config.projects.find(function (p) { return p.path === projectPath; });
+        if (owner && owner.spawnOptions && owner.spawnOptions.defaultAgent === 'codex') {
+          await spawnFromOptions(null, 'codex', { project: owner, workspaceId: workspaceId });
+        } else {
+          addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, {
+            projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true
+          });
+        }
         return;
       }
 
@@ -9205,7 +9213,7 @@ document.addEventListener('keydown', function (e) {
   var mod = cmdOrCtrl(e);
   if (mod && e.shiftKey && (e.key === 'T' || e.key === 't')) {
     e.preventDefault();
-    addColumn(null, null, spawnOpts());
+    spawnFromOptions(null);
     return;
   }
   if (mod && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
@@ -13304,18 +13312,44 @@ function clawdForceRefresh() {
 // `makeRow` is a lazy row-creation callback rather than an already-created
 // row so that an aborted spawn (project switched mid worktree-resolve)
 // doesn't leave a stray empty row behind.
-async function spawnFromOptions(makeRow) {
-  var projectAtClick = activeProjectKey;
-  var raw = optWorktree.value.trim();
+async function spawnFromOptions(makeRow, explicitAgent, restore) {
+  var project = restore ? restore.project : config.projects[config.activeProjectIndex];
+  if (!project || (!restore && project.path !== activeProjectKey)) return;
+  var state = getActiveState();
+  var options = project.spawnOptions || {};
+  var agent = explicitAgent || options.defaultAgent;
+  var workspaceId = restore ? restore.workspaceId : project.activeWorkspaceId;
+  var raw = (restore ? options.worktree || '' : optWorktree.value).trim();
   var resolved = { kind: 'none' };
-  if (raw && projectAtClick) {
-    resolved = await window.electronAPI.resolveWorktree(projectAtClick, raw);
+  if (raw && window.electronAPI) {
+    resolved = await window.electronAPI.resolveWorktree(project.path, raw);
   }
-  if (activeProjectKey !== projectAtClick) return;
+  if (!restore && getActiveState() !== state) return;
   var extra = {};
   if (resolved.kind === 'cwd') {
     extra.cwd = resolved.path;
     extra.cwdSource = 'manual';
+  }
+  if (agent === 'codex') {
+    if (!codexPresent && !(window.electronAPI && await window.electronAPI.hasCodex())) {
+      showToast('Codex is unavailable. Choose Claude in Spawn options.', { kind: 'warn' });
+      return;
+    }
+    if (raw && !extra.cwd) {
+      showToast('Choose an existing worktree for Codex.', { kind: 'warn' });
+      return;
+    }
+    await ensureCodexCatalog();
+    if (!restore && getActiveState() !== state) return;
+    var cwd = extra.cwd || project.path;
+    var spec = window.CodexSpawn.buildCodexRestore({
+      kind: 'codex', codexPreset: options.codexApprovalMode,
+      codexModel: options.codexModel, codexEffort: options.codexEffort, codexTier: options.codexTier
+    }, cwd, codexRestoreModels(options.codexModel));
+    extra.projectKey = project.path;
+    extra.workspaceId = workspaceId || null;
+    extra.keepAutomationPage = !!restore;
+    return spawnCodexColumn(cwd, makeRow ? makeRow() : null, spec, { columnOpts: extra });
   }
   // Threaded through to bindColumnBaseUrl (via addColumn's opts.model) so a
   // Headroom-bound spawn pins ANTHROPIC_MODEL to the dropdown pick even
@@ -13342,23 +13376,16 @@ btnAdd.addEventListener('click', async function () {
     btnAdd.disabled = false;
   }
 });
-// Spawn Codex — a first-class action in the spawn dropdown. Deliberately
-// bypasses buildSpawnArgs() and every Claude-only spawn option: a Codex column
-// is just a cmd column running `codex`, which the rest of the app already
-// treats as "not Claude" (no headroom/voice/session machinery attaches).
-if (btnSpawnCodex) {
-  btnSpawnCodex.addEventListener('click', async function (e) {
+// Keep both agents one click away without changing the project default.
+function spawnOnce(button, agent) {
+  button.addEventListener('click', async function (e) {
     e.stopPropagation();
-    var preset = optCodexApproval ? optCodexApproval.value : window.CodexSpawn.DEFAULT_CODEX_APPROVAL;
-    var spec = window.CodexSpawn.buildCodexSpawn(null, preset, {
-      model: optCodexModel ? optCodexModel.value : '',
-      effort: optCodexEffort ? optCodexEffort.value : '',
-      tier: optCodexTier ? optCodexTier.value : ''
-    });
-    await spawnCodexColumn(null, null, spec);
     closeSpawnDropdown();
+    await spawnFromOptions(null, agent);
   });
 }
+spawnOnce(btnSpawnCodex, 'codex');
+spawnOnce(btnSpawnClaude, 'claude');
 btnAddRow.addEventListener('click', addRow);
 btnToggleSidebar.addEventListener('click', toggleSidebar);
 themeSelect.addEventListener('change', function () {
@@ -13485,6 +13512,16 @@ function truncateLabel(s, max) {
 }
 
 function updateSpawnButtonLabel() {
+  var useCodex = optDefaultAgent.value === 'codex';
+  btnAdd.title = (useCodex ? 'Spawn Codex' : 'Spawn Claude') + ' (Ctrl+Shift+T)';
+  btnSpawnClaude.classList.toggle('codex-hidden', !useCodex);
+  document.getElementById('opt-default-agent-row').classList.toggle('codex-hidden', !codexPresent && !useCodex);
+  if (useCodex) {
+    btnAdd.textContent = '+ Spawn Codex';
+    btnAdd.classList.remove('has-options');
+    btnAddOptions.classList.remove('has-options');
+    return;
+  }
   var tags = [];
   var preset = currentEndpointId
     ? endpointPresets.find(function (p) { return p.id === currentEndpointId; })
@@ -13518,6 +13555,7 @@ function updateSpawnButtonLabel() {
 function saveSpawnOptions() {
   if (config.activeProjectIndex == null || !config.projects[config.activeProjectIndex]) return;
   config.projects[config.activeProjectIndex].spawnOptions = {
+    defaultAgent: optDefaultAgent.value,
     permissionMode: optPermissionMode.value,
     remoteControl: optRemoteControl.checked,
     bare: optBare.checked,
@@ -13540,6 +13578,7 @@ function loadSpawnOptions() {
   if (config.activeProjectIndex != null && config.projects[config.activeProjectIndex]) {
     opts = config.projects[config.activeProjectIndex].spawnOptions || {};
   }
+  optDefaultAgent.value = opts.defaultAgent === 'codex' ? 'codex' : 'claude';
   optPermissionMode.value = PermissionMode.migratePermissionMode(opts);
   optRemoteControl.checked = !!opts.remoteControl;
   optBare.checked = !!opts.bare;
@@ -13632,6 +13671,7 @@ btnAddOptions.addEventListener('click', function (e) {
 
 // Update button label and persist when any option changes
 function onSpawnOptionChanged() { updateSpawnButtonLabel(); saveSpawnOptions(); }
+optDefaultAgent.addEventListener('change', onSpawnOptionChanged);
 optPermissionMode.addEventListener('change', onSpawnOptionChanged);
 optRemoteControl.addEventListener('change', onSpawnOptionChanged);
 optBare.addEventListener('change', onSpawnOptionChanged);
@@ -13722,6 +13762,7 @@ function initCodexUI() {
   if (!btnSpawnCodex || !window.electronAPI || !window.electronAPI.hasCodex) return;
   window.electronAPI.hasCodex().then(function (present) {
     codexPresent = !!present;
+    updateSpawnButtonLabel();
     if (!present) return;
     btnSpawnCodex.classList.remove('codex-hidden');
     if (spawnCodexDivider) spawnCodexDivider.classList.remove('codex-hidden');
@@ -22554,9 +22595,9 @@ function openAutomationOutputInClaude(automationName, output) {
         cmds.push({
           label: 'Spawn in ' + (p.name || projectKeyToName(p.path)),
           kind: 'spawn',
-          run: function () {
-            setActiveProject(config.projects.indexOf(p), false, true);
-            addColumn(null, null, spawnOpts());
+          run: async function () {
+            await setActiveProject(config.projects.indexOf(p), false, true);
+            if (activeProjectKey === p.path) await spawnFromOptions(null);
           }
         });
       });

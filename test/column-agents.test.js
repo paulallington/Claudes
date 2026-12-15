@@ -1,0 +1,38 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
+const CodexSpawn = require('../lib/codex-spawn');
+
+test('plain Spawn uses project defaults, keeps the chosen workspace and isolates Codex from Claude settings', async () => {
+  const launches = [];
+  const project = { path: 'D:/project', activeWorkspaceId: 'ws', spawnOptions: {
+    defaultAgent: 'codex', codexApprovalMode: 'read-only', codexEffort: 'high', worktree: 'fix'
+  }};
+  const ctx = {
+    activeProjectKey: project.path, config: { projects: [project], activeProjectIndex: 0 },
+    optWorktree: { value: 'fix' }, optModel: { value: 'opus' }, codexPresent: true,
+    window: { CodexSpawn, electronAPI: { resolveWorktree: async () => ({ kind: 'cwd', path: 'D:/project/fix' }) } },
+    ensureCodexCatalog: async () => {}, codexRestoreModels: () => require('../lib/codex-models'),
+    spawnCodexColumn(...args) { launches.push(args); }, addColumn(...args) { launches.push(args); },
+    spawnOpts: opts => ({ ...opts, profileId: 'claude' }), buildSpawnArgs: () => ['--model','opus'],
+    getActiveState: () => project
+  };
+  vm.runInNewContext(renderer.slice(renderer.indexOf('async function spawnFromOptions('),
+    renderer.indexOf("btnAdd.addEventListener('click'", renderer.indexOf('async function spawnFromOptions('))), ctx);
+  await ctx.spawnFromOptions(() => 'row');
+  const [cwd, row, spec, opts] = launches[0];
+  assert.equal(cwd, 'D:/project/fix');
+  assert.equal(row, 'row');
+  assert.deepEqual(spec.args, CodexSpawn.buildCodexSpawn(cwd, 'read-only', { effort: 'high' }).args);
+  assert.equal(opts.columnOpts.workspaceId, 'ws');
+  assert.equal(opts.columnOpts.profileId, undefined);
+  await ctx.spawnFromOptions(null, 'claude');
+  assert.equal(launches[1][2].profileId, 'claude');
+  delete project.spawnOptions.defaultAgent;
+  await ctx.spawnFromOptions(null);
+  assert.equal(launches[2][2].profileId, 'claude');
+});
