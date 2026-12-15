@@ -52,3 +52,17 @@ test('Dock waits for the popout close handler to deliver the transfer before bro
   dock({}, 'project');
   assert.deepEqual(calls, ['close']);
 });
+
+test('a config broadcast keeps a popout on its own primary workspace and spawn settings', () => {
+  let update;
+  const ctx = {
+    popoutMode: true, popoutProjectKey: 'driver', config: { projects: [] }, activeProjectNameEl: {},
+    document: {}, window: { electronAPI: { onConfigUpdated: fn => { update = fn; } } },
+    loadSpawnOptions() {}
+  };
+  vm.runInNewContext(renderer.slice(renderer.indexOf('if (window.electronAPI && window.electronAPI.onConfigUpdated)'),
+    renderer.indexOf('async function prepareAndPopOut(')), ctx);
+  update({ activeProjectIndex: 0, projects: [{path:'other'}, {path:'driver', activeWorkspaceId:'sub'}] });
+  assert.equal(ctx.config.activeProjectIndex, 1);
+  assert.equal(ctx.config.projects[1].activeWorkspaceId, null);
+});

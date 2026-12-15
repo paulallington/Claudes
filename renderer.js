@@ -2740,6 +2740,10 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
     if (popoutMode) {
       var p = config.projects.find(function (x) { return x.path === popoutProjectKey; });
       if (p) {
+        // The main window may have switched projects since this popout opened.
+        config.activeProjectIndex = config.projects.indexOf(p);
+        p.activeWorkspaceId = null;
+        loadSpawnOptions();
         activeProjectNameEl.textContent = p.name;
         document.title = 'Claudes \u2013 ' + p.name;
       }
@@ -16746,17 +16750,18 @@ function markCodexClaimExpired(col, reason) {
   if (!col || col.cmd !== 'codex') return;
   showCtxMeterPlaceholder(col, '—');
   var label = reason === 'unavailable' ? 'Attach unavailable' : 'Attach timed out';
-  col.ctxMeterEl.title = label + ' · live context and native resume are unavailable.\nRelaunch Claudes to retry the managed connection safely.';
+  var action = reason === 'unavailable' ? 'Respawn to retry.' : 'Relaunch Claudes to retry.';
+  col.ctxMeterEl.title = label + ' · live context and native resume are unavailable.\n' + action;
   col.ctxMeterEl.setAttribute('aria-valuetext', label + '; live Codex context unavailable');
   var badge = col.headerEl && col.headerEl.querySelector('.col-codex-badge');
   if (badge) {
     badge.textContent = label;
     badge.classList.add('col-codex-badge-fallback');
-    updateCodexBadgeAccessibility(badge, null, label + ' · Relaunch Claudes to retry');
+    updateCodexBadgeAccessibility(badge, null, label + ' · ' + action);
   }
   if (!codexAttachWarningShown) {
     codexAttachWarningShown = true;
-    showToast(label + ' — relaunch Claudes to retry live context and native resume.', { kind: 'warn', duration: 7000 });
+    showToast(label + '. ' + action, { kind: 'warn', duration: 7000 });
   }
 }
 
