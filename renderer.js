@@ -22323,6 +22323,12 @@ function openAutomationOutputInClaude(automationName, output) {
   renderForActiveProject();
 })();
 
+function broadcastAgent(col) {
+  if (!col || col.isDiff || col.activityState === 'exited' || col.codexRetryThreadId) return null;
+  if (!col.cmd) return 'Claude';
+  return col.cmd === 'codex' ? 'Codex' : null;
+}
+
 (function setupBroadcast() {
   var btn = document.getElementById('btn-broadcast');
   var popover = document.getElementById('broadcast-popover');
@@ -22335,14 +22341,11 @@ function openAutomationOutputInClaude(automationName, output) {
 
   function refreshTargets() {
     targetsEl.innerHTML = '';
-    var ordinalByProject = new Map();  // projectKey -> running count
     var any = false;
     allColumns.forEach(function (c, id) {
-      if (c.cmd) return;       // skip custom-command columns
-      if (c.isDiff) return;    // skip diff columns
+      var agent = broadcastAgent(c);
+      if (!agent) return;
       any = true;
-      var ord = (ordinalByProject.get(c.projectKey) || 0) + 1;
-      ordinalByProject.set(c.projectKey, ord);
       var proj = (config && config.projects)
         ? config.projects.find(function (p) { return p.path === c.projectKey; })
         : null;
@@ -22355,9 +22358,7 @@ function openAutomationOutputInClaude(automationName, output) {
       cb.dataset.colId = id;
       cb.checked = true;
       var span = document.createElement('span');
-      span.textContent = c.customTitle
-        ? projName + ' — ' + c.customTitle
-        : projName + ' — Claude #' + ord;
+      span.textContent = projName + ' · ' + agent + (c.customTitle ? ' · ' + c.customTitle : ' #' + id);
       label.appendChild(cb);
       label.appendChild(span);
       targetsEl.appendChild(label);
@@ -22366,7 +22367,7 @@ function openAutomationOutputInClaude(automationName, output) {
       var empty = document.createElement('div');
       empty.className = 'broadcast-target';
       empty.style.opacity = '0.6';
-      empty.textContent = 'No Claude columns open.';
+      empty.textContent = 'No Claude or Codex columns available.';
       targetsEl.appendChild(empty);
     }
   }
@@ -22400,7 +22401,7 @@ function openAutomationOutputInClaude(automationName, output) {
     checks.forEach(function (cb) {
       var id = parseInt(cb.dataset.colId, 10);
       var col = allColumns.get(id);
-      if (!col) return;
+      if (!broadcastAgent(col)) return;
       wsSend({ type: 'write', id: id, data: text + (pressEnter ? '\r' : '') });
     });
     popover.classList.add('hidden');

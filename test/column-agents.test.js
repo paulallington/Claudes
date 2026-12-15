@@ -36,3 +36,16 @@ test('plain Spawn uses project defaults, keeps the chosen workspace and isolates
   await ctx.spawnFromOptions(null);
   assert.equal(launches[2][2].profileId, 'claude');
 });
+
+test('Broadcast includes live Claude and Codex columns but skips commands, diffs, disconnected and exited agents', () => {
+  const start = renderer.indexOf('function broadcastAgent(');
+  const ctx = {};
+  assert.notEqual(start, -1);
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  assert.equal(ctx.broadcastAgent({}), 'Claude');
+  assert.equal(ctx.broadcastAgent({ cmd: 'codex' }), 'Codex');
+  for (const col of [{ cmd: 'shell' }, { isDiff: true }, { cmd: 'codex', codexRetryThreadId: 'saved' },
+      { cmd: 'codex', activityState: 'exited' }, { activityState: 'exited' }, null]) {
+    assert.equal(ctx.broadcastAgent(col), null);
+  }
+});
