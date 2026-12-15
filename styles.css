@@ -1187,7 +1187,7 @@ html[data-platform="darwin"] #toolbar {
   border: 1px solid var(--border-primary);
   border-radius: 6px;
   padding: 8px 0;
-  min-width: 300px;
+  width: 336px;
   z-index: 100;
   box-shadow: 0 8px 24px var(--shadow);
 }
@@ -1510,6 +1510,8 @@ html[data-platform="darwin"] #toolbar {
   flex: 1;
   min-width: 0;
 }
+/* Codex rows in the Spawn form line up with the shared Worktree field. */
+.spawn-field.spawn-codex-approval-row select { margin-left: 0; }
 .spawn-codex-approval-row.codex-hidden {
   display: none;
 }

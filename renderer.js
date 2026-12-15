@@ -13442,6 +13442,12 @@ function spawnOnce(button, agent) {
   button.addEventListener('click', async function (e) {
     e.stopPropagation();
     closeSpawnDropdown();
+    if (agent === 'claude' && optHeadless.checked) {
+      // Same as the toolbar button: the flag is transient, never persisted.
+      optHeadless.checked = false;
+      openHeadlessDock();
+      return;
+    }
     await spawnFromOptions(null, agent);
   });
 }
@@ -13888,7 +13894,6 @@ function initCodexUI() {
     codexPresent = !!present;
     updateSpawnButtonLabel();
     if (!present) return;
-    btnSpawnCodex.classList.remove('codex-hidden');
     if (spawnCodexDivider) spawnCodexDivider.classList.remove('codex-hidden');
     if (codexApprovalRow) codexApprovalRow.classList.remove('codex-hidden');
     initCodexPickers();
