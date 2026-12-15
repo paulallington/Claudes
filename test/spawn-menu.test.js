@@ -29,3 +29,11 @@ test('footer and button text', () => {
   assert.strictEqual(M.spawnLabel('codex'), '+ Spawn Codex');
   assert.strictEqual(M.spawnLabel('claude'), '+ Spawn Claude');
 });
+
+test('buttonText: names the agent, tags follow after a middle dot', () => {
+  assert.strictEqual(M.buttonText('claude', []), 'Spawn Claude');
+  assert.strictEqual(M.buttonText('codex', []), 'Spawn Codex');
+  assert.strictEqual(M.buttonText('claude', ['yolo', 'worktree']), 'Spawn Claude \u00b7 yolo \u00b7 worktree');
+  assert.strictEqual(M.buttonText('codex', ['full access']), 'Spawn Codex \u00b7 full access');
+  assert.strictEqual(M.buttonText('bogus', undefined), 'Spawn Claude');
+});
