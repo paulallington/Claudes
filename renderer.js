@@ -2736,6 +2736,9 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
       if (oldMap[p.path] === true && p.poppedOut === false) justPoppedIn.push(p.path);
     });
 
+    var previousProject = popoutMode && (config.projects || []).find(function (p) {
+      return p && p.path === popoutProjectKey;
+    });
     config = newCfg;
     // Keep every window on the same style when it is switched in another one.
     // Before the project list re-renders, so cards are built for the new style.
@@ -2746,7 +2749,14 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
         // The main window may have switched projects since this popout opened.
         config.activeProjectIndex = config.projects.indexOf(p);
         p.activeWorkspaceId = null;
-        loadSpawnOptions();
+        // Reloading clears the per-spawn profile override. Only compare the
+        // scalar settings saved by saveSpawnOptions for this project.
+        var before = (previousProject && previousProject.spawnOptions) || {};
+        var after = p.spawnOptions || {};
+        if (Object.keys(before).length !== Object.keys(after).length ||
+            Object.keys(after).some(function (key) { return before[key] !== after[key]; })) {
+          loadSpawnOptions();
+        }
         activeProjectNameEl.textContent = p.name;
         document.title = 'Claudes \u2013 ' + p.name;
       }
