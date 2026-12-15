@@ -63,6 +63,32 @@ test('a stuck transfer times out once and parks only pending Codex columns for R
   assert.equal(list[2].codexThreadId, thread);
 });
 
+test('Pop Out waits for concurrent Codex preparations including a failed one', { timeout: 2000 }, async () => {
+  const pending = [], state = { columns: new Map(), pendingCodexSpawns: 0 };
+  const ctx = {
+    projectStates: new Map([['project', state]]), stateKey: key => key,
+    window: { CodexSpawn, electronAPI: {
+      codexPrepareThread: () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
+    } },
+    globalColumnId: 0, allColumns: state.columns, persistSessions() {}, setTimeout,
+    addColumn(args, row, opts) { state.columns.set(++ctx.globalColumnId, opts); }
+  };
+  for (const name of ['spawnCodexColumn', 'collectColumnTransfer']) {
+    const start = renderer.indexOf('async function ' + name + '(');
+    vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  }
+  const spawn = () => ctx.spawnCodexColumn('project', null, null, { columnOpts: { projectKey: 'project' } });
+  const first = spawn(), second = spawn();
+  const transfer = ctx.collectColumnTransfer(state, 'project');
+  pending[0].reject(Error('unavailable'));
+  await first;
+  assert.equal(state.pendingCodexSpawns, 1);
+  pending[1].resolve({ ok: false });
+  await second;
+  assert.equal(state.pendingCodexSpawns, 0);
+  assert.equal((await transfer).length, 2);
+});
+
 test('Dock waits for the popout close handler to deliver the transfer before broadcasting', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const calls = [];

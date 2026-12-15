@@ -62,6 +62,7 @@ test('failed resume parks a retryable column and a wake-up retry uses the same t
   let ready = false;
   const ctx = {
     allColumns, globalColumnId: 0, activeProjectKey: 'D:/test', outputBatcher: null,
+    getActiveState: () => ({ pendingCodexSpawns: 0 }),
     window: { CodexSpawn, SessionTarget: require('../lib/session-target'), electronAPI: {
       async codexPrepareThread(req) {
         requests.push(req.threadId);

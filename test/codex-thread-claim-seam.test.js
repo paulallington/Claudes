@@ -153,7 +153,7 @@ test('fresh preparation launches managed remote argv without resuming the stale 
   };
   const spawn = new Function(
     'window', 'activeProjectKey', 'allColumns', 'addColumn', 'persistSessions',
-    `let globalColumnId = 0; ${source}; return spawnCodexColumn;`
+    `let globalColumnId = 0; const getActiveState = () => ({pendingCodexSpawns: 0}); ${source}; return spawnCodexColumn;`
   )(window, 'D:/project', columns, addColumn, persistSessions);
 
   const spec = CodexSpawn.buildCodexRestore({
@@ -214,7 +214,7 @@ test('reload restores a saved YOLO column to its verified thread without permiss
   };
   const spawn = new Function(
     'window', 'activeProjectKey', 'allColumns', 'addColumn', 'persistSessions',
-    `let globalColumnId = 0; ${source}; return spawnCodexColumn;`
+    `let globalColumnId = 0; const getActiveState = () => ({pendingCodexSpawns: 0}); ${source}; return spawnCodexColumn;`
   )(window, 'D:/project', columns, addColumn, () => {
     const col = columns.get(globalColumnId);
     persisted.push(CodexSpawn.codexPersistShape(col.persistedCmdArgs, col.codexThreadId, col.codexManaged));

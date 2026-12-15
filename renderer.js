@@ -1906,6 +1906,7 @@ function getOrCreateProjectState(projectKey) {
     containerEl: containerEl,
     rows: [],         // array of { id, el, columnIds: [] }
     columns: new Map(),
+    pendingCodexSpawns: 0,
     focusedColumnId: null,
     minimized: []     // array of column ids currently minimised, in minimise order
   };
@@ -2797,7 +2798,8 @@ async function prepareAndPopOut(projectPath) {
 // completion or expiry before taking the snapshot, in either direction.
 async function collectColumnTransfer(state, projectPath) {
   var deadline = Date.now() + 20000;
-  while (state.restorePromise || state.restoringLayout || Array.from(state.columns.values()).some(function (col) {
+  while (state.restorePromise || state.restoringLayout || state.pendingCodexSpawns ||
+      Array.from(state.columns.values()).some(function (col) {
     return col.codexClaimId || col.codexRestarting;
   })) {
     if (Date.now() >= deadline) {
@@ -8566,12 +8568,17 @@ async function spawnCodexColumn(cwd, targetRow, semanticSpec, options) {
   var requestedThreadId = options.threadId || columnOpts.codexThreadId || null;
   var prepared = null;
   if (window.electronAPI && window.electronAPI.codexPrepareThread) {
+    var state = columnOpts.projectKey
+      ? projectStates.get(stateKey(columnOpts.projectKey, columnOpts.workspaceId)) : getActiveState();
+    if (!state) return;
+    state.pendingCodexSpawns++;
     try {
       prepared = await window.electronAPI.codexPrepareThread({
         cwd: effectiveCwd,
         threadId: window.CodexSpawn.isCodexThreadId(requestedThreadId) ? requestedThreadId : undefined
       });
     } catch (e) { prepared = null; }
+    finally { state.pendingCodexSpawns--; }
   }
   var managedArgs = prepared && prepared.ok && /^[0-9a-f]{64}$/i.test(prepared.spawnTicket || '')
     ? window.CodexSpawn.buildCodexRemoteAttach(semanticArgs, prepared, options.prompt)
@@ -8790,6 +8797,7 @@ async function handoffColumnToCodex(id) {
     tier: optCodexTier ? optCodexTier.value : ''
   });
   await spawnCodexColumn(cwd, null, spec, {
+    columnOpts: { projectKey: col.projectKey, workspaceId: col.workspaceId },
     prompt: window.CodexHandoff.buildHandoffPrompt(relPath)
   });
   showToast('Handed off to a new Codex column (' + turns.length + ' turn(s))', { kind: 'success' });
