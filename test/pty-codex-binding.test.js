@@ -182,3 +182,11 @@ test('PTY private control accepts only exact fresh claim or resume thread author
   }) + '\n');
   assert.equal(vm.runInContext(`codexSpawnTickets.has('${rejectedTicket}')`, sandbox), false);
 });
+
+test('the PTY accepts the Read Only preset offered by the renderer', () => {
+  const sandbox = loadBindingSandbox();
+  const { codexApprovalArgs } = require('../lib/codex-spawn');
+  sandbox.preset = codexApprovalArgs('read-only');
+  assert.equal(vm.runInContext('isSafeCodexSemanticArgs(preset)', sandbox), true);
+  assert.equal(vm.runInContext("isSafeCodexSemanticArgs(['-a','on-request','-s','danger-full-access'])", sandbox), false);
+});
