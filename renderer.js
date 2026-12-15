@@ -1315,11 +1315,15 @@ function connectWS() {
         var lifetime = (typeof msg.lifetime_ms === 'number') ? msg.lifetime_ms : Infinity;
         var earlyExit = lifetime < 5000;
         var nonZero = msg.exitCode !== 0 && msg.exitCode != null;
-        if (!col2.cmd && earlyExit && nonZero && col2.endpointId && !col2.failedOver) {
+        // A missing claude binary fails on every endpoint, so skip failover and say so.
+        var claudeNotFound = !col2.cmd && msg.reason === 'claude-not-found';
+        if (!col2.cmd && earlyExit && nonZero && col2.endpointId && !col2.failedOver && !claudeNotFound) {
           tryEndpointFailover(msg.id);
           return;  // skip the default exit overlay; respawn replaces the column in place
         }
-        col2.element.appendChild(createExitOverlay(msg.id, msg.exitCode, col2));
+        // Only a quick failed start means Claude was not found; a later exit is normal.
+        var exitReason = (earlyExit && nonZero) ? msg.reason : null;
+        col2.element.appendChild(createExitOverlay(msg.id, msg.exitCode, col2, exitReason));
         setColumnActivity(msg.id, 'exited');
         // Refresh run configs to update stop/restart controls
         if (col2.cmd) setTimeout(refreshRunConfigs, 300);
@@ -5562,11 +5566,25 @@ function startTitleEdit(id, titleEl) {
   });
 }
 
-function createExitOverlay(id, exitCode, col) {
+var CLAUDE_INSTALL_URL = 'https://code.claude.com/docs/en/setup';
+
+function createExitOverlay(id, exitCode, col, reason) {
   var overlay = document.createElement('div');
   overlay.className = 'exit-overlay';
   var msg = document.createElement('div');
   msg.textContent = (col.cmd || 'Claude') + ' exited (code ' + exitCode + ')';
+  var installBtn = null;
+  if (reason === 'claude-not-found' && !col.cmd) {
+    msg.textContent = 'Claude Code was not found. Install it, then Respawn.';
+    msg.className = 'exit-overlay-msg';
+    overlay.classList.add('exit-overlay--stacked');
+    installBtn = document.createElement('button');
+    installBtn.className = 'restart-btn';
+    installBtn.textContent = 'How to install';
+    installBtn.addEventListener('click', function () {
+      if (window.electronAPI && window.electronAPI.openExternal) window.electronAPI.openExternal(CLAUDE_INSTALL_URL);
+    });
+  }
   var restartBtn = document.createElement('button');
   restartBtn.className = 'restart-btn';
   restartBtn.textContent = col.cmd && col.cmd !== 'codex' ? 'Restart' : 'Respawn';
@@ -5617,6 +5635,7 @@ function createExitOverlay(id, exitCode, col) {
   });
 
   overlay.appendChild(msg);
+  if (installBtn) overlay.appendChild(installBtn);
   overlay.appendChild(restartBtn);
   if (col.codexRetryThreadId) {
     var directBtn = document.createElement('button');

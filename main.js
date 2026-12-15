@@ -24,6 +24,7 @@ const http = require('http');
 const { resolveWorktreeCandidates, pathIsDirectory } = require('./lib/path-utils');
 const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
+const { isAppPageUrl } = require('./lib/app-navigation');
 const { planPtyServerRestart, WINDOW_MS: PTY_RESTART_WINDOW_MS } = require('./lib/pty-restart-policy');
 const WorkspaceScrub = require('./lib/workspace-scrub');
 const { createColumnIdAllocator } = require('./lib/column-id-allocator');
@@ -1391,7 +1392,9 @@ function startPtyServer() {
           'Node.js not found',
           `Claudes needs Node.js to run its terminal server, but couldn't find a "node" binary.\n\n` +
           `Tried: ${nodePath}\n\n` +
-          `Install Node.js (e.g. via Homebrew: "brew install node") and relaunch Claudes.`
+          (process.platform === 'darwin'
+            ? `Install Node.js (for example with Homebrew: "brew install node") and relaunch Claudes.`
+            : `Install Node.js from https://nodejs.org and relaunch Claudes.`)
         );
       } else {
         dialog.showErrorBox('Failed to start terminal server', String(err && err.message || err));
@@ -1492,10 +1495,10 @@ function wasLaunchedAtLogin() {
   return process.argv.includes('--hidden');
 }
 
-// Defense-in-depth: prevent renderer-induced navigation away from the
-// loaded index.html and refuse all window.open / target=_blank requests.
+// Bind each window to the same bundled page it loads, including on reload.
 // shell.openExternal is the only sanctioned way to escape the app.
-function lockdownWebContents(wc) {
+function lockdownWebContents(wc, page) {
+  const pagePath = path.join(__dirname, page);
   wc.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
@@ -1506,18 +1509,14 @@ function lockdownWebContents(wc) {
     return { action: 'deny' };
   });
   wc.on('will-navigate', (event, url) => {
-    // Allow navigation only within the app's own file:// origin (initial load).
+    if (isAppPageUrl(url, pagePath, process.platform)) return;
+    event.preventDefault();
     try {
       const parsed = new URL(url);
-      if (parsed.protocol !== 'file:') {
-        event.preventDefault();
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
-          shell.openExternal(parsed.toString()).catch(() => {});
-        }
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+        shell.openExternal(parsed.toString()).catch(() => {});
       }
-    } catch {
-      event.preventDefault();
-    }
+    } catch { /* ignore unparseable URLs */ }
   });
   // Refuse webview tag attachment outright — there are none today, but if a
   // future template snuck one in we don't want it inheriting privileges.
@@ -1574,7 +1573,7 @@ function createWindow() {
     }
   });
 
-  lockdownWebContents(mainWindow.webContents);
+  lockdownWebContents(mainWindow.webContents, 'index.html');
   mainWindow.loadFile('index.html');
 
   if (startHidden && process.platform === 'darwin') {
@@ -1678,7 +1677,7 @@ function createProjectWindow(projectKey) {
     }
   });
 
-  lockdownWebContents(win.webContents);
+  lockdownWebContents(win.webContents, 'index.html');
   win.loadFile('index.html', {
     query: { mode: 'popout', projectKey: projectKey }
   });
@@ -1821,7 +1820,7 @@ function createCodexWatchWindow(opts) {
     }
   });
 
-  lockdownWebContents(win.webContents);
+  lockdownWebContents(win.webContents, 'codex-watch.html');
   win.loadFile('codex-watch.html', {
     query: { sessionId: opts.sessionId, title: opts.title || '', theme }
   });
@@ -1961,7 +1960,7 @@ function createFindingsStickyWindow() {
   // apps too; findings-sticky.js exposes a pin/unpin toggle over this.
   win.setAlwaysOnTop(true, 'floating');
 
-  lockdownWebContents(win.webContents);
+  lockdownWebContents(win.webContents, 'findings-sticky.html');
   win.loadFile('findings-sticky.html', { query: { theme } });
 
   win.once('ready-to-show', () => {
@@ -4901,10 +4900,10 @@ ipcMain.handle('session:modelContextLimit', (_event, model) => modelContextLimit
 // Events are only emitted to the renderer when the *resolved state* changes.
 // That avoids the constant cross-fade flicker when Claude alternates tools
 // (Read → Edit → Read) — the widget only flips when the tool category does.
-const clawdTails = new Map();
+const { createTailRegistry } = require('./lib/clawd-tails');
+const MAX_TAILS_PER_WINDOW = 256; // Allow even the entire global PTY allocation in one window.
+const clawdTails = createTailRegistry(MAX_TAILS_PER_WINDOW, t => clearTimeout(t.timer));
 const CLAWD_POLL_BACKOFF = { min: 150, max: 1000 };
-// columnId -> { filePath, offset, buf, timer, delay, sender, sessionId,
-//               state: { kind, tool }, lastEmitted: { kind, tool } }
 
 function _clawdLineToTransition(line) {
   let entry;
@@ -4971,9 +4970,7 @@ function _clawdReplayBuffer(t, text, opts) {
 
 // Returns true when the file size differed from the last poll, so the caller
 // can reset its backoff.
-function clawdPollTail(columnId) {
-  const t = clawdTails.get(columnId);
-  if (!t) return false;
+function clawdPollTail(columnId, t) {
   let stat;
   try { stat = fs.statSync(t.filePath); } catch { return false; }
   if (stat.size === t.offset) return false;
@@ -4996,49 +4993,45 @@ function clawdPollTail(columnId) {
 // 1s when idle. Skips rescheduling once the tail was stopped or replaced.
 function clawdScheduleTail(columnId, t) {
   t.timer = setTimeout(() => {
-    if (clawdTails.get(columnId) !== t) return;
-    const changed = clawdPollTail(columnId);
-    if (clawdTails.get(columnId) !== t) return;
+    if (clawdTails.get(t.sender, columnId) !== t) return;
+    const changed = clawdPollTail(columnId, t);
+    if (clawdTails.get(t.sender, columnId) !== t) return;
     t.delay = nextPollDelay(t.delay, changed, CLAWD_POLL_BACKOFF);
     clawdScheduleTail(columnId, t);
   }, t.delay);
 }
 
-function clawdStartTail(columnId, projectPath, sessionId, sender, profileId) {
-  clawdStopTail(columnId);
-  if (!projectPath || !sessionId) return;
+function createClawdTail(projectPath, sessionId, sender, profileId) {
   const claudeKey = projectPathToClaudeKey(projectPath);
   const filePath = path.join(claudeRootFor(profileId), 'projects', claudeKey, sessionId + '.jsonl');
   let offset = 0;
   try { offset = fs.statSync(filePath).size; } catch {}
-  const t = {
+  return {
     filePath, offset, buf: '', sender, sessionId,
     state: { kind: 'idle' },
     lastEmitted: null,
     delay: CLAWD_POLL_BACKOFF.min,
   };
-  clawdTails.set(columnId, t);
+}
+
+ipcMain.handle('clawd:startTail', (event, args) => {
+  if (!args) return false;
+  const { columnId, projectPath, sessionId, profileId } = args;
+  if (!Number.isSafeInteger(columnId) || columnId <= 0 ||
+      typeof projectPath !== 'string' || !projectPath ||
+      typeof sessionId !== 'string' || !sessionId) return false;
+  const sender = event.sender;
+  const t = clawdTails.start(sender, columnId, () => createClawdTail(projectPath, sessionId, sender, profileId));
+  if (!t) return false;
   clawdScheduleTail(columnId, t);
   // Deliberately no initial emit. Resurrecting the last turn's state from
   // the JSONL was misleading (a brand-new column would inherit yesterday's
   // tool_use as its "current" state). The widget defaults to idle and the
   // first real transition — from a hook or a fresh JSONL line — drives it.
-}
-
-function clawdStopTail(columnId) {
-  const t = clawdTails.get(columnId);
-  if (!t) return;
-  clearTimeout(t.timer);
-  clawdTails.delete(columnId);
-}
-
-ipcMain.handle('clawd:startTail', (event, args) => {
-  if (!args) return;
-  clawdStartTail(args.columnId, args.projectPath, args.sessionId, event.sender, args.profileId);
 });
-ipcMain.handle('clawd:stopTail', (_event, args) => {
+ipcMain.handle('clawd:stopTail', (event, args) => {
   if (!args) return;
-  clawdStopTail(args.columnId);
+  clawdTails.stop(event.sender, args.columnId);
 });
 
 ipcMain.handle('notify:show', (_event, opts) => {
@@ -11001,9 +10994,6 @@ app.on('before-quit', () => {
   step('stopAutomationScheduler');
   stopAutomationScheduler();
   step('clawdTails clear: ' + clawdTails.size);
-  for (const [colId, t] of clawdTails) {
-    try { clearTimeout(t.timer); } catch {}
-  }
   clawdTails.clear();
   step('stopHeadroomProxyProcess');
   _headroomShuttingDown = true;    // block any in-flight watchdog restart from respawning the proxy

@@ -340,9 +340,12 @@ function augmentedPath() {
 }
 const AUGMENTED_PATH = augmentedPath();
 
-// Resolve claude executable path
+// Resolve claude executable path. CLAUDE_FOUND records whether a real path was
+// found; while it is false the lookup runs again at each spawn, so installing
+// Claude Code while Claudes is open works on the next Respawn.
+let CLAUDE_FOUND = false;
 function findClaude() {
-  if (process.env.CLAUDE_PATH) return process.env.CLAUDE_PATH;
+  if (process.env.CLAUDE_PATH) { CLAUDE_FOUND = true; return process.env.CLAUDE_PATH; }
   const isWin = process.platform === 'win32';
   const lookup = isWin ? 'where' : 'which';
   try {
@@ -350,11 +353,20 @@ function findClaude() {
       encoding: 'utf8',
       env: { ...process.env, PATH: AUGMENTED_PATH },
     }).trim().split(/\r?\n/)[0];
-    if (out) return out;
+    if (out) { CLAUDE_FOUND = true; return out; }
   } catch { /* fall through to direct probing */ }
 
-  // Direct probing of common install locations for non-Windows hosts.
+  // Direct probing for non-Windows hosts: PATH in order (as `which` would, for
+  // systems without it), then common install locations.
   if (!isWin) {
+    for (const dir of AUGMENTED_PATH.split(path.delimiter)) {
+      if (!dir) continue;
+      const c = path.join(dir, 'claude');
+      try {
+        const st = fs.statSync(c);
+        if (st.isFile() && (st.mode & 0o111)) { CLAUDE_FOUND = true; return c; }
+      } catch { /* not here */ }
+    }
     const home = os.homedir();
     const candidates = [
       path.join(home, '.local/bin/claude'),
@@ -363,14 +375,18 @@ function findClaude() {
       path.join(home, '.claude/local/claude'),
     ];
     for (const c of candidates) {
-      try { if (fs.statSync(c).isFile()) return c; } catch { /* not present */ }
+      try { if (fs.statSync(c).isFile()) { CLAUDE_FOUND = true; return c; } } catch { /* not present */ }
     }
     return 'claude';
   }
   return 'claude.exe';
 }
 
-const CLAUDE_PATH = findClaude();
+let CLAUDE_PATH = findClaude();
+function claudePath() {
+  if (!CLAUDE_FOUND) CLAUDE_PATH = findClaude();
+  return CLAUDE_PATH;
+}
 
 // Resolving a bare command name (e.g. 'codex') to a full executable path.
 // INLINED (not require('./lib/...')) on purpose: pty-server.js runs under
@@ -574,7 +590,9 @@ function handleConnection(ws, req) {
         orphanBuffers.delete(id);
         setTimeout(() => {
           try {
-            ws.send(JSON.stringify({ type: 'exit', id, exitCode, lifetime_ms: p._createdAt ? (Date.now() - p._createdAt) : null }));
+            const exitMsg = { type: 'exit', id, exitCode, lifetime_ms: p._createdAt ? (Date.now() - p._createdAt) : null };
+            if (p._claudeMissing) exitMsg.reason = 'claude-not-found';
+            ws.send(JSON.stringify(exitMsg));
           } catch { /* ws closed */ }
         }, 200);
       }
@@ -673,7 +691,9 @@ function handleConnection(ws, req) {
         const sessIdx = argList.indexOf('--session-id');
         const resumeTarget = resumeIdx !== -1 ? argList[resumeIdx + 1] : (sessIdx !== -1 ? '(new:' + argList[sessIdx + 1] + ')' : null);
         breadcrumb('create', { id, cols: safeCols, rows: safeRows, cmd: cmd ? String(cmd).slice(0, 60) : 'claude', resume: resumeTarget });
-        let spawnCmd = cmd ? resolveSpawnCommand(cmd) : CLAUDE_PATH;
+        let spawnCmd = cmd ? resolveSpawnCommand(cmd) : claudePath();
+        // Tells the column why a Claude spawn failed when no claude binary was found.
+        const claudeMissing = !cmd && !CLAUDE_FOUND;
         let spawnArgs = args || [];
         if (authorizedManagedCodex && process.platform === 'win32') {
           const entrypoint = resolveCodexNodeEntrypoint();
@@ -703,11 +723,16 @@ function handleConnection(ws, req) {
             }
           } else {
             console.error('Failed to spawn pty:', err.message);
-            try { ws.send(JSON.stringify({ type: 'exit', id, exitCode: 1 })); } catch { /* ws closed */ }
+            try {
+              ws.send(JSON.stringify(claudeMissing
+                ? { type: 'exit', id, exitCode: 1, lifetime_ms: 0, reason: 'claude-not-found' }
+                : { type: 'exit', id, exitCode: 1 }));
+            } catch { /* ws closed */ }
             break;
           }
         }
 
+        p._claudeMissing = claudeMissing;
         ptys.set(id, p);
         ptyOwners.set(id, ws);
         p._createdAt = Date.now();

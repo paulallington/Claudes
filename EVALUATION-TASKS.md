@@ -21,6 +21,10 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
   1s→30s cap + jitter) instead of a fixed 2s, and after ~4 failed attempts surfaces a persistent
   "Terminal server is down — reconnecting…" toast with a Retry action that clears on reconnect
   (`renderer.js` ws.onclose). Live-port re-fetch + column reattach preserved.
+- [ ] **Kill leaves the column's transcript tail polling.** `removeColumn` never calls
+  `clawdStopTail` (only `disposeColumnLocalOnly` and one other path do), so a killed column in the
+  main window keeps a 150 ms to 1 s poller for the rest of the session. A renderer crash or reload
+  also keeps a window's tails until the window closes (found in review, 2026-12-15).
 - [ ] **Begin decomposing the monolith.** `renderer.js` (~19.9k lines) and `main.js` (~8.6k lines)
   have 0% direct test coverage. Plan a staged extraction of subsystems into testable modules
   (continue the lib/ pattern). Large effort — plan separately.
@@ -61,8 +65,9 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
   (`:241-466`) so an IPC failure surfaces instead of silently corrupting the UI.
 - [ ] **Voice scraper canary.** `lib/terminal-reply.js:26-31` returns `''` silently on any Claude
   Code TUI restyle. Log once when the parser finds zero blocks in a buffer that clearly has output.
-- [ ] **Missing-Claude-CLI guidance.** A missing `claude` binary surfaces as `exit code 1`,
-  indistinguishable from a crash. Detect and show install guidance.
+- [x] **Missing-Claude-CLI guidance.** A missing `claude` binary surfaces as `exit code 1`,
+  indistinguishable from a crash. Detect and show install guidance. *(Done 2026-12-15: pty-server
+  tags the exit `claude-not-found` and re-resolves at each spawn; the column links to the setup page.)*
 - [ ] **Restore the e2e suite.** `e2e/merge-surface.spec.ts` references Playwright, which isn't a
   dependency, and no CI job runs it. Add the dep + a CI job, or remove the dead suite.
 - [ ] **Test `lib/sync.js`.** The one lib module (315 lines of file mirroring) with no test file.
@@ -102,7 +107,8 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
 - [ ] **preload listener leaks.** `ipcRenderer.on` wrappers offer no unsubscribe; popout
   re-registration can accumulate listeners.
 - [ ] **Document the system-Node requirement** for end users — the app is broken without Node and
-  only says so at first terminal spawn.
+  only says so at first terminal spawn. *(2026-12-15: the app now shows a "Node.js not found"
+  dialog at launch, with a per-platform install hint. The README still does not mention it.)*
 - [ ] **Validate `projectPath` in the project-scoped automation IPCs.** `automations:deleteAllForProject`
   (`main.js:7340`), `:setAllEnabled` (`:7388`), `:export` (`:7671`) and `:import` (`:7817`) call
   `projectPath.replace(...)` on whatever the renderer sends: no type check, and no check that it is a known
@@ -151,13 +157,13 @@ _Residual security exposure across all parked items is defense-in-depth — it r
 
 ## Codex — Critical
 
-- [ ] **Renderer can self-authorize arbitrary FS roots.** `listAllowedRoots()` trusts every
+- [x] **Renderer can self-authorize arbitrary FS roots.** *(Same-session fix shipped in v1.9.50; the cross-restart part needs a migration and is parked, see Remaining actions.)* `listAllowedRoots()` trusts every
   persisted `projects[].path`, and `config:saveProjects` accepts the renderer's whole project array
   without proving new paths came from the native picker — add `/` or `C:\`, let it persist, then
   fs/git IPC spans the account. *(Claude-verified: `main.js:407` pushes `p.path` unconditionally.)*
   `main.js:407`, `main.js:1295`, `preload.js:5`. **Fix:** main-owned root authorization; accept new
   roots only via a dedicated native-dialog flow; ignore renderer attempts to add path capabilities.
-- [ ] **Automation updates reintroduce arbitrary recursive dir deletion.** `updateAgent`'s
+- [x] **Automation updates reintroduce arbitrary recursive dir deletion.** *(Handler paths fixed in v1.9.50; renderer-settable `agentReposBaseDir` is parked, see Remaining actions.)* `updateAgent`'s
   `safeFields` includes `isolation` (so the renderer sets `clonePath`), which `removeAgent` later
   passes to `rmSync`; manager updates reach `deleteAllForProject` the same way. `addAgent` does
   `Object.assign({id: generateAgentId(), …}, agentConfig)` so `agentConfig.id` **overrides** the
