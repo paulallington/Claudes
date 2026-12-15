@@ -1295,7 +1295,7 @@ function connectWS() {
       }
     } else if (msg.type === 'exit') {
       var col2 = allColumns.get(msg.id);
-      if (col2) {
+      if (col2 && !col2.codexRetryThreadId) {
         // Endpoint failover: if this is a Claude column that died early with a
         // non-zero exit code, and the column was spawned with an endpoint that
         // has a fallback configured, transparently respawn with the fallback
@@ -1329,7 +1329,9 @@ function connectWS() {
       // otherwise fall back to the exit overlay so the user can decide.
       var col3 = allColumns.get(msg.id);
       if (col3 && !col3.element.querySelector('.exit-overlay')) {
-        if (!col3.cmd && col3.sessionId) {
+        if (col3.cmd === 'codex' && col3.codexManaged && window.CodexSpawn.isCodexThreadId(col3.codexThreadId)) {
+          restartColumn(msg.id, true);
+        } else if (!col3.cmd && col3.sessionId) {
           fitTerminal(col3.terminal, col3.fitAddon);
           var respawnMsg = {
             type: 'create',
@@ -5517,17 +5519,21 @@ function createExitOverlay(id, exitCode, col) {
   msg.textContent = (col.cmd || 'Claude') + ' exited (code ' + exitCode + ')';
   var restartBtn = document.createElement('button');
   restartBtn.className = 'restart-btn';
-  restartBtn.textContent = col.cmd ? 'Restart' : 'Respawn';
+  restartBtn.textContent = col.cmd && col.cmd !== 'codex' ? 'Restart' : 'Respawn';
   var closeBtn = document.createElement('button');
   closeBtn.className = 'close-btn';
-  closeBtn.textContent = 'Close';
+  closeBtn.textContent = col.cmd === 'codex' ? 'Kill' : 'Close';
+  if (col.codexRetryThreadId) {
+    msg.textContent = 'Could not reconnect to Codex. Your conversation is saved.';
+    restartBtn.textContent = 'Retry';
+  }
 
   restartBtn.addEventListener('click', function () {
-    overlay.remove();
     if (col.cmd === 'codex') {
       restartColumn(id);
       return;
     }
+    overlay.remove();
     fitTerminal(col.terminal, col.fitAddon);
     var sendMsg = { type: 'create', id: id, cols: col.terminal.cols, rows: col.terminal.rows, cwd: window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey) };
     if (col.cmd) {
@@ -5562,6 +5568,17 @@ function createExitOverlay(id, exitCode, col) {
 
   overlay.appendChild(msg);
   overlay.appendChild(restartBtn);
+  if (col.codexRetryThreadId) {
+    var directBtn = document.createElement('button');
+    directBtn.textContent = 'Open new direct column';
+    directBtn.addEventListener('click', function () {
+      var direct = window.CodexSpawn.buildCodexRestore(window.CodexSpawn.codexColumnIntent(col),
+        col.cwd, codexRestoreModels(window.CodexSpawn.codexTuningFromArgs(col.cmdArgs).model));
+      addColumn(direct.args, null, { cmd: 'codex', cwd: col.cwd, projectKey: col.projectKey, workspaceId: col.workspaceId });
+      persistSessions(col.projectKey, col.workspaceId);
+    });
+    overlay.appendChild(directBtn);
+  }
   overlay.appendChild(closeBtn);
   return overlay;
 }
@@ -6334,6 +6351,7 @@ function addColumn(args, targetRow, opts) {
     codexClaimId: window.CodexSpawn.isCodexClaimId(opts.codexClaimId) ? opts.codexClaimId : null,
     codexClaimCwd: window.CodexSpawn.isCodexClaimId(opts.codexClaimId) && opts.codexClaimCwd === cwd ? cwd : null,
     codexManaged: !!opts.codexManaged,
+    codexRetryThreadId: window.CodexSpawn.isCodexThreadId(opts.codexRetryThreadId) ? opts.codexRetryThreadId : null,
     model: detectedModel,    // for ctx meter limit (200k vs 1M)
     effort: detectedEffort,  // current effort; source of truth for the header badge + respawns
     env: opts.env || null,
@@ -6424,7 +6442,8 @@ function addColumn(args, targetRow, opts) {
   var effortBadgeEl = header.querySelector('.col-effort');
   if (effortBadgeEl && colData.effort && isValidEffort(colData.effort)) effortBadgeEl.value = colData.effort;
   updateColumnTargetBadge(id);
-  if (cmd === 'codex' && colData.codexThreadId) startCodexThreadState(id);
+  if (cmd === 'codex' && colData.codexRetryThreadId) showCodexRetry(id, colData);
+  else if (cmd === 'codex' && colData.codexThreadId) startCodexThreadState(id);
   else if (cmd === 'codex' && colData.codexManaged && colData.codexClaimId) showCtxMeterPlaceholder(colData, '…');
   else if (cmd === 'codex') markCodexFallback(colData);
   else startContextMeterPoll(id);
@@ -7403,7 +7422,7 @@ function persistSessions(projectKey, workspaceId) {
           // storing a `cmd` there turns a data file into an execution vector on
           // project open. Store validated intent and rebuild the command from
           // our own catalogue on restore instead.
-          Object.assign(entry, window.CodexSpawn.codexPersistShape(col2.cmdArgs || [], col2.codexThreadId, col2.codexManaged));
+          Object.assign(entry, window.CodexSpawn.codexColumnIntent(col2));
         }
         rowEntries.push(entry);
       }
@@ -7435,7 +7454,7 @@ function persistSessions(projectKey, workspaceId) {
       if (mcol.model) ment.model = mcol.model;
       if (mcol.cmd) {
         // See the security note in the grid loop above.
-        Object.assign(ment, window.CodexSpawn.codexPersistShape(mcol.cmdArgs || [], mcol.codexThreadId, mcol.codexManaged));
+        Object.assign(ment, window.CodexSpawn.codexColumnIntent(mcol));
       }
       sessionData.push(ment);
     }
@@ -7677,11 +7696,37 @@ function migrateColumnToWorkspace(colId, targetWsId) {
   saveColumnCounts();
 }
 
-async function restartColumn(id) {
+async function restartColumn(id, ptyMissing) {
   var col = allColumns.get(id);
-  if (!col) return;
-  if (col.isDiff) return;
+  if (!col || col.isDiff || col.codexRestarting) return;
   var hadExitOverlay = !!col.element.querySelector('.exit-overlay');
+  var requestedId = col.codexRetryThreadId || col.codexThreadId;
+  var remoteResumeArgs = null;
+  if (col.cmd === 'codex') {
+    col.codexRestarting = true;
+    try {
+      var preparedThread = await window.electronAPI.codexPrepareThread({
+        cwd: window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey),
+        threadId: window.CodexSpawn.isCodexThreadId(requestedId) ? requestedId : undefined
+      });
+      if (preparedThread && preparedThread.ok && /^[0-9a-f]{64}$/i.test(preparedThread.spawnTicket || '')) {
+        remoteResumeArgs = window.CodexSpawn.buildCodexRemoteAttach(col.cmdArgs || [], preparedThread);
+      }
+    } catch (e) { /* a saved conversation stays retriable below */ }
+    finally { col.codexRestarting = false; }
+    if (allColumns.get(id) !== col) return;
+    if (!remoteResumeArgs && requestedId) {
+      if (!ptyMissing && !hadExitOverlay && col.codexManaged) {
+        showToast('Could not resume Codex. The current terminal is still open.', { kind: 'warn' });
+      } else {
+        showCodexRetry(id, col);
+        persistSessions(col.projectKey, col.workspaceId);
+      }
+      return;
+    }
+    col.codexThreadState = null;
+    col.codexRetryThreadId = null;
+  }
 
   // Reset the per-column delta baseline so the Δ pill measures from this respawn,
   // not from the original spawn. The next ctx poll repopulates spawnSessionTokens.
@@ -7721,36 +7766,22 @@ async function restartColumn(id) {
   if (col.cmd) {
     sendMsg.cmd = col.cmd;
     sendMsg.args = col.cmdArgs || [];
-    var codexRestartManaged = false;
-    if (col.cmd === 'codex' && window.electronAPI && window.electronAPI.codexPrepareThread) {
-      try {
-        var preparedThread = await window.electronAPI.codexPrepareThread({
-          cwd: sendMsg.cwd,
-          threadId: window.CodexSpawn.isCodexThreadId(col.codexThreadId) ? col.codexThreadId : undefined
-        });
-        var remoteResumeArgs = preparedThread && preparedThread.ok && /^[0-9a-f]{64}$/i.test(preparedThread.spawnTicket || '')
-          ? window.CodexSpawn.buildCodexRemoteAttach(col.cmdArgs || [], preparedThread)
-          : null;
-        if (remoteResumeArgs) {
-          sendMsg.args = remoteResumeArgs;
-          sendMsg.spawnTicket = preparedThread.spawnTicket;
-          col.codexManaged = true;
-          codexRestartManaged = true;
-          if (preparedThread.mode === 'resume') {
-            col.codexThreadId = preparedThread.threadId;
-            col.codexClaimId = null;
-            col.codexClaimCwd = null;
-            startCodexThreadState(id);
-          } else if (preparedThread.mode === 'fresh') {
-            col.codexThreadId = null;
-            col.codexClaimId = preparedThread.claimId;
-            col.codexClaimCwd = sendMsg.cwd;
-            showCtxMeterPlaceholder(col, '…');
-          }
-        }
-      } catch (e) { /* retain the direct CLI fallback argv */ }
-    }
-    if (col.cmd === 'codex' && !codexRestartManaged) {
+    if (remoteResumeArgs) {
+      sendMsg.args = remoteResumeArgs;
+      sendMsg.spawnTicket = preparedThread.spawnTicket;
+      col.codexManaged = true;
+      if (preparedThread.mode === 'resume') {
+        col.codexThreadId = preparedThread.threadId;
+        col.codexClaimId = null;
+        col.codexClaimCwd = null;
+        startCodexThreadState(id);
+      } else if (preparedThread.mode === 'fresh') {
+        col.codexThreadId = null;
+        col.codexClaimId = preparedThread.claimId;
+        col.codexClaimCwd = sendMsg.cwd;
+        showCtxMeterPlaceholder(col, '…');
+      }
+    } else if (col.cmd === 'codex') {
       col.codexThreadId = null;
       col.codexClaimId = null;
       col.codexClaimCwd = null;
@@ -7789,7 +7820,7 @@ async function restartColumn(id) {
   // removes that exact PTY generation from its map before its async exit
   // callback runs, so the killed generation cannot emit an exit message here.
   // Do not suppress the next renderer exit: it would belong to the replacement.
-  if (!hadExitOverlay) {
+  if (!hadExitOverlay && !ptyMissing) {
     wsSend({ type: 'kill', id: id });
   }
   gatedWsSend(sendMsg);
@@ -8555,15 +8586,13 @@ async function spawnCodexColumn(cwd, targetRow, semanticSpec, options) {
     };
   }
 
-  // App-server is intentionally a progressive enhancement. If it cannot be
-  // started, keep the shipped direct CLI path fully usable.
+  // Only fresh starts fall back automatically. Keep an unavailable resume
+  // parked in its original row until the user can retry it.
   var directArgs = semanticArgs.slice();
   if (typeof options.prompt === 'string' && options.prompt.trim()) directArgs.push(options.prompt.trim());
-  // A direct TUI starts a different conversation. Carrying the old managed
-  // id would make the next app launch jump backwards to the pre-fallback
-  // thread, so deliberately sever that association.
   delete columnOpts.codexThreadId;
   columnOpts.codexManaged = false;
+  if (window.CodexSpawn.isCodexThreadId(requestedThreadId)) columnOpts.codexRetryThreadId = requestedThreadId;
   addColumn(directArgs, targetRow, columnOpts);
   var directColumn = allColumns.get(globalColumnId);
   if (directColumn) persistSessions(directColumn.projectKey, directColumn.workspaceId);
@@ -16558,6 +16587,36 @@ function showDeltaPillPlaceholder(col) {
   col.deltaSessionEl.removeAttribute('hidden');
   col.deltaSessionEl.textContent = 'Δ —';
   col.deltaSessionEl.title = 'Waiting for first assistant turn…';
+}
+
+function showCodexRetry(id, col) {
+  col.codexRetryThreadId = col.codexThreadId || col.codexRetryThreadId;
+  col.codexManaged = false;
+  col.codexThreadId = null;
+  col.codexThreadState = null;
+  var overlay = col.element.querySelector('.exit-overlay');
+  if (overlay) overlay.remove();
+  var badge = col.headerEl.querySelector('.col-codex-badge');
+  if (badge) {
+    badge.textContent = 'Disconnected';
+    badge.classList.add('col-codex-badge-fallback');
+    updateCodexBadgeAccessibility(badge, null, 'Disconnected. Retry to resume Codex.');
+  }
+  showCtxMeterPlaceholder(col, '—');
+  col.element.appendChild(createExitOverlay(id, null, col));
+  setColumnActivity(id, 'exited');
+}
+
+if (window.electronAPI && window.electronAPI.onCodexBridgeLost) {
+  window.electronAPI.onCodexBridgeLost(function () {
+    allColumns.forEach(function (col, id) {
+      if (col.cmd !== 'codex' || !col.codexManaged || !col.codexThreadId) return;
+      // This TUI was bound to the lost server. It cannot change endpoints.
+      wsSend({ type: 'kill', id: id });
+      showCodexRetry(id, col);
+      persistSessions(col.projectKey, col.workspaceId);
+    });
+  });
 }
 
 function markCodexFallback(col) {
