@@ -290,6 +290,11 @@ html[data-style="modern"] .spawn-chevron {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(217, 119, 87, 0.22);
 }
 
+html[data-style="modern"] .spawn-split-btn #btn-add.agent-codex,
+html[data-style="modern"] .spawn-chevron.agent-codex {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
 /* Menus and dropdowns */
 html[data-style="modern"] .toolbar-menu,
 html[data-style="modern"] .spawn-dropdown {

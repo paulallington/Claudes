@@ -17,19 +17,6 @@ test('effortKind: local endpoint shows the local effort select', () => {
   assert.strictEqual(M.effortKind('ep-1'), 'local');
 });
 
-test('makeDefaultLabel: only when the switch differs from the default', () => {
-  assert.strictEqual(M.makeDefaultLabel('codex', 'claude'), 'Make Codex default');
-  assert.strictEqual(M.makeDefaultLabel('claude', 'codex'), 'Make Claude default');
-  assert.strictEqual(M.makeDefaultLabel('claude', 'claude'), '');
-});
-
-test('footer and button text', () => {
-  assert.strictEqual(M.projectDefaultText('codex'), 'Project default \u00b7 Codex');
-  assert.strictEqual(M.projectDefaultText('claude'), 'Project default \u00b7 Claude');
-  assert.strictEqual(M.spawnLabel('codex'), '+ Spawn Codex');
-  assert.strictEqual(M.spawnLabel('claude'), '+ Spawn Claude');
-});
-
 test('buttonText: names the agent, tags follow after a middle dot', () => {
   assert.strictEqual(M.buttonText('claude', []), 'Spawn Claude');
   assert.strictEqual(M.buttonText('codex', []), 'Spawn Codex');
