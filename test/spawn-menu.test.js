@@ -37,3 +37,15 @@ test('buttonText: names the agent, tags follow after a middle dot', () => {
   assert.strictEqual(M.buttonText('codex', ['full access']), 'Spawn Codex \u00b7 full access');
   assert.strictEqual(M.buttonText('bogus', undefined), 'Spawn Claude');
 });
+
+test('codexTags: approval (non-default), model, worktree in that order', () => {
+  assert.deepStrictEqual(M.codexTags({ approval: 'auto' }, 'auto'), []);
+  assert.deepStrictEqual(M.codexTags({ approval: 'codex-default' }, 'auto'), []);
+  assert.deepStrictEqual(M.codexTags({ approval: 'full-access' }, 'auto'), ['full access']);
+  assert.deepStrictEqual(M.codexTags({ approval: 'read-only' }, 'auto'), ['read-only']);
+  assert.deepStrictEqual(M.codexTags({ approval: 'yolo' }, 'auto'), ['yolo']);
+  assert.deepStrictEqual(M.codexTags({ model: 'gpt-5' }, 'auto'), ['gpt-5']);
+  assert.deepStrictEqual(M.codexTags({ worktree: '   ' }, 'auto'), []);
+  assert.deepStrictEqual(M.codexTags({ approval: 'yolo', model: 'm', worktree: 'wt' }, 'auto'), ['yolo', 'm', 'worktree']);
+  assert.deepStrictEqual(M.codexTags(undefined, 'auto'), []);
+});
