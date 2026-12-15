@@ -32,10 +32,9 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
   Other fresh columns still use `requestAnimationFrame`, paused in an occluded window.
   Previously, until a docked column's `reattach` was sent, its resizes and keystrokes were
   dropped by pty-server as not-owner.
-- [ ] **Docking may restore a project's columns twice (unconfirmed).** The parity worktree delays
-  the Dock broadcast until transfer collection and guards late session reads. Retest both routes. In a dev run on
-  2026-12-14, closing a popout reattached its two columns in main and main also spawned two fresh
-  columns for the same project when it became visible. Not reproduced on master yet.
+- [x] **Docking could restore a project twice.** Dock waits for transfer collection before
+  broadcasting the change. Tested both Dock and the native close action with a simulated Codex
+  service in Electron. Each kept the original terminal without creating a duplicate.
 
 - [ ] **Widened root for attachment IPC.** `attachments:readImage` (`main.js:2971`) and
   `attachments:reveal` (`main.js:2988`) add `<os.tmpdir()>/claude` — outside `listAllowedRoots()` —
