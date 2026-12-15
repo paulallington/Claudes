@@ -2796,10 +2796,14 @@ async function prepareAndPopOut(projectPath) {
 // A fresh claim is private to its originating window. Allow its normal
 // completion or expiry before taking the snapshot, in either direction.
 async function collectColumnTransfer(state, projectPath) {
-  if (state.restorePromise) await state.restorePromise;
-  while (state.restoringLayout || Array.from(state.columns.values()).some(function (col) {
+  var deadline = Date.now() + 20000;
+  while (state.restorePromise || state.restoringLayout || Array.from(state.columns.values()).some(function (col) {
     return col.codexClaimId || col.codexRestarting;
   })) {
+    if (Date.now() >= deadline) {
+      console.warn('Column transfer timed out after 20 seconds. Pending Codex columns will transfer unmanaged.');
+      break;
+    }
     await new Promise(function (resolve) { setTimeout(resolve, 50); });
   }
   var list = [];
@@ -2820,10 +2824,7 @@ async function collectColumnTransfer(state, projectPath) {
       isDiff: !!col.isDiff
     };
     if (col.cmd === 'codex') {
-      entry.codexManaged = !!col.codexManaged && window.CodexSpawn.isCodexThreadId(col.codexThreadId);
-      entry.codexThreadId = entry.codexManaged ? col.codexThreadId : null;
-      entry.codexRetryThreadId = col.codexRetryThreadId || null;
-      entry.spawnSessionTokens = col.spawnSessionTokens;
+      Object.assign(entry, window.CodexSpawn.codexTransferState(col));
     }
     list.push(entry);
   });

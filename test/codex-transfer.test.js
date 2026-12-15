@@ -37,6 +37,32 @@ test('popout and docking reattach the same managed PTY without transient credent
   }
 });
 
+test('a stuck transfer times out once and parks only pending Codex columns for Retry', { timeout: 2000 }, async () => {
+  const managed = { cmd: 'codex', codexManaged: true, codexThreadId: thread };
+  const state = { restoringLayout: true, restorePromise: new Promise(() => {}), columns: new Map([
+    [1, { ...managed, codexRestarting: true }],
+    [2, { cmd: 'codex', codexClaimId: 'pending', codexRetryThreadId: thread }],
+    [3, managed]
+  ]) };
+  let elapsed = 0, warnings = 0;
+  const ctx = {
+    window: { CodexSpawn }, Date: { now: () => elapsed }, console: { warn() { warnings++; } },
+    setTimeout(fn, ms) { elapsed += ms; assert.ok(elapsed <= 20100); fn(); }
+  };
+  const start = renderer.indexOf('async function collectColumnTransfer(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  const list = await ctx.collectColumnTransfer(state, 'project');
+  assert.equal(elapsed, 20000);
+  assert.equal(warnings, 1);
+  for (const entry of list.slice(0, 2)) {
+    assert.equal(entry.codexManaged, false);
+    assert.equal(entry.codexThreadId, null);
+    assert.equal(entry.codexRetryThreadId, thread);
+  }
+  assert.equal(list[2].codexManaged, true);
+  assert.equal(list[2].codexThreadId, thread);
+});
+
 test('Dock waits for the popout close handler to deliver the transfer before broadcasting', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const calls = [];
