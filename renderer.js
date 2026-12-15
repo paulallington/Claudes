@@ -24,6 +24,17 @@ var optDefaultAgent = document.getElementById('opt-default-agent');
 var btnSpawnClaude = document.getElementById('btn-spawn-claude');
 var btnSpawnCodex = document.getElementById('btn-spawn-codex');
 var spawnCodexDivider = document.getElementById('spawn-codex-divider');
+var spawnAgentSwitch = document.getElementById('spawn-agent-switch');
+var spawnFormClaude = document.getElementById('spawn-form-claude');
+var spawnFormCodex = document.getElementById('spawn-form-codex');
+var spawnWorktreeRow = document.getElementById('spawn-worktree-row');
+var spawnCodexWorktreeSlot = document.getElementById('spawn-codex-worktree-slot');
+var spawnEndpointRow = document.getElementById('opt-endpoint-row');
+var spawnDefaultText = document.getElementById('spawn-default-text');
+var spawnMakeDefault = document.getElementById('spawn-make-default');
+var spawnAdvancedToggle = document.getElementById('spawn-advanced-toggle');
+var spawnAdvanced = document.getElementById('spawn-advanced');
+var spawnMenuAgent = 'claude';  // which agent the Spawn options menu is showing
 var optCodexApproval = document.getElementById('opt-codex-approval');
 var codexApprovalRow = document.getElementById('opt-codex-approval-row');
 var optCodexModel = document.getElementById('opt-codex-model');
@@ -13476,6 +13487,12 @@ if (btnToggleSort) {
 // ============================================================
 
 function toggleSpawnDropdown() {
+  var opening = spawnDropdown.classList.contains('hidden');
+  if (opening) {
+    // The switch starts on the project default each time the menu opens.
+    spawnMenuAgent = window.SpawnMenu.initialAgent(optDefaultAgent.value, codexPresent);
+    refreshSpawnMenu();
+  }
   spawnDropdown.classList.toggle('hidden');
 }
 
@@ -13561,11 +13578,44 @@ function truncateLabel(s, max) {
   return s.length > max ? s.slice(0, max - 1) + '\u2026' : s;
 }
 
+// Shows the form, Spawn button and footer for the agent the switch is on.
+function refreshSpawnMenu() {
+  var SM = window.SpawnMenu;
+  var agent = codexPresent ? spawnMenuAgent : 'claude';
+  var isCodex = agent === 'codex';
+  spawnAgentSwitch.classList.toggle('codex-hidden', !codexPresent);
+  [['claude', 'spawn-seg-claude'], ['codex', 'spawn-seg-codex']].forEach(function (p) {
+    var seg = document.getElementById(p[1]);
+    seg.classList.toggle('active', p[0] === agent);
+    seg.setAttribute('aria-pressed', p[0] === agent ? 'true' : 'false');
+  });
+  spawnFormClaude.classList.toggle('hidden', isCodex);
+  spawnFormCodex.classList.toggle('hidden', !isCodex);
+  // One shared Worktree input: move its row into whichever form is showing.
+  if (isCodex) {
+    if (spawnWorktreeRow.parentNode !== spawnCodexWorktreeSlot) spawnCodexWorktreeSlot.appendChild(spawnWorktreeRow);
+  } else if (spawnWorktreeRow.parentNode !== spawnFormClaude) {
+    spawnFormClaude.insertBefore(spawnWorktreeRow, spawnEndpointRow);
+  }
+  btnSpawnClaude.classList.toggle('codex-hidden', isCodex);
+  btnSpawnCodex.classList.toggle('codex-hidden', !isCodex);
+  spawnDefaultText.textContent = SM.projectDefaultText(optDefaultAgent.value);
+  var link = SM.makeDefaultLabel(agent, optDefaultAgent.value);
+  spawnMakeDefault.textContent = link;
+  spawnMakeDefault.classList.toggle('hidden', !link);
+}
+
+// Cloud endpoints show the cloud effort select, local endpoints the local one.
+function refreshEffortRows() {
+  var local = window.SpawnMenu.effortKind(currentEndpointId) === 'local';
+  document.getElementById('opt-effort-cloud-row').classList.toggle('hidden', local);
+  document.getElementById('opt-effort-local-row').classList.toggle('hidden', !local);
+}
+
 function updateSpawnButtonLabel() {
   var useCodex = optDefaultAgent.value === 'codex';
   btnAdd.title = (useCodex ? 'Spawn Codex' : 'Spawn Claude') + ' (Ctrl+Shift+T)';
-  btnSpawnClaude.classList.toggle('codex-hidden', !useCodex);
-  document.getElementById('opt-default-agent-row').classList.toggle('codex-hidden', !codexPresent && !useCodex);
+  refreshSpawnMenu();
   if (useCodex) {
     btnAdd.textContent = '+ Spawn Codex';
     btnAdd.classList.remove('has-options');
@@ -13717,6 +13767,28 @@ function spawnOpts(extra) {
 btnAddOptions.addEventListener('click', function (e) {
   e.stopPropagation();
   toggleSpawnDropdown();
+});
+
+// Spawn menu: agent switch, Make default link, Advanced section
+spawnAgentSwitch.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+spawnAgentSwitch.addEventListener('click', function (e) {
+  e.stopPropagation();
+  var seg = e.target.closest('.spawn-agent-seg');
+  if (!seg) return;
+  spawnMenuAgent = seg.getAttribute('data-agent') === 'codex' ? 'codex' : 'claude';
+  refreshSpawnMenu();
+});
+spawnMakeDefault.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+spawnMakeDefault.addEventListener('click', function (e) {
+  e.stopPropagation();
+  optDefaultAgent.value = codexPresent ? spawnMenuAgent : 'claude';
+  onSpawnOptionChanged();
+});
+spawnAdvancedToggle.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+spawnAdvancedToggle.addEventListener('click', function (e) {
+  e.stopPropagation();
+  var open = spawnAdvanced.classList.toggle('hidden') === false;
+  spawnAdvancedToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
 });
 
 // Update button label and persist when any option changes
@@ -14158,6 +14230,7 @@ function applyEndpointSelection(endpointId, persist) {
   // dropdown; local uses an endpoint-specific dropdown populated from
   // /v1/models on the active server (with the preset's chosen model as the
   // default fallback).
+  refreshEffortRows();
   if (preset) {
     optModelRow.classList.add('hidden');
     optEndpointModelRow.classList.remove('hidden');

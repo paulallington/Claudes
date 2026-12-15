@@ -1,0 +1,31 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const M = require('../lib/spawn-menu');
+
+test('initialAgent: starts on the project default, Claude when Codex is missing', () => {
+  assert.strictEqual(M.initialAgent('codex', true), 'codex');
+  assert.strictEqual(M.initialAgent('claude', true), 'claude');
+  assert.strictEqual(M.initialAgent('codex', false), 'claude');
+  assert.strictEqual(M.initialAgent(undefined, true), 'claude');
+});
+
+test('effortKind: local endpoint shows the local effort select', () => {
+  assert.strictEqual(M.effortKind(null), 'cloud');
+  assert.strictEqual(M.effortKind(''), 'cloud');
+  assert.strictEqual(M.effortKind('ep-1'), 'local');
+});
+
+test('makeDefaultLabel: only when the switch differs from the default', () => {
+  assert.strictEqual(M.makeDefaultLabel('codex', 'claude'), 'Make Codex default');
+  assert.strictEqual(M.makeDefaultLabel('claude', 'codex'), 'Make Claude default');
+  assert.strictEqual(M.makeDefaultLabel('claude', 'claude'), '');
+});
+
+test('footer and button text', () => {
+  assert.strictEqual(M.projectDefaultText('codex'), 'Project default \u00b7 Codex');
+  assert.strictEqual(M.projectDefaultText('claude'), 'Project default \u00b7 Claude');
+  assert.strictEqual(M.spawnLabel('codex'), '+ Spawn Codex');
+  assert.strictEqual(M.spawnLabel('claude'), '+ Spawn Claude');
+});
