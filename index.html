@@ -335,7 +335,7 @@
                 <div class="spawn-advanced hidden" id="spawn-advanced">
                   <label class="spawn-option" id="opt-headroom-label">
                     <input type="checkbox" id="opt-use-headroom"> Use Headroom
-                    <span class="spawn-help" title="Route this column's Claude through the Headroom optimization proxy (headroom wrap claude — cuts token usage). Global toggle: applies to every project until turned off. Skipped automatically on local-endpoint columns.">?</span>
+                    <span class="spawn-help" title="Route this column's Claude through the Headroom optimization proxy (headroom wrap claude, which cuts token usage). Global toggle: applies to every project until turned off. Skipped automatically on local-endpoint columns.">?</span>
                   </label>
                   <div class="spawn-option spawn-headroom-extra" id="opt-headroom-extra">
                     <a href="#" id="headroom-dashboard-link" class="spawn-link" title="Open the Headroom savings dashboard">Dashboard &#8599;</a>
@@ -357,7 +357,7 @@
                   </label>
                   <label class="spawn-option">
                     <input type="checkbox" id="opt-strip-mcps"> Strip MCPs
-                    <span class="spawn-help" title="Disable all MCP servers for this column (--strict-mcp-config + empty config). Useful on local models where MCP tool schemas can chew through the context budget. Off by default — flip on if autocompact starts thrashing.">?</span>
+                    <span class="spawn-help" title="Disable all MCP servers for this column (--strict-mcp-config + empty config). Useful on local models where MCP tool schemas can chew through the context budget. Off by default. Turn it on if autocompact starts thrashing.">?</span>
                   </label>
                   <label class="spawn-option">
                     <input type="checkbox" id="opt-headless"> Headless
@@ -391,7 +391,7 @@
                   </select>
                 </div>
                 <div id="spawn-codex-worktree-slot"></div>
-                <div class="spawn-option spawn-field spawn-codex-approval-row" id="opt-codex-tier-row" title="Service tier (service_tier). 'Priority (faster)' is the priority-processing tier — noticeably quicker, but it may draw down your subscription allowance faster.">
+                <div class="spawn-option spawn-field spawn-codex-approval-row" id="opt-codex-tier-row" title="Service tier (service_tier). 'Priority (faster)' is the priority-processing tier: noticeably quicker, but it may draw down your subscription allowance faster.">
                   <label for="opt-codex-tier">Speed</label>
                   <select id="opt-codex-tier"></select>
                 </div>
