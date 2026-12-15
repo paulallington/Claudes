@@ -4561,6 +4561,8 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
       window.__renderStickyNotesForActiveProject();
     }
     if (projectStates.get(key) === state) await persistSessions(projectPath, workspaceId);
+  }).catch(function (error) {
+    console.error('Could not restore workspace sessions', error);
   }).finally(function () {
     state.restoringLayout = false;
     state.restorePromise = null;
