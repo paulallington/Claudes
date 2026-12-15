@@ -13393,7 +13393,7 @@ async function spawnFromOptions(makeRow, explicitAgent, restore) {
   }
   if (agent === 'codex') {
     if (!codexPresent && !(window.electronAPI && await window.electronAPI.hasCodex())) {
-      showToast('Codex is unavailable. Choose Claude in Spawn options.', { kind: 'warn' });
+      showToast('Codex is unavailable. Use Spawn Claude in the Spawn menu.', { kind: 'warn' });
       return;
     }
     if (raw && !extra.cwd) {
@@ -13444,8 +13444,15 @@ function spawnOnce(button, agent) {
     e.stopPropagation();
     closeSpawnDropdown();
     if (optDefaultAgent.value !== agent) {
+      // Update only the agent: onSpawnOptionChanged would rebuild and save every option.
       optDefaultAgent.value = agent;
-      onSpawnOptionChanged();
+      var proj = config.projects[config.activeProjectIndex];
+      if (proj) {
+        if (!proj.spawnOptions) proj.spawnOptions = {};
+        proj.spawnOptions.defaultAgent = agent;
+        saveConfig();
+      }
+      updateSpawnButtonLabel();
     }
     if (agent === 'claude' && optHeadless.checked) {
       // Same as the toolbar button: the flag is transient, never persisted.

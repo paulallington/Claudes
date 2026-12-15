@@ -1176,7 +1176,7 @@ html[data-platform="darwin"] #toolbar {
 
 .spawn-chevron:hover { filter: brightness(1.08); }
 
-/* The Claude starburst is dark art; tint it white to read on the accent button. */
+/* Tint the orange starburst white so it reads on the accent button. */
 #btn-add .spawn-btn-icon-claude { width: 14px; height: 14px; filter: brightness(0) invert(1); }
 #btn-add svg { flex: none; }
 
@@ -1193,6 +1193,10 @@ html[data-platform="darwin"] #toolbar {
 #btn-spawn-codex.spawn-primary:hover {
   background: #465063;
   border-color: #465063;
+}
+.spawn-chevron.agent-codex,
+.spawn-chevron.agent-codex:hover {
+  border-left-color: rgba(255,255,255,0.28);
 }
 
 .spawn-split-btn #btn-add.has-options,
