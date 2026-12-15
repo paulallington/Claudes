@@ -1186,8 +1186,8 @@ html[data-platform="darwin"] #toolbar {
   background: var(--bg-toolbar);
   border: 1px solid var(--border-primary);
   border-radius: 6px;
-  padding: 6px 0;
-  min-width: 220px;
+  padding: 8px 0;
+  width: 336px;
   z-index: 100;
   box-shadow: 0 8px 24px var(--shadow);
 }
@@ -1380,34 +1380,127 @@ html[data-platform="darwin"] #toolbar {
   margin: 4px 0;
 }
 
-/* Codex spawn action — a first-class button at the top of the spawn dropdown.
-   Shown only when the `codex` CLI is detected (see #btn-spawn-codex wiring). */
-.spawn-codex-action {
-  display: block;
-  width: auto;
-  margin: 2px 8px 4px;
-  text-align: left;
-  padding: 6px 12px;
-  background: var(--accent-bg);
-  border: 1px solid var(--accent);
-  border-radius: 5px;
-  color: var(--accent);
+/* Spawn options menu: agent switch, labelled form rows, footer. */
+.spawn-hidden-field { display: none; }
+
+.spawn-agent-switch {
+  display: flex;
+  gap: 2px;
+  margin: 2px 12px 8px;
+  padding: 2px;
+  background: var(--bg-main);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+.spawn-agent-switch.codex-hidden { display: none; }
+.spawn-agent-seg {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-muted);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  -webkit-app-region: no-drag;
 }
-.spawn-codex-action:hover {
-  background: var(--accent);
-  border-color: var(--accent);
+.spawn-agent-seg img { display: block; }
+.spawn-agent-seg:hover { color: var(--text-primary); }
+.spawn-agent-seg.active {
+  background: var(--bg-button);
   color: var(--text-bright);
 }
-/* Scoped hidden state — NOT a global .hidden. Hidden until hasCodex() confirms
-   the CLI is installed, then removed on both the button and its divider. */
-.spawn-codex-action.codex-hidden,
-.spawn-divider.codex-hidden {
-  display: none;
+
+.spawn-form.hidden,
+.spawn-advanced.hidden,
+.spawn-field.hidden,
+.spawn-make-default.hidden { display: none; }
+
+.spawn-field { cursor: default; }
+.spawn-field:hover { background: transparent; }
+.spawn-field > label {
+  flex: 0 0 84px;
+  color: var(--text-muted);
 }
+.spawn-field select,
+.spawn-field input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  background: var(--bg-button);
+  color: var(--text-primary);
+  border: 1px solid var(--border-dim);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 12px;
+  margin-left: 0;
+}
+.spawn-field select { cursor: pointer; }
+.spawn-field input[type="text"]::placeholder { color: var(--text-dim); }
+
+.spawn-advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 12px;
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.spawn-advanced-toggle:hover { color: var(--text-primary); background: var(--hover-medium); }
+.spawn-advanced-chevron { display: inline-block; width: 10px; transition: transform .12s; }
+.spawn-advanced-toggle[aria-expanded="true"] .spawn-advanced-chevron { transform: rotate(90deg); }
+.spawn-advanced .spawn-manage-btn { margin-top: 6px; }
+
+.spawn-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 12px 6px;
+  font-size: 11px;
+}
+.spawn-default-text { color: var(--text-dim); }
+.spawn-make-default {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.spawn-make-default:hover { color: var(--text-primary); text-decoration: underline; }
+
+/* Full-width primary Spawn buttons (ids btn-spawn-claude / btn-spawn-codex). */
+.spawn-primary {
+  display: block;
+  width: calc(100% - 24px);
+  margin: 2px 12px 4px;
+  padding: 8px 12px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--text-bright);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+.spawn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.spawn-primary.codex-hidden { display: none; }
 
 .spawn-codex-approval-row {
   justify-content: space-between;
@@ -1417,16 +1510,10 @@ html[data-platform="darwin"] #toolbar {
   flex: 1;
   min-width: 0;
 }
+/* Codex rows in the Spawn form line up with the shared Worktree field. */
+.spawn-field.spawn-codex-approval-row select { margin-left: 0; }
 .spawn-codex-approval-row.codex-hidden {
   display: none;
-}
-
-.spawn-hint {
-  padding: 4px 12px 6px;
-  font-size: 10px;
-  color: var(--text-dim);
-  text-align: center;
-  font-style: italic;
 }
 
 /* Chip showing the Git tab's bound target (worktree/cwd) or a problem state
