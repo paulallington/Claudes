@@ -1195,7 +1195,7 @@ function handleColumnData(id, data) {
   var col = allColumns.get(id);
   if (col) {
     col.terminal.write(data);
-    if (!resizeSuppressed.has(id) && data && col.hasUserInput) {
+    if (!col.codexManaged && !resizeSuppressed.has(id) && data && col.hasUserInput) {
       // Focused columns deliver chunk by chunk; unfocused ones get a 50 ms batch here.
       var trimmed = data.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trimEnd();
       // "Interrupted" with or without the middle-dot. The text can arrive
@@ -1620,16 +1620,21 @@ function setColumnActivity(id, state) {
       updateActivityIndicator(id);
       updateSidebarActivity();
     }
-    // Fallback idle timer — fires notification if prompt detection didn't catch it
-    activityTimers.set(id, setTimeout(function () {
-      var c = allColumns.get(id);
-      if (c && c.activityState === 'working') {
-        c.activityState = 'attention';
-        updateActivityIndicator(id);
-        updateSidebarActivity();
-        notifyAttentionNeeded(id);
-      }
-    }, ACTIVITY_IDLE_MS));
+    // Codex may think silently for minutes. Only terminal-driven columns
+    // need the fallback when prompt detection misses the end of a turn.
+    if (col.codexManaged) {
+      activityTimers.delete(id);
+    } else {
+      activityTimers.set(id, setTimeout(function () {
+        var c = allColumns.get(id);
+        if (c && c.activityState === 'working') {
+          c.activityState = 'attention';
+          updateActivityIndicator(id);
+          updateSidebarActivity();
+          notifyAttentionNeeded(id);
+        }
+      }, ACTIVITY_IDLE_MS));
+    }
   } else {
     col.activityState = state; // 'exited' | 'waiting' | 'idle' | 'attention'
     activityTimers.delete(id);
@@ -1816,12 +1821,13 @@ function saveStartWithOS() {
   window.electronAPI.setStartWithOS(enabled);
 }
 
-function notifyAttentionNeeded(columnId) {
+function notifyAttentionNeeded(columnId, nativeTransition) {
   var col = allColumns.get(columnId);
   if (!col) return;
 
-  // Don't flash if user hasn't interacted, or already notified for this cycle
-  if (!col.hasUserInput || col.notified) return;
+  // Codex can start a seeded turn without any keyboard input. Its native
+  // transition is already de-duplicated against the last thread snapshot.
+  if (!nativeTransition && (!col.hasUserInput || col.notified)) return;
   col.notified = true;
 
   // Flash taskbar only if window is not focused (check renderer side too)
@@ -6123,24 +6129,7 @@ function addColumn(args, targetRow, opts) {
       if (c.activityState === 'attention') {
         c.hasUserInput = false;
         c.notified = true;
-        if (c.headerEl) c.headerEl.classList.remove('attention-flash');
-        var projKey = c.projectKey;
-        if (projKey) {
-          var sidebarItem = projectListEl.querySelector('.project-item[data-project-path="' + CSS.escape(projKey) + '"]');
-          if (sidebarItem && sidebarItem.classList.contains('attention-flash')) {
-            var otherFlashing = false;
-            allColumns.forEach(function (other) {
-              if (other !== c && other.projectKey === projKey && other.headerEl &&
-                  other.headerEl.classList.contains('attention-flash')) {
-                otherFlashing = true;
-              }
-            });
-            if (!otherFlashing) {
-              projectsNeedingAttention.delete(projKey);
-              sidebarItem.classList.remove('attention-flash');
-            }
-          }
-        }
+        clearColumnFlash(id, c);
         // Stop taskbar flash too (only if window is focused — clicking already stops it)
         if (window.electronAPI && window.electronAPI.stopFlashFrame && document.hasFocus()) {
           window.electronAPI.stopFlashFrame();
@@ -6165,7 +6154,7 @@ function addColumn(args, targetRow, opts) {
         // path because we *know* the user just submitted. (Column id is
         // the closure variable `id`; the column object itself has no
         // `id` property — Map key only.)
-        if (window.Clawd && window.Clawd.setColumnAnimation) {
+        if (!c.codexManaged && window.Clawd && window.Clawd.setColumnAnimation) {
           window.Clawd.setColumnAnimation(id, 'thinking');
         }
       }
@@ -7875,30 +7864,7 @@ function tryEndpointFailover(colId) {
   });
 }
 
-function setFocusedColumn(id, opts) {
-  var col = allColumns.get(id);
-  if (!col) return;
-  var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
-  if (!state) return;
-
-  if (state.focusedColumnId !== null && state.focusedColumnId !== id) {
-    var prev = allColumns.get(state.focusedColumnId);
-    if (prev) prev.element.classList.remove('focused');
-  }
-  state.focusedColumnId = id;
-  // A column in a hidden (non-active) project/workspace must not take the
-  // window-wide focus id, or the visible focused column would start batching.
-  // getActiveState() is null in popouts, where we keep assigning.
-  var activeState = getActiveState();
-  if (!activeState || activeState === state) lastFocusedColumnId = id;
-  // Show output held while the column was unfocused before the user types.
-  if (outputBatcher) outputBatcher.flush(id);
-  col.element.classList.add('focused');
-  if (col.terminal) col.terminal.focus();
-  if (window.Clawd && typeof window.Clawd.setFocusedColumn === 'function') {
-    window.Clawd.setFocusedColumn(id);
-  }
-
+function clearColumnFlash(id, col) {
   // Clear attention flash on this column's header
   if (col.headerEl) col.headerEl.classList.remove('attention-flash');
 
@@ -7927,6 +7893,33 @@ function setFocusedColumn(id, opts) {
     var item = projectListEl.querySelector(sel);
     if (item) item.classList.remove('attention-flash');
   }
+}
+
+function setFocusedColumn(id, opts) {
+  var col = allColumns.get(id);
+  if (!col) return;
+  var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
+  if (!state) return;
+
+  if (state.focusedColumnId !== null && state.focusedColumnId !== id) {
+    var prev = allColumns.get(state.focusedColumnId);
+    if (prev) prev.element.classList.remove('focused');
+  }
+  state.focusedColumnId = id;
+  // A column in a hidden (non-active) project/workspace must not take the
+  // window-wide focus id, or the visible focused column would start batching.
+  // getActiveState() is null in popouts, where we keep assigning.
+  var activeState = getActiveState();
+  if (!activeState || activeState === state) lastFocusedColumnId = id;
+  // Show output held while the column was unfocused before the user types.
+  if (outputBatcher) outputBatcher.flush(id);
+  col.element.classList.add('focused');
+  if (col.terminal) col.terminal.focus();
+  if (window.Clawd && typeof window.Clawd.setFocusedColumn === 'function') {
+    window.Clawd.setFocusedColumn(id);
+  }
+
+  clearColumnFlash(id, col);
 
   invalidatePathExists(gitTargetCwd());
   invalidateProjectRootBranch(col.projectKey);
@@ -16595,9 +16588,25 @@ function markCodexFallback(col) {
   }
 }
 
-function applyCodexThreadState(col, threadState) {
-  if (!col || !threadState || threadState.threadId !== col.codexThreadId) return;
+function applyCodexThreadState(id, threadState) {
+  var col = allColumns.get(id);
+  if (!col || !col.codexManaged || col.activityState === 'exited' ||
+      !threadState || threadState.threadId !== col.codexThreadId) return;
+  var previous = col.codexThreadState;
+  var transition = window.CodexThreadState.activityTransition(previous && previous.status, threadState.status);
   col.codexThreadState = threadState;
+  if (transition) {
+    if (transition.state === 'working') {
+      col.notified = false;
+      clearColumnFlash(id, col);
+    }
+    setColumnActivity(id, transition.state);
+    // setColumnActivity already idles Clawd when a turn ends.
+    if (transition.state !== 'waiting' && window.Clawd && window.Clawd.setColumnAnimation) {
+      window.Clawd.setColumnAnimation(id, transition.animation);
+    }
+    if (transition.notify) notifyAttentionNeeded(id, true);
+  }
   var settings = threadState.settings || {};
   var detail = [settings.model, settings.reasoningEffort, settings.serviceTier, threadState.status]
     .filter(function (value) { return !!value; }).join(' · ');
@@ -16626,9 +16635,9 @@ function applyCodexThreadState(col, threadState) {
 
 function handleCodexThreadState(threadState) {
   if (!threadState || !window.CodexSpawn.isCodexThreadId(threadState.threadId)) return;
-  allColumns.forEach(function (col) {
+  allColumns.forEach(function (col, id) {
     if (col && col.cmd === 'codex' && col.codexThreadId === threadState.threadId) {
-      applyCodexThreadState(col, threadState);
+      applyCodexThreadState(id, threadState);
     }
   });
 }
@@ -16693,9 +16702,10 @@ function startCodexThreadState(colId) {
   if (!col || col.cmd !== 'codex' || !col.codexThreadId) return;
   showCtxMeterPlaceholder(col, '…');
   if (!window.electronAPI || !window.electronAPI.codexGetThreadState) return;
+  var beforeRead = col.codexThreadState;
   window.electronAPI.codexGetThreadState(col.codexThreadId).then(function (threadState) {
-    var live = allColumns.get(colId);
-    if (live) applyCodexThreadState(live, threadState);
+    // A pushed update may have arrived while the snapshot was in flight.
+    if (allColumns.get(colId) === col && col.codexThreadState === beforeRead) applyCodexThreadState(colId, threadState);
   }).catch(function () { /* pushed updates will retry naturally */ });
 }
 
