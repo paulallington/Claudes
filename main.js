@@ -24,6 +24,7 @@ const http = require('http');
 const { resolveWorktreeCandidates, pathIsDirectory } = require('./lib/path-utils');
 const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
+const { isAppPageUrl } = require('./lib/app-navigation');
 const { planPtyServerRestart, WINDOW_MS: PTY_RESTART_WINDOW_MS } = require('./lib/pty-restart-policy');
 const WorkspaceScrub = require('./lib/workspace-scrub');
 const { createColumnIdAllocator } = require('./lib/column-id-allocator');
@@ -1492,10 +1493,10 @@ function wasLaunchedAtLogin() {
   return process.argv.includes('--hidden');
 }
 
-// Defense-in-depth: prevent renderer-induced navigation away from the
-// loaded index.html and refuse all window.open / target=_blank requests.
+// Bind each window to the same bundled page it loads, including on reload.
 // shell.openExternal is the only sanctioned way to escape the app.
-function lockdownWebContents(wc) {
+function lockdownWebContents(wc, page) {
+  const pagePath = path.join(__dirname, page);
   wc.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
@@ -1506,18 +1507,14 @@ function lockdownWebContents(wc) {
     return { action: 'deny' };
   });
   wc.on('will-navigate', (event, url) => {
-    // Allow navigation only within the app's own file:// origin (initial load).
+    if (isAppPageUrl(url, pagePath, process.platform)) return;
+    event.preventDefault();
     try {
       const parsed = new URL(url);
-      if (parsed.protocol !== 'file:') {
-        event.preventDefault();
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
-          shell.openExternal(parsed.toString()).catch(() => {});
-        }
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+        shell.openExternal(parsed.toString()).catch(() => {});
       }
-    } catch {
-      event.preventDefault();
-    }
+    } catch { /* ignore unparseable URLs */ }
   });
   // Refuse webview tag attachment outright — there are none today, but if a
   // future template snuck one in we don't want it inheriting privileges.
@@ -1574,7 +1571,7 @@ function createWindow() {
     }
   });
 
-  lockdownWebContents(mainWindow.webContents);
+  lockdownWebContents(mainWindow.webContents, 'index.html');
   mainWindow.loadFile('index.html');
 
   if (startHidden && process.platform === 'darwin') {
@@ -1678,7 +1675,7 @@ function createProjectWindow(projectKey) {
     }
   });
 
-  lockdownWebContents(win.webContents);
+  lockdownWebContents(win.webContents, 'index.html');
   win.loadFile('index.html', {
     query: { mode: 'popout', projectKey: projectKey }
   });
@@ -1821,7 +1818,7 @@ function createCodexWatchWindow(opts) {
     }
   });
 
-  lockdownWebContents(win.webContents);
+  lockdownWebContents(win.webContents, 'codex-watch.html');
   win.loadFile('codex-watch.html', {
     query: { sessionId: opts.sessionId, title: opts.title || '', theme }
   });
@@ -1961,7 +1958,7 @@ function createFindingsStickyWindow() {
   // apps too; findings-sticky.js exposes a pin/unpin toggle over this.
   win.setAlwaysOnTop(true, 'floating');
 
-  lockdownWebContents(win.webContents);
+  lockdownWebContents(win.webContents, 'findings-sticky.html');
   win.loadFile('findings-sticky.html', { query: { theme } });
 
   win.once('ready-to-show', () => {
