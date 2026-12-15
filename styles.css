@@ -3172,6 +3172,30 @@ html[data-platform="darwin"] #toolbar {
   display: block;
 }
 
+/* Images the user pasted, told apart from files Claude sent. */
+.attachment-item--pasted .attachment-thumb {
+  border-color: var(--text-dim);
+  border-style: dashed;
+}
+
+/* Hover preview for an image path in terminal output. */
+.term-image-preview {
+  position: fixed;
+  z-index: 10050;
+  pointer-events: none;
+  padding: 4px;
+  background: var(--bg-toolbar);
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.term-image-preview img {
+  display: block;
+  max-width: 320px;
+  max-height: 240px;
+  border-radius: 4px;
+}
+
 .attachment-item--loading .attachment-thumb {
   opacity: 0.35;
 }
