@@ -99,3 +99,12 @@ test('Claude hooks cannot select a Codex column on a shared project', () => {
   ctx.allColumns.set(2, { projectKey: 'sample' });
   assert.equal(ctx.clawdResolveHookColumnEx({ cwd: 'sample' }).colId, 2);
 });
+
+test('hook filters load in the sandboxed renderer without a CommonJS module', () => {
+  const ctx = { window: {} };
+  for (const name of ['voice-background', 'stale-hooks']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'lib', name + '.js'), 'utf8'), ctx);
+  }
+  assert.equal(typeof ctx.window.VoiceBackground.shouldDropBackgroundEvent, 'function');
+  assert.equal(typeof ctx.window.StaleHooks.shouldFlagStaleHooks, 'function');
+});
