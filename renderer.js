@@ -5597,8 +5597,11 @@ function createExitOverlay(id, exitCode, col) {
   overlay.appendChild(restartBtn);
   if (col.codexRetryThreadId) {
     var directBtn = document.createElement('button');
-    directBtn.textContent = 'Open new direct column';
+    directBtn.className = restartBtn.className;
+    directBtn.textContent = 'Spawn direct column';
     directBtn.addEventListener('click', function () {
+      if (directBtn.disabled) return;
+      directBtn.disabled = true;
       var direct = window.CodexSpawn.buildCodexRestore(window.CodexSpawn.codexColumnIntent(col),
         col.cwd, codexRestoreModels(window.CodexSpawn.codexTuningFromArgs(col.cmdArgs).model));
       addColumn(direct.args, null, { cmd: 'codex', cwd: col.cwd, projectKey: col.projectKey, workspaceId: col.workspaceId });

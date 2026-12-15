@@ -56,6 +56,30 @@ const CodexSpawn = require('../lib/codex-spawn');
 const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
 const threadId = '019fb86e-d6c5-7202-bf7c-258981429c4a';
 
+test('the Retry overlay lets the user spawn one direct column and keeps Retry available', () => {
+  const launches = [];
+  const ctx = {
+    window: { CodexSpawn }, codexRestoreModels: () => require('../lib/codex-models'),
+    document: { createElement: () => ({
+      children: [], appendChild(child) { this.children.push(child); },
+      addEventListener(event, fn) { this[event] = fn; }
+    }) },
+    addColumn: (...args) => launches.push(args), persistSessions() {}
+  };
+  const start = renderer.indexOf('function createExitOverlay(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  const col = { cmd: 'codex', cmdArgs: [], cwd: 'D:/test', codexRetryThreadId: threadId };
+  const [, retry, direct] = ctx.createExitOverlay(1, null, col).children;
+  assert.equal(direct.textContent, 'Spawn direct column');
+  assert.equal(direct.className, retry.className);
+  direct.click();
+  direct.click();
+  assert.equal(launches.length, 1);
+  assert.equal(direct.disabled, true);
+  assert.ok(!retry.disabled);
+  assert.equal(col.codexRetryThreadId, threadId);
+});
+
 test('failed resume parks a retryable column and a wake-up retry uses the same thread exactly once', async () => {
   const allColumns = new Map();
   const requests = [], sent = [], saved = [];
