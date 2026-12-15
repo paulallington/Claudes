@@ -6054,7 +6054,7 @@ function addColumn(args, targetRow, opts) {
   // An occluded window may not get a frame before a Codex ticket expires.
   var scheduleAttach = cmd === 'codex' || opts.reattachPtyId != null ? queueMicrotask : requestAnimationFrame;
   scheduleAttach(async function () {
-    if (allColumns.get(id) !== colData || opts.codexRetryThreadId) return;
+    if (allColumns.get(id) !== colData || colData.codexRetryThreadId) return;
     fitTerminal(terminal, fitAddon);
     if (opts.reattachPtyId != null) {
       // Pty already exists in pty-server — just rebind it to this window's WS.

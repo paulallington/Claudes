@@ -89,6 +89,22 @@ test('Pop Out waits for concurrent Codex preparations including a failed one', {
   assert.equal((await transfer).length, 2);
 });
 
+test('only a validated retry ID prevents PTY reattachment', async () => {
+  const start = renderer.indexOf('  scheduleAttach(async function');
+  const attach = renderer.slice(start, renderer.indexOf('  terminal.onData(', start));
+  for (const raw of ['invalid', thread]) {
+    const sent = [];
+    const colData = { codexRetryThreadId: CodexSpawn.isCodexThreadId(raw) ? raw : null };
+    const ctx = {
+      colData, id: 8, cmd: 'codex', allColumns: new Map([[8, colData]]),
+      opts: { reattachPtyId: 8, codexRetryThreadId: raw }, scheduleAttach: run => run(),
+      fitTerminal() {}, fitAddon: {}, terminal: { write() {} }, wsSend: msg => sent.push(msg.type)
+    };
+    await vm.runInNewContext(attach, ctx);
+    assert.deepEqual(sent, raw === thread ? [] : ['reattach']);
+  }
+});
+
 test('Dock waits for the popout close handler to deliver the transfer before broadcasting', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const calls = [];
