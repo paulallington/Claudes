@@ -37,6 +37,25 @@ test('plain Spawn uses project defaults, keeps the chosen workspace and isolates
   assert.equal(launches[2][2].profileId, 'claude');
 });
 
+test('Codex starts in the project folder when a worktree name has yet to be created', async () => {
+  const project = { path: 'D:/project', spawnOptions: { defaultAgent: 'codex', worktree: 'future' } };
+  const messages = [], launches = [];
+  const ctx = {
+    activeProjectKey: project.path, config: { projects: [project], activeProjectIndex: 0 },
+    getActiveState: () => project, optWorktree: { value: 'future' }, codexPresent: true,
+    window: { CodexSpawn, electronAPI: { resolveWorktree: async () => ({ kind: 'flag', name: 'future' }) } },
+    ensureCodexCatalog() {}, codexRestoreModels: () => require('../lib/codex-models'),
+    showToast: message => messages.push(message), spawnCodexColumn: cwd => launches.push(cwd)
+  };
+  const start = renderer.indexOf('async function spawnFromOptions(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf("btnAdd.addEventListener('click'", start)), ctx);
+  await ctx.spawnFromOptions(null);
+  await ctx.spawnFromOptions(null, 'codex', { project });
+  assert.deepEqual(launches, [project.path, project.path]);
+  assert.equal(messages.length, 2);
+  assert.match(messages[0], /worktree.*project folder/i);
+});
+
 test('Broadcast includes live Claude and Codex columns but skips commands, diffs, disconnected and exited agents', () => {
   const start = renderer.indexOf('function broadcastAgent(');
   const ctx = {};

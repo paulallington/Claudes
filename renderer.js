@@ -13339,8 +13339,7 @@ async function spawnFromOptions(makeRow, explicitAgent, restore) {
       return;
     }
     if (raw && !extra.cwd) {
-      showToast('Choose an existing worktree for Codex.', { kind: 'warn' });
-      return;
+      showToast('The worktree does not exist yet. Codex will start in the project folder.', { kind: 'warn' });
     }
     await ensureCodexCatalog();
     if (!restore && getActiveState() !== state) return;
