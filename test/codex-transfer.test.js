@@ -66,3 +66,22 @@ test('a config broadcast keeps a popout on its own primary workspace and spawn s
   assert.equal(ctx.config.activeProjectIndex, 1);
   assert.equal(ctx.config.projects[1].activeWorkspaceId, null);
 });
+
+test('the popout can read the latest project default and popout flag on first load', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  let popOut, observed;
+  let disk = { projects: [{path:'project'}] };
+  let pending = { projects: [{ path:'project', spawnOptions:{defaultAgent:'codex'} }] };
+  const ctx = {
+    ipcMain: { handle: (name, fn) => { popOut = fn; } },
+    readConfig: () => structuredClone(disk),
+    scheduleWriteConfig(cfg) { pending = cfg; },
+    flushPendingConfig() { if (pending) disk = pending; pending = null; },
+    broadcastConfigUpdated() {}, createProjectWindow() { observed = disk.projects[0]; }
+  };
+  vm.runInNewContext(main.slice(main.indexOf("ipcMain.handle('project:popOut'"),
+    main.indexOf("ipcMain.handle('project:popIn'")), ctx);
+  popOut({}, 'project');
+  assert.equal(observed.poppedOut, true);
+  assert.equal(observed.spawnOptions.defaultAgent, 'codex');
+});

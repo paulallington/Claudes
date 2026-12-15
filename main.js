@@ -1712,6 +1712,7 @@ function createProjectWindow(projectKey) {
 
     try {
       const b = win.getBounds();
+      flushPendingConfig();
       const cfg = readConfig();
       const p = cfg.projects.find((x) => x.path === projectKey);
       if (p) {
@@ -2518,11 +2519,15 @@ ipcMain.handle('popout:takeTransfer', (event, projectKey) => {
 });
 
 ipcMain.handle('project:popOut', (event, projectKey) => {
+  // A choice made immediately before moving the column may still be queued.
+  flushPendingConfig();
   const cfg = readConfig();
   const project = cfg.projects.find((p) => p.path === projectKey);
   if (!project) return false;
   project.poppedOut = true;
   scheduleWriteConfig(cfg);
+  // The receiving window reads projects from disk as soon as it opens.
+  flushPendingConfig();
   broadcastConfigUpdated(cfg);
   createProjectWindow(projectKey);
   return true;
