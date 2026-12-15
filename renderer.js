@@ -1315,7 +1315,9 @@ function connectWS() {
         var lifetime = (typeof msg.lifetime_ms === 'number') ? msg.lifetime_ms : Infinity;
         var earlyExit = lifetime < 5000;
         var nonZero = msg.exitCode !== 0 && msg.exitCode != null;
-        if (!col2.cmd && earlyExit && nonZero && col2.endpointId && !col2.failedOver) {
+        // A missing claude binary fails on every endpoint, so skip failover and say so.
+        var claudeNotFound = !col2.cmd && msg.reason === 'claude-not-found';
+        if (!col2.cmd && earlyExit && nonZero && col2.endpointId && !col2.failedOver && !claudeNotFound) {
           tryEndpointFailover(msg.id);
           return;  // skip the default exit overlay; respawn replaces the column in place
         }

@@ -2798,8 +2798,11 @@ html[data-platform="darwin"] #toolbar {
   text-align: center;
 }
 
-.exit-overlay button {
+.exit-overlay--stacked button {
   white-space: nowrap;
+}
+
+.exit-overlay button {
   padding: 6px 16px;
   background: var(--bg-button);
   color: var(--text-primary);

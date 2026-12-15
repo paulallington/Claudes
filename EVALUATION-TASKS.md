@@ -21,6 +21,10 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
   1s→30s cap + jitter) instead of a fixed 2s, and after ~4 failed attempts surfaces a persistent
   "Terminal server is down — reconnecting…" toast with a Retry action that clears on reconnect
   (`renderer.js` ws.onclose). Live-port re-fetch + column reattach preserved.
+- [ ] **Kill leaves the column's transcript tail polling.** `removeColumn` never calls
+  `clawdStopTail` (only `disposeColumnLocalOnly` and one other path do), so a killed column in the
+  main window keeps a 150 ms to 1 s poller for the rest of the session. A renderer crash or reload
+  also keeps a window's tails until the window closes (found in review, 2026-12-15).
 - [ ] **Begin decomposing the monolith.** `renderer.js` (~19.9k lines) and `main.js` (~8.6k lines)
   have 0% direct test coverage. Plan a staged extraction of subsystems into testable modules
   (continue the lib/ pattern). Large effort — plan separately.

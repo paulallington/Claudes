@@ -356,8 +356,17 @@ function findClaude() {
     if (out) { CLAUDE_FOUND = true; return out; }
   } catch { /* fall through to direct probing */ }
 
-  // Direct probing of common install locations for non-Windows hosts.
+  // Direct probing for non-Windows hosts: PATH in order (as `which` would, for
+  // systems without it), then common install locations.
   if (!isWin) {
+    for (const dir of AUGMENTED_PATH.split(path.delimiter)) {
+      if (!dir) continue;
+      const c = path.join(dir, 'claude');
+      try {
+        const st = fs.statSync(c);
+        if (st.isFile() && (st.mode & 0o111)) { CLAUDE_FOUND = true; return c; }
+      } catch { /* not here */ }
+    }
     const home = os.homedir();
     const candidates = [
       path.join(home, '.local/bin/claude'),
