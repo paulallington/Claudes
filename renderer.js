@@ -2045,8 +2045,10 @@ async function restoreLayout(projectPath, layout) {
   if (idx < 0) return;
   if (config.activeProjectIndex !== idx) setActiveProject(idx, false, 'layout');
   var state = getActiveState();
-  if (!state || activeProjectKey !== projectPath || state.restoringLayout) return;
+  if (!state || activeProjectKey !== projectPath) return;
   var workspaceId = config.projects[idx].activeWorkspaceId || null;
+  if (state.restorePromise) await state.restorePromise;
+  if (state.restoringLayout || projectStates.get(stateKey(projectPath, workspaceId)) !== state) return;
   state.restoringLayout = true;
   try {
     var rows = layout.rows.filter(function (row) { return row && Array.isArray(row.columns) && row.columns.length; });

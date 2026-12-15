@@ -56,6 +56,32 @@ test('a layout starts fresh when another workspace owns the thread or keeps it f
   }
 });
 
+test('layout restore waits for the session load and then replaces the restored columns', async () => {
+  const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
+  const state = { rows: [], restoringLayout: true };
+  const actions = [];
+  let finish;
+  state.restorePromise = new Promise(resolve => { finish = resolve; }).then(() => {
+    state.rows.push({ columnIds: [1] });
+    state.restoringLayout = false;
+    state.restorePromise = null;
+  });
+  const ctx = {
+    activeProjectKey: 'project', config: { activeProjectIndex: 0, projects: [{ path: 'project' }] },
+    stateKey: k => k, getActiveState: () => state, projectStates: new Map([['project', state]]),
+    window: { CodexSpawn }, allColumns: new Map(), codexRestoreModels: () => models,
+    removeColumn: id => actions.push(id), addRowToProject() {}, addColumn: () => actions.push('spawn'),
+    persistSessions: () => actions.push('save')
+  };
+  const start = renderer.indexOf('async function restoreLayout(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  const restore = ctx.restoreLayout('project', { rows: [{ columns: [{}] }] });
+  assert.deepEqual(actions, []);
+  finish();
+  await restore;
+  assert.deepEqual(actions, [1, 'spawn', 'save']);
+});
+
 test('explicit Spawn waits for an unopened workspace to load saved columns without an extra default', async () => {
   const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
   const state = { columns: new Map(), rows: [] };
