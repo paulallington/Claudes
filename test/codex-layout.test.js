@@ -20,3 +20,24 @@ test('a queued project save preserves newer layout changes and deletions by proj
   ] });
   assert.deepEqual(result.projects, [{ path: 'b', layouts: [] }, { path: 'a', name: 'edited', layouts }]);
 });
+
+test('layout restore validates semantic settings and ignores executable data in legacy Codex entries', () => {
+  const col = {
+    cmd: 'codex', cwd: 'D:/test', customTitle: 'Driver', codexManaged: true, codexThreadId: threadId,
+    cmdArgs: [...CodexSpawn.buildCodexSpawn(null, 'read-only', { effort: 'high' }).args, 'private prompt'],
+    env: { key: 'private' }, spawnTicket: 'private', codexClaimId: 'private'
+  };
+  const saved = CodexSpawn.codexLayoutEntry(col);
+  assert.equal(JSON.stringify(saved).includes('private'), false);
+  assert.equal(saved.codexThreadId, threadId);
+  const spec = CodexSpawn.buildCodexLayoutRestore(saved, 'D:/', models);
+  assert.deepEqual(spec.args, col.cmdArgs.slice(0, -1));
+  assert.equal(spec.opts.codexThreadId, threadId);
+  assert.equal(spec.opts.cwd, col.cwd);
+  assert.equal(spec.opts.title, col.customTitle);
+  const legacy = CodexSpawn.buildCodexLayoutRestore({ cmd: 'codex', cmdArgs: ['-a', 'on-request',
+    '-s', 'workspace-write', '--model', 'bad', '--remote', 'bad'], env: col.env }, 'D:/', models);
+  assert.deepEqual(legacy.args, CodexSpawn.codexApprovalArgs('auto'));
+  assert.equal(legacy.opts.env, undefined);
+  assert.equal(legacy.opts.codexThreadId, undefined);
+});

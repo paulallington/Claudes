@@ -1920,12 +1920,10 @@ function getActiveState() {
 // Named layouts (save / restore)
 // ============================================================
 
-// Snapshot the project's current row/column shape into a serialisable layout
-// payload. Sessions deliberately aren't captured — restoring spawns fresh
-// columns; the user can then use the recent-sessions picker per column to
-// reattach if desired.
+// Codex layouts can resume a thread. Claude layouts keep their fresh-spawn behaviour.
 function snapshotProjectLayout(projectPath) {
-  var state = projectStates.get(projectPath);
+  var project = config.projects.find(function (p) { return p.path === projectPath; });
+  var state = projectStates.get(stateKey(projectPath, project && project.activeWorkspaceId));
   if (!state) return { rows: [] };
   return {
     rows: state.rows.map(function (row) {
@@ -1933,6 +1931,7 @@ function snapshotProjectLayout(projectPath) {
         columns: row.columnIds.map(function (id) {
           var c = state.columns.get(id);
           if (!c) return null;
+          if (c.cmd === 'codex') return window.CodexSpawn.codexLayoutEntry(c);
           return {
             cmd: c.cmd || null,
             cmdArgs: Array.isArray(c.cmdArgs) ? c.cmdArgs.filter(function (a) {
@@ -2035,47 +2034,42 @@ function showLayoutPickerModal(projectPath, layouts) {
   });
 }
 
-function restoreLayout(projectPath, layout) {
+async function restoreLayout(projectPath, layout) {
   if (!layout || !Array.isArray(layout.rows)) return;
-  // Make sure we're operating on the target project's state.
-  var idx = -1;
-  for (var i = 0; i < config.projects.length; i++) {
-    if (config.projects[i].path === projectPath) { idx = i; break; }
-  }
+  var idx = config.projects.findIndex(function (p) { return p.path === projectPath; });
   if (idx < 0) return;
-  if (config.activeProjectIndex !== idx) {
-    setActiveProject(idx, false, true);
+  if (config.activeProjectIndex !== idx) setActiveProject(idx, false, true);
+  var state = getActiveState();
+  if (!state || activeProjectKey !== projectPath || state.restoringLayout) return;
+  var workspaceId = config.projects[idx].activeWorkspaceId || null;
+  state.restoringLayout = true;
+  try {
+    var rows = layout.rows.filter(function (row) { return row && Array.isArray(row.columns) && row.columns.length; });
+    if (rows.some(function (row) {
+      return row.columns.some(function (c) { return c && (c.kind === 'codex' || c.cmd === 'codex'); });
+    })) await ensureCodexCatalog();
+    if (projectStates.get(stateKey(projectPath, workspaceId)) !== state) return;
+    state.rows.flatMap(function (row) { return row.columnIds; }).forEach(removeColumn);
+    for (var rowSpec of rows) {
+      var row = addRowToProject(state);
+      for (var c of rowSpec.columns) {
+        if (!c) continue;
+        var spec = window.CodexSpawn.buildCodexLayoutRestore(c, projectPath, codexRestoreModels);
+        var target = { projectKey: projectPath, workspaceId: workspaceId };
+        if (spec) {
+          await spawnCodexColumn(spec.opts.cwd, row, spec, { columnOpts: target });
+        } else {
+          addColumn(c.cmd ? (c.cmdArgs || []) : null, row, Object.assign(target, {
+            title: c.title || null, cmd: c.cmd || null, env: c.env || null,
+            endpointId: c.endpointId || null, model: c.model || null
+          }));
+        }
+      }
+    }
+  } finally {
+    state.restoringLayout = false;
+    if (projectStates.get(stateKey(projectPath, workspaceId)) === state) persistSessions(projectPath, workspaceId);
   }
-  var state = getOrCreateProjectState(projectPath);
-  // Kill existing columns first so the restore yields exactly the saved shape.
-  var existingIds = [];
-  state.rows.forEach(function (r) { r.columnIds.forEach(function (cid) { existingIds.push(cid); }); });
-  existingIds.forEach(function (cid) { try { removeColumn(cid); } catch (e) { /* */ } });
-  // Spawn rows + columns. addColumn(args, row, opts) — with row=null it goes
-  // into the current row; with addRowToProject(state) we create a new one.
-  // Deliberately not addRow(): that helper is now async (it may await a
-  // worktree resolution) and also spawns its own default column as a side
-  // effect, neither of which this restore path wants — it needs the row
-  // synchronously so the forEach below can target it.
-  layout.rows.forEach(function (rowSpec, rIdx) {
-    // Row must be created in the SAME state addColumn resolves via
-    // getActiveState() — that's keyed on the project's activeWorkspaceId,
-    // while `state` above is Primary-keyed. On a sub-workspace restore the
-    // two would otherwise disagree, appending rows to Primary's hidden
-    // container while addColumn registers columns into the workspace state.
-    var row = rIdx === 0 ? null : addRowToProject(getActiveState() || state);
-    rowSpec.columns.forEach(function (colSpec) {
-      var opts = {
-        title: colSpec.title || null,
-        cmd: colSpec.cmd || null,
-        env: colSpec.env || null,
-        endpointId: colSpec.endpointId || null,
-        model: colSpec.model || null
-      };
-      var argList = colSpec.cmd ? (colSpec.cmdArgs || []) : null;
-      addColumn(argList, row, opts);
-    });
-  });
 }
 
 // Run FitAddon.fit(), then trim the row count down to what the renderer can
@@ -4067,7 +4061,7 @@ function renderProjectList() {
 // undefined for the popout/no-op paths) — callers that need ambient state
 // (currentProfileEnv, currentProfileId, ...) to be correct before acting can
 // await it; fire-and-forget callers are unaffected.
-function setActiveProject(index, isStartup) {
+function setActiveProject(index, isStartup, skipRestore) {
   var project = config.projects[index];
   if (!project) return;
   var wsId = project.activeWorkspaceId;
@@ -4079,10 +4073,10 @@ function setActiveProject(index, isStartup) {
       wsId = null;
     }
   }
-  return setActiveWorkspace(index, wsId, isStartup);
+  return setActiveWorkspace(index, wsId, isStartup, skipRestore);
 }
 
-function setActiveWorkspace(projectIndex, workspaceId, isStartup) {
+function setActiveWorkspace(projectIndex, workspaceId, isStartup, skipRestore) {
   if (popoutMode) return;
   var project = config.projects[projectIndex];
   if (!project) return;
@@ -4167,7 +4161,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup) {
   refreshAutomations();
   var spawnOptionsPromise = loadSpawnOptions();
 
-  if (state.columns.size === 0) {
+  if (state.columns.size === 0 && !skipRestore) {
     if (state.suppressAutoSpawn) {
       // User explicitly killed all instances for this project/workspace —
       // don't surprise them by spawning a new one when they navigate back.
@@ -4247,9 +4241,13 @@ function activatePopoutProject(index) {
 }
 
 function restoreSessions(projectPath, workspaceId) {
+  var key = stateKey(projectPath, workspaceId);
+  var state = projectStates.get(key);
+  if (!state || state.restoringLayout) return;
   window.electronAPI.loadSessions(projectPath).then(async function (blob) {
+    // A transferred PTY or a named layout may have won the race with disk.
+    if (projectStates.get(key) !== state || state.restoringLayout || state.columns.size) return;
     var spawnArgs = buildSpawnArgs();
-    var state = projectStates.get(stateKey(projectPath, workspaceId));
 
     // Build endpoint-aware resume args + row opts for a saved entry. Shared by
     // the grid restore loop and the minimised restore loop so the endpoint /
@@ -4460,7 +4458,7 @@ function restoreSessions(projectPath, workspaceId) {
           }
           targetRow = rowsByIdx[e.rowIdx];
         }
-        var rowOpts = { workspaceId: workspaceId, keepAutomationPage: true };
+        var rowOpts = { projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true };
         if (e.title) rowOpts.title = e.title;
         // Threaded through to addColumn's opts.model -> bindColumnBaseUrl's
         // oneMModel, so a Headroom-bound column restores pinned to the model
@@ -4520,7 +4518,7 @@ function restoreSessions(projectPath, workspaceId) {
       // restore lands the chip in a new bottom row when re-restored.
       for (var me = 0; me < minimizedEntries.length; me++) {
         var ment = minimizedEntries[me];
-        var minRowOpts = { workspaceId: workspaceId, keepAutomationPage: true };
+        var minRowOpts = { projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true };
         if (ment.title) minRowOpts.title = ment.title;
         if (ment.model) minRowOpts.model = ment.model;
         if (ment.profileId) minRowOpts.profileId = ment.profileId;
@@ -4557,8 +4555,8 @@ function restoreSessions(projectPath, workspaceId) {
       // Always clear the flag — even if a synchronous call above threw — so background
       // persists are not silently disabled for the rest of the session. persistSessions
       // runs after the reset so the canonicalising write actually happens.
-      if (state) state.restoringLayout = false;
-      persistSessions(projectPath, workspaceId);
+      state.restoringLayout = false;
+      if (projectStates.get(key) === state) persistSessions(projectPath, workspaceId);
     }
 
     if (typeof window.__renderStickyNotesForActiveProject === 'function') {
@@ -5588,10 +5586,11 @@ function createExitOverlay(id, exitCode, col) {
 
 function addColumn(args, targetRow, opts) {
   opts = opts || {};
-  if (!activeProjectKey) return;
-
-  var state = getActiveState();
-  if (!state) return;
+  // Managed preparation may finish after a project or workspace switch.
+  var projectKey = opts.projectKey || activeProjectKey;
+  if (!projectKey) return;
+  var state = opts.projectKey ? projectStates.get(stateKey(projectKey, opts.workspaceId)) : getActiveState();
+  if (!state || (targetRow && !state.rows.includes(targetRow))) return;
   // Allocate first: a throw here must leave no row, page or hint change behind.
   var id;
   if (opts.reattachPtyId != null) {
@@ -5603,7 +5602,7 @@ function addColumn(args, targetRow, opts) {
   // A column the user spawns belongs on screen, so it takes over from the
   // automation page. Restore and transfer paths add columns on their own
   // schedule (possibly after the user opened a page) and pass keepAutomationPage.
-  if (!opts.keepAutomationPage) closeAutomationPage();
+  if (!opts.keepAutomationPage && state === getActiveState()) closeAutomationPage();
   // User is spawning a column — clear the post-killAll suppression and hide
   // the empty-state hint.
   state.suppressAutoSpawn = false;
@@ -5988,7 +5987,7 @@ function addColumn(args, targetRow, opts) {
     return true;
   });
 
-  var cwd = opts.cwd || activeProjectKey;
+  var cwd = opts.cwd || projectKey;
   var claudeArgs = args || [];
   var cmd = opts.cmd || null;
   // Project root for MCP-selection lookup: captured synchronously here (before
@@ -5998,7 +5997,7 @@ function addColumn(args, targetRow, opts) {
   // mcp:buildProjectConfig in main.js), which is exactly what `activeProjectKey`
   // holds (set to `project.path` on project switch) — NOT `cwd`, which may be a
   // worktree/custom subdirectory distinct from the project root.
-  var mcpProjectRoot = activeProjectKey;
+  var mcpProjectRoot = projectKey;
 
   // Pin a deterministic session id for fresh local Claude spawns by injecting
   // --session-id, so voice/attribution resolves to the exact JSONL the CLI
@@ -6326,7 +6325,7 @@ function addColumn(args, targetRow, opts) {
     attachments: [],  // files Claude has sent via SendUserFile; see renderAttachmentStrip
     cwd: cwd,
     cwdSource: opts.cwdSource || null,
-    projectKey: activeProjectKey,
+    projectKey: projectKey,
     // Stamp the workspaceId so later persist/restore/focus-flow can route to
     // the right bucket. Honor explicit opts.workspaceId (popout transfers,
     // restoreSessions, setActiveWorkspace) otherwise read the active project's
@@ -6440,7 +6439,8 @@ function addColumn(args, targetRow, opts) {
   else if (cmd === 'codex' && colData.codexManaged && colData.codexClaimId) showCtxMeterPlaceholder(colData, '…');
   else if (cmd === 'codex') markCodexFallback(colData);
   else startContextMeterPoll(id);
-  setFocusedColumn(id);
+  if (state === getActiveState()) setFocusedColumn(id);
+  else state.focusedColumnId = id;
   if (lastPlanLimitsResult && lastPlanLimitsResult.ok && lastPlanLimitsResult.data) {
     var d0 = lastPlanLimitsResult.data;
     colData.spawnSessionPct = d0.five_hour ? d0.five_hour.utilization : null;
