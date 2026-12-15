@@ -56,6 +56,23 @@ test('Codex starts in the project folder when a worktree name has yet to be crea
   assert.match(messages[0], /worktree.*project folder/i);
 });
 
+test('shortcut and palette use plain Claude options unless the project defaults to Codex', async () => {
+  const project = { path: 'p', spawnOptions: { worktree: 'future', bare: true } };
+  const calls = [];
+  const ctx = {
+    activeProjectKey: 'p', config: { projects: [project], activeProjectIndex: 0 },
+    getActiveState: () => project, spawnOpts: () => ({ profileId: 'chosen' }),
+    addColumn: (...args) => calls.push(args), spawnFromOptions: (...args) => calls.push(args)
+  };
+  const start = renderer.indexOf('async function spawnProjectDefault(');
+  assert.notEqual(start, -1);
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  await ctx.spawnProjectDefault();
+  project.spawnOptions.defaultAgent = 'codex';
+  await ctx.spawnProjectDefault();
+  assert.deepEqual(calls, [[null, null, { profileId: 'chosen' }], [null, 'codex']]);
+});
+
 test('Broadcast includes live Claude and Codex columns but skips commands, diffs, disconnected and exited agents', () => {
   const start = renderer.indexOf('function broadcastAgent(');
   const ctx = {};

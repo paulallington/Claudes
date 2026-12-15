@@ -4167,8 +4167,11 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, intent) {
       // (project, workspace). restoreSessions internally falls back to a
       // default spawn when no sessions are saved.
       restoreSessions(project.path, workspaceId, intent === 'spawn');
-    } else {
+    } else if (project.spawnOptions && project.spawnOptions.defaultAgent === 'codex') {
       spawnFromOptions(null);
+    } else {
+      var spawnArgs = buildSpawnArgs();
+      addColumn(spawnArgs.length > 0 ? spawnArgs : null, null, { workspaceId: workspaceId });
     }
   } else {
     if (state.focusedColumnId !== null) {
@@ -9212,7 +9215,7 @@ document.addEventListener('keydown', function (e) {
   var mod = cmdOrCtrl(e);
   if (mod && e.shiftKey && (e.key === 'T' || e.key === 't')) {
     e.preventDefault();
-    spawnFromOptions(null);
+    spawnProjectDefault();
     return;
   }
   if (mod && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
@@ -13301,6 +13304,21 @@ function clawdForceRefresh() {
 // ============================================================
 // Init
 // ============================================================
+
+// Keyboard and palette Claude spawns inherit the profile and endpoint only.
+async function spawnProjectDefault() {
+  var state = getActiveState();
+  if (state && state.restorePromise) {
+    await state.restorePromise;
+    if (getActiveState() !== state) return;
+  }
+  var project = config.projects[config.activeProjectIndex];
+  if (!project || project.path !== activeProjectKey) return;
+  if (project.spawnOptions && project.spawnOptions.defaultAgent === 'codex') {
+    return spawnFromOptions(null, 'codex');
+  }
+  addColumn(null, null, spawnOpts());
+}
 
 // Shared by the Spawn button and Add Row: both must apply the dropdown's
 // options (permission mode, --bare, --model, worktree, ...) via
@@ -22603,7 +22621,7 @@ function broadcastAgent(col) {
           kind: 'spawn',
           run: async function () {
             await setActiveProject(config.projects.indexOf(p), false, 'spawn');
-            if (activeProjectKey === p.path) await spawnFromOptions(null);
+            if (activeProjectKey === p.path) await spawnProjectDefault();
           }
         });
       });
