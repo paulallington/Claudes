@@ -2765,45 +2765,13 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
   });
 }
 
-function prepareAndPopOut(projectPath) {
-  // Hand this project's columns off to a popout window. Doing it proactively
-  // (before the popout opens) avoids a race: the popout's renderer starts
-  // loading as soon as main.js creates the window, and it reads sessions.json
-  // on boot. If we relied on a reactive dispose in onConfigUpdated, the
-  // popout could read sessions.json before the snapshot-restore IPC was
-  // written to disk, and spawn a single blank column instead of resuming.
-  //
-  // Order:
-  //   1. Snapshot the current session list for the project.
-  //   2. Tear down main's DOM/xterms/ptys (removeColumn re-writes sessions
-  //      .json as it runs, ending at []).
-  //   3. Await saveSessions(snapshot) — IPCs are FIFO, so this lands after
-  //      every removeColumn's persistSessions has flushed.
-  //   4. Only then tell main.js to create the popout window.
-  if (!window.electronAPI || !window.electronAPI.saveSessions || !window.electronAPI.popOutProject) {
-    return;
-  }
+async function prepareAndPopOut(projectPath) {
+  if (!window.electronAPI || !window.electronAPI.popOutProject) return;
   var state = projectStates.get(projectPath);
   var transfer = [];
   if (state) {
-    state.columns.forEach(function (col, id) {
-      transfer.push({
-        ptyId: id,
-        cols: col.terminal ? col.terminal.cols : 120,
-        rows: col.terminal ? col.terminal.rows : 30,
-        cwd: col.cwd || projectPath,
-        cwdSource: col.cwdSource || null,
-        cmd: col.cmd || null,
-        cmdArgs: col.cmdArgs || [],
-        env: col.env || null,
-        sessionId: col.sessionId || null,
-        title: col.customTitle || null,
-        model: col.model || null,
-        profileId: col.profileId || null,
-        isDiff: !!col.isDiff
-      });
-    });
-
+    transfer = await collectColumnTransfer(state, projectPath);
+    if (projectStates.get(projectPath) !== state) return;
     var ids = Array.from(state.columns.keys());
     ids.forEach(function (id) { disposeColumnLocalOnly(id); });
 
@@ -2813,24 +2781,25 @@ function prepareAndPopOut(projectPath) {
       activeProjectKey = null;
     }
   }
-  window.electronAPI.popoutSetTransfer(projectPath, transfer).then(function () {
-    return window.electronAPI.popOutProject(projectPath);
-  });
+  await window.electronAPI.popoutSetTransfer(projectPath, transfer);
+  return window.electronAPI.popOutProject(projectPath);
 }
 
-// Invoked from main.js via webContents.executeJavaScript during popout close.
-// Collects this window's columns for the active project so main can reattach.
-window.collectPopoutTransferForClose = function () {
-  if (!popoutMode || !popoutProjectKey) return [];
-  var state = projectStates.get(popoutProjectKey);
-  if (!state) return [];
+// A fresh claim is private to its originating window. Allow its normal
+// completion or expiry before taking the snapshot, in either direction.
+async function collectColumnTransfer(state, projectPath) {
+  var deadline = Date.now() + 16000;
+  while (Date.now() < deadline && (state.restoringLayout ||
+      Array.from(state.columns.values()).some(function (col) { return col.codexClaimId || col.codexRestarting; }))) {
+    await new Promise(function (resolve) { setTimeout(resolve, 50); });
+  }
   var list = [];
   state.columns.forEach(function (col, id) {
-    list.push({
+    var entry = {
       ptyId: id,
       cols: col.terminal ? col.terminal.cols : 120,
       rows: col.terminal ? col.terminal.rows : 30,
-      cwd: col.cwd || popoutProjectKey,
+      cwd: col.cwd || projectPath,
       cwdSource: col.cwdSource || null,
       cmd: col.cmd || null,
       cmdArgs: col.cmdArgs || [],
@@ -2840,9 +2809,21 @@ window.collectPopoutTransferForClose = function () {
       model: col.model || null,
       profileId: col.profileId || null,
       isDiff: !!col.isDiff
-    });
+    };
+    if (col.cmd === 'codex') {
+      entry.codexManaged = !!col.codexManaged && window.CodexSpawn.isCodexThreadId(col.codexThreadId);
+      entry.codexThreadId = entry.codexManaged ? col.codexThreadId : null;
+      entry.codexRetryThreadId = col.codexRetryThreadId || null;
+      entry.spawnSessionTokens = col.spawnSessionTokens;
+    }
+    list.push(entry);
   });
   return list;
+}
+
+window.collectPopoutTransferForClose = function () {
+  var state = popoutMode && projectStates.get(popoutProjectKey);
+  return state ? collectColumnTransfer(state, popoutProjectKey) : [];
 };
 
 function applyTransferredColumns(projIdx, transfer) {
@@ -2863,7 +2844,12 @@ function applyTransferredColumns(projIdx, transfer) {
   transfer.forEach(function (entry) {
     addColumn(entry.cmdArgs || [], null, {
       keepAutomationPage: true, // moving an existing terminal, not a spawn
+      projectKey: project.path,
       reattachPtyId: entry.ptyId,
+      codexManaged: entry.codexManaged,
+      codexThreadId: entry.codexThreadId,
+      codexRetryThreadId: entry.codexRetryThreadId,
+      spawnSessionTokens: entry.spawnSessionTokens,
       sessionId: entry.sessionId,
       title: entry.title,
       cmd: entry.cmd,
@@ -6021,7 +6007,10 @@ function addColumn(args, targetRow, opts) {
     ? window.electronAPI.getRecentSessions(cwd, opts.profileId)
     : Promise.resolve([]);
 
-  requestAnimationFrame(async function () {
+  // An occluded window may not get a frame before a Codex ticket expires.
+  var scheduleAttach = cmd === 'codex' || opts.reattachPtyId != null ? queueMicrotask : requestAnimationFrame;
+  scheduleAttach(async function () {
+    if (allColumns.get(id) !== colData || opts.codexRetryThreadId) return;
     fitTerminal(terminal, fitAddon);
     if (opts.reattachPtyId != null) {
       // Pty already exists in pty-server — just rebind it to this window's WS.
@@ -6359,7 +6348,7 @@ function addColumn(args, targetRow, opts) {
     notified: false,
     spawnSessionPct: null,    // (unused) five_hour.utilization at spawn — kept for backward compat
     spawnWeeklyPct: null,     // (unused) reserved
-    spawnSessionTokens: null, // context-token count at spawn — set on first ctx poll
+    spawnSessionTokens: Number.isFinite(opts.spawnSessionTokens) ? opts.spawnSessionTokens : null,
     // For resumed columns the meter is enabled immediately so the existing
     // context is shown. For brand-new columns it stays disabled until the
     // user actually submits — Claude CLI writes a synthetic assistant entry

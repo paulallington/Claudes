@@ -1696,13 +1696,15 @@ function createProjectWindow(projectKey) {
     // proceed on the second entry into this handler.
     if (!win._transferCollected && !isQuitting) {
       event.preventDefault();
-      win._transferCollected = true;
+      if (win._collectingTransfer) return;
+      win._collectingTransfer = true;
       const collectJs = 'typeof collectPopoutTransferForClose === "function" ? collectPopoutTransferForClose() : []';
       win.webContents.executeJavaScript(collectJs, true).then((transfer) => {
         if (transfer && transfer.length > 0) {
           pendingPopoutTransfers.set(projectKey, transfer);
         }
       }).catch(() => {}).finally(() => {
+        win._transferCollected = true;
         if (!win.isDestroyed()) win.close();
       });
       return;
@@ -2527,16 +2529,19 @@ ipcMain.handle('project:popOut', (event, projectKey) => {
 });
 
 ipcMain.handle('project:popIn', (event, projectKey) => {
+  // The close handler broadcasts after collecting the live PTYs. An earlier
+  // broadcast races it and starts a second set from sessions.json.
+  const win = popoutWindows.get(projectKey);
+  if (win && !win.isDestroyed()) {
+    win.close();
+    return true;
+  }
   const cfg = readConfig();
   const project = cfg.projects.find((p) => p.path === projectKey);
   if (!project) return false;
   project.poppedOut = false;
   scheduleWriteConfig(cfg);
   broadcastConfigUpdated(cfg);
-  const win = popoutWindows.get(projectKey);
-  if (win && !win.isDestroyed()) {
-    win.close();
-  }
   return true;
 });
 

@@ -27,12 +27,13 @@ not listed here (pty-server token auth, Electron sandbox/CSP, path containment, 
 
 ## Medium
 
-- [ ] **A hidden window spawns nothing.** `addColumn` sends `create`/`reattach` inside
-  `requestAnimationFrame`, which Chromium pauses for an occluded window. Two popouts with no saved
-  bounds open at the same position, so the one underneath starts no columns until it is uncovered
-  (seen 2026-12-14). Until a docked column's `reattach` is sent, its resizes and keystrokes are
+- [ ] **A hidden window can delay fresh Claude and custom command columns.** The Codex parity
+  worktree schedules Codex launches and all PTY transfers without waiting for a frame.
+  Other fresh columns still use `requestAnimationFrame`, paused in an occluded window.
+  Previously, until a docked column's `reattach` was sent, its resizes and keystrokes were
   dropped by pty-server as not-owner.
-- [ ] **Docking may restore a project's columns twice (unconfirmed).** In a dev run on
+- [ ] **Docking may restore a project's columns twice (unconfirmed).** The parity worktree delays
+  the Dock broadcast until transfer collection and guards late session reads. Retest both routes. In a dev run on
   2026-12-14, closing a popout reattached its two columns in main and main also spawned two fresh
   columns for the same project when it became visible. Not reproduced on master yet.
 
