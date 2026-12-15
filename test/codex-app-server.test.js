@@ -584,3 +584,13 @@ test('server input requests cannot satisfy an in-flight client RPC with the same
   assert.deepStrictEqual(states.map(s => s.status), Array(5).fill('needs-input'));
   assert.equal(JSON.stringify(states).includes('private'), false);
 });
+
+test('a compaction without a server timestamp still signals a new context baseline', () => {
+  const threadId = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const service = new CodexAppServerService({
+    token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {},
+    now: () => 12345
+  });
+  service.handleNotification({ method: 'thread/compacted', params: { threadId } });
+  assert.equal(service.getThreadState(threadId).compactedAt, 12345);
+});
