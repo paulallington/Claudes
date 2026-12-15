@@ -7841,7 +7841,7 @@ async function restartColumn(id, ptyMissing) {
   // hooks now reach the column it will never re-flag; if they still don't, the
   // sweep can surface the hint again after the grace window.
   col.hookEverSeen = false; col.lastHookAt = 0; col.staleHintShown = false;
-  setColumnActivity(id, 'working');
+  setColumnActivity(id, col.codexManaged && col.codexThreadId ? 'waiting' : 'working');
 }
 
 function tryEndpointFailover(colId) {
@@ -16815,15 +16815,16 @@ function handleCodexClaimExpired(claim) {
   if (!claim || !window.CodexSpawn.isCodexClaimId(claim.claimId) ||
       (claim.reason !== 'timeout' && claim.reason !== 'unavailable')) return;
   var matches = [];
-  allColumns.forEach(function (col) {
+  allColumns.forEach(function (col, id) {
     if (col && col.cmd === 'codex' && col.codexManaged && !col.codexThreadId &&
-        col.codexClaimId === claim.claimId) matches.push(col);
+        col.codexClaimId === claim.claimId) matches.push({ id: id, col: col });
   });
   if (matches.length !== 1) return;
-  var col = matches[0];
+  var col = matches[0].col;
   col.codexClaimId = null;
   col.codexClaimCwd = null;
   col.codexManaged = false;
+  setColumnActivity(matches[0].id, 'waiting');
   persistSessions(col.projectKey, col.workspaceId);
   markCodexClaimExpired(col, claim.reason);
 }
