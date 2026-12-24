@@ -117,7 +117,7 @@ test('explicit Spawn waits for an unopened workspace to load saved columns witho
     addColumn() { throw Error('unexpected default'); },
     addRowToProject(s) { const row = {}; s.rows.push(row); return row; },
     spawnCodexColumn(cwd, row, spec) { starts.push(spec.opts.codexThreadId); },
-    persistSessions() { saves.push(starts.slice()); }, applyLayoutRatios() {}, removeRowIfEmpty() {}
+    persistSessions() { saves.push(starts.slice()); }, withUnsavedChats: (key, blob) => blob, applyLayoutRatios() {}, removeRowIfEmpty() {}
   };
   const start = renderer.indexOf('function restoreSessions(');
   vm.runInNewContext(renderer.slice(start, renderer.indexOf('// Strip args that', start)) + loadSavedChats, ctx);

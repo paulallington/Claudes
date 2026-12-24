@@ -258,6 +258,57 @@ for (const [fails, when] of [[[], 'nothing fails'], [[true], 'the first save fai
   });
 }
 
+const settle = () => new Promise((r) => setTimeout(r, 5));
+
+test('going back to a workspace whose last chat moved away does not open it a second time', async () => {
+  const it = app({ version: 2, sessions: [{ sessionId: 'moved' }], workspaces: { w: { sessions: [{ sessionId: 'three' }] } } });
+  await it.restore();
+  it.open('three', 'project::w');
+  it.close(1);
+  it.open('moved', 'project::w');
+  it.failSaves = [true, true];
+  await Promise.all([it.persist('w'), it.persist()]);
+  await it.restore(); // before the retry
+  assert.equal([...it.states.get('project').columns.values()].some((c) => c.sessionId === 'moved'), false);
+  it.later.forEach((again) => again());
+  await settle();
+  assert.deepEqual([it.saved().includes('moved'), it.saved('w')], [false, ['three', 'moved']]);
+});
+
+test('a chat closed while others fail to reopen is saved as closed straight away', async () => {
+  const it = app(twoChats());
+  it.failOn = 'two';
+  it.beforeAdd = (args) => { if (args === 'two') it.remove(1); };
+  await it.restore();
+  await settle();
+  assert.deepEqual(it.saved(), ['two']);
+});
+
+test('a kept chat opened and closed again before its save is written stays closed', async () => {
+  const it = app(twoChats());
+  it.failOn = 'two';
+  await it.restore();
+  await it.persist();
+  const n = it.open('two');
+  const opened = it.persist();
+  it.close(n);
+  await Promise.all([opened, it.persist()]);
+  assert.deepEqual(it.saved(), ['one']);
+});
+
+test('a save still waiting when the chats are opened again cannot lose the ones that were kept', async () => {
+  const it = app(twoChats());
+  it.failOn = 'two';
+  await it.restore();
+  it.close(1);
+  it.failSaves = [true];
+  await it.persist();
+  it.beforeAdd = () => it.later.pop()(); // the retry comes in the middle
+  await it.restore();
+  await settle();
+  assert.deepEqual(it.saved(), ['two']);
+});
+
 test('moving a column asks for both saves at once, so they go in one write', () => {
   const start = renderer.indexOf('function migrateColumnToWorkspace(');
   assert.match(renderer.slice(start, renderer.indexOf('\n}', start)), /persistSessions\(col\.projectKey, targetWsId\);\s*persistSessions\(col\.projectKey, sourceWsId\);/);

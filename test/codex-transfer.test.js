@@ -260,13 +260,28 @@ test('a file that stays locked cannot hold up a move to another window for long'
   stop = true;
 });
 
+test('a project does not move to its own window while a chat moved between workspaces is half saved', async () => {
+  const waiting = new Map([[null, {}], ['w', {}]]), told = [];
+  const state = { columns: new Map([[1, { sessionId: 'one' }]]) };
+  const states = new Map([['project', state]]);
+  const ctx = { maximizedColumnId: null, persistChain: new Map(), unsavedChats: new Map([['project', waiting]]), console, Date, setTimeout, showToast: (m) => told.push(m),
+    disposeColumnLocalOnly() { assert.fail('its columns were closed'); }, projectStates: states,
+    window: { CodexSpawn, electronAPI: { popOutProject() { assert.fail('it moved'); }, popoutSetTransfer() { assert.fail('it was handed over'); } } } };
+  const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
+  vm.runInNewContext(cut('async function prepareAndPopOut(', 'window.collectPopoutTransferForClose'), ctx);
+  await ctx.prepareAndPopOut('project');
+  assert.equal(told.length, 1);
+  assert.equal(states.get('project'), state);
+  assert.equal(waiting.size, 2);
+});
+
 test('once a project has moved to its own window, a save still waiting here is not written', async () => {
-  const unsaved = new Map([['project', new Map([[null, {}], ['w', {}]])]]);
+  const unsaved = new Map([['project', new Map([[null, {}]])]]);
   const state = { columns: new Map() };
   const ctx = { maximizedColumnId: null, persistChain: new Map(), unsavedChats: unsaved, console, Date, setTimeout, activeProjectKey: null, disposeColumnLocalOnly() {},
     projectStates: new Map([['project', state]]), window: { CodexSpawn, electronAPI: { popOutProject() {}, async popoutSetTransfer() {} } } };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
   vm.runInNewContext(cut('async function prepareAndPopOut(', 'window.collectPopoutTransferForClose'), ctx);
   await ctx.prepareAndPopOut('project');
-  assert.deepEqual([...unsaved.get('project').keys()], ['w']); // its other workspaces are still this window's
+  assert.equal(unsaved.get('project').size, 0);
 });

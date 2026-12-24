@@ -32,6 +32,8 @@ either, or it clobbers settings the user just changed.
 - All changes go through `updateSavedChats` in the renderer, one at a time per project. A save writes
   every workspace waiting in `unsavedChats`, not only its own, so a chat moved between workspaces is
   never missing from both. What a failed save held stays waiting and is tried again after 20 seconds.
+  Until then the file is out of date, so `restoreSessions` reads it through `withUnsavedChats`, and a
+  project with a half-saved move can't be popped out.
 - If a restore fails before the layout is complete, the renderer sets `restoreFailed` on that
   workspace. The next save works out which saved chats aren't open (`state.unopenedChats`) and
   every later save writes them back after the open ones, until they are opened or the project is

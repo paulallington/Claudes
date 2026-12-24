@@ -2807,12 +2807,17 @@ async function prepareAndPopOut(projectPath) {
   if (state) {
     transfer = await collectColumnTransfer(state, projectPath);
     if (projectStates.get(projectPath) !== state) return;
+    var unsaved = unsavedChats.get(projectPath);
+    // A chat moved between workspaces is saved in both or neither, which only this window can do.
+    if (unsaved && unsaved.has(null) && unsaved.size > 1) {
+      showToast("This project's chats are still being saved. Try again in a moment.", { kind: 'error' });
+      return;
+    }
     var ids = Array.from(state.columns.keys());
     ids.forEach(function (id) { disposeColumnLocalOnly(id); });
 
     if (state.containerEl) state.containerEl.remove();
     projectStates.delete(projectPath);
-    var unsaved = unsavedChats.get(projectPath);
     if (unsaved) unsaved.delete(null); // the other window saves these from now on
     if (activeProjectKey === projectPath) {
       activeProjectKey = null;
@@ -4302,6 +4307,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   state.restoringLayout = true;
   state.closedChats = [];
   state.restorePromise = loadSavedChats(projectPath).then(async function (blob) {
+    blob = withUnsavedChats(projectPath, blob);
     state.restoreFailed = false;
     state.restoredChats = [];
     state.unopenedChats = [];
@@ -4612,6 +4618,9 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
     // Some of what was saved isn't on screen, so the next save must keep it (see persistSessions).
     state.restoreFailed = true;
     state.restoredChats = Array.from(state.columns ? state.columns.values() : []).map(savedChatId).concat(state.closedChats || []);
+    state.restoringLayout = false;
+    // Saves were off until now, so a chat closed in the meantime hasn't been taken out of the file.
+    if (state.closedChats && state.closedChats.length) persistSessions(projectPath, workspaceId);
     showToast("Some of this project's saved chats couldn't be reopened. They're still saved: restart Claudes to try again.", { kind: 'error', duration: 15000 });
   }).finally(function () {
     state.restoringLayout = false;
@@ -7628,6 +7637,8 @@ function persistSessions(projectKey, workspaceId) {
 
   if (state.restoreFailed) state.restoredChats = (state.restoredChats || []).concat(sessionData.map(savedChatId));
 
+  // Fixed now if it can be, so nothing that happens before this is written can change what it keeps.
+  var kept = state.restoreFailed ? null : unopenedChats(state, null, sessionData);
   var waiting = unsavedChats.get(projectKey);
   if (!waiting) unsavedChats.set(projectKey, waiting = new Map());
   waiting.set(workspaceId == null ? null : workspaceId, { state: state, write: function (blob) {
@@ -7635,7 +7646,8 @@ function persistSessions(projectKey, workspaceId) {
     if (workspaceId != null && !project.workspaces.some(function (w) { return w && w.id === workspaceId; })) return false;
     var saved = workspaceId == null ? blob : (blob.workspaces[workspaceId] || {});
     var savedChats = workspaceId == null && Array.isArray(blob.rows) ? legacyRowChats(blob.rows) : saved.sessions;
-    var chats = sessionData.concat(unopenedChats(state, savedChats, sessionData));
+    if (!kept) kept = unopenedChats(state, savedChats, sessionData);
+    var chats = sessionData.concat(kept);
     if (workspaceId == null) {
       delete blob.rows; // the older format: its chats are in `chats` now, and restoring would prefer it
       blob.sessions = chats;
@@ -7673,6 +7685,24 @@ function saveWaitingChats(projectKey) {
     }
     return false;
   });
+}
+
+// The saved chats as they'll be once everything waiting is written.
+function withUnsavedChats(projectKey, blob) {
+  var waiting = unsavedChats.get(projectKey);
+  if (!waiting || !waiting.size) return blob;
+  blob = wholeBlob(blob);
+  waiting.forEach(function (one) { one.write(blob); });
+  return blob;
+}
+
+function wholeBlob(blob) {
+  if (!blob || typeof blob !== 'object' || Array.isArray(blob)) blob = { version: 2, sessions: [], rowHeightRatios: [], workspaces: {} };
+  if (!Array.isArray(blob.sessions)) blob.sessions = [];
+  if (!Array.isArray(blob.rowHeightRatios)) blob.rowHeightRatios = [];
+  if (!blob.workspaces || typeof blob.workspaces !== 'object') blob.workspaces = {};
+  blob.version = 2;
+  return blob;
 }
 
 // The oldest version 2 files hold rows of columns instead of a flat list of chats.
@@ -7730,11 +7760,7 @@ function updateSavedChats(projectKey, change) {
   var prev = persistChain.get(projectKey) || Promise.resolve();
   var next = prev.then(function () {
     return loadSavedChats(projectKey).then(function (blob) {
-      if (!blob || typeof blob !== 'object' || Array.isArray(blob)) blob = { version: 2, sessions: [], rowHeightRatios: [], workspaces: {} };
-      if (!Array.isArray(blob.sessions)) blob.sessions = [];
-      if (!Array.isArray(blob.rowHeightRatios)) blob.rowHeightRatios = [];
-      if (!blob.workspaces || typeof blob.workspaces !== 'object') blob.workspaces = {};
-      blob.version = 2;
+      blob = wholeBlob(blob);
       if (change(blob) === false) return;
       return window.electronAPI.saveSessions(projectKey, blob);
     });
