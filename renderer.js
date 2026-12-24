@@ -4306,8 +4306,10 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   // Guard writes from the first disk read until the complete slice is ready.
   state.restoringLayout = true;
   state.closedChats = [];
-  state.restorePromise = loadSavedChats(projectPath).then(async function (blob) {
-    blob = withUnsavedChats(projectPath, blob);
+  var savedHere = null; // what should be open here, once it's known
+  state.restorePromise = readSavedChatsInTurn(projectPath).then(async function (blob) {
+    var here = workspaceId == null ? blob : blob && blob.workspaces && blob.workspaces[workspaceId];
+    savedHere = here ? (workspaceId == null && Array.isArray(here.rows) ? legacyRowChats(here.rows) : here.sessions) : [];
     state.restoreFailed = false;
     state.restoredChats = [];
     state.unopenedChats = [];
@@ -4618,6 +4620,8 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
     // Some of what was saved isn't on screen, so the next save must keep it (see persistSessions).
     state.restoreFailed = true;
     state.restoredChats = Array.from(state.columns ? state.columns.values() : []).map(savedChatId).concat(state.closedChats || []);
+    // Worked out from what was read, not from the file later: that may still be waiting for a save.
+    if (savedHere) unopenedChats(state, savedHere, []);
     state.restoringLayout = false;
     // Saves were off until now, so a chat closed in the meantime hasn't been taken out of the file.
     if (state.closedChats && state.closedChats.length) persistSessions(projectPath, workspaceId);
@@ -6227,6 +6231,8 @@ function addColumn(args, targetRow, opts) {
       : window.McpProject.appendProjectMcpArgs(sendMsg.args, mcpRes);
 
     vlog('spawn', { colId: id, cwd: cwd, cmd: sendMsg.cmd || 'claude', args: sendMsg.args });
+    // Text to put in the message box, for the user to read and send. Only this once: it isn't kept or logged.
+    if (opts.prefill && !cmd) sendMsg.args = sendMsg.args.concat('--prefill=' + opts.prefill);
     gatedWsSend(sendMsg);
 
     var isResume = claudeArgs.indexOf('--resume') !== -1;
@@ -7696,6 +7702,13 @@ function withUnsavedChats(projectKey, blob) {
   return blob;
 }
 
+// Between saves, never alongside one: a save finishing during the read would leave it out of date.
+function readSavedChatsInTurn(projectKey) {
+  return inTurn(projectKey, function () {
+    return loadSavedChats(projectKey).then(function (blob) { return withUnsavedChats(projectKey, blob); });
+  });
+}
+
 function wholeBlob(blob) {
   if (!blob || typeof blob !== 'object' || Array.isArray(blob)) blob = { version: 2, sessions: [], rowHeightRatios: [], workspaces: {} };
   if (!Array.isArray(blob.sessions)) blob.sessions = [];
@@ -7738,7 +7751,9 @@ function unopenedChats(state, saved, open) {
   }
   var openIds = open.map(savedChatId);
   state.unopenedChats = (state.unopenedChats || []).filter(function (entry) {
-    return openIds.indexOf(savedChatId(entry)) === -1;
+    if (openIds.indexOf(savedChatId(entry)) === -1) return true;
+    state.restoredChats = (state.restoredChats || []).concat(savedChatId(entry)); // for a window this project moves to
+    return false;
   });
   return state.unopenedChats;
 }
@@ -7757,8 +7772,7 @@ function loadSavedChats(projectPath) {
 // Every change to a project's saved chats goes through here, one at a time: load, change, save.
 // `change` edits the blob, or returns false to leave the file alone. Resolves to false if it failed.
 function updateSavedChats(projectKey, change) {
-  var prev = persistChain.get(projectKey) || Promise.resolve();
-  var next = prev.then(function () {
+  return inTurn(projectKey, function () {
     return loadSavedChats(projectKey).then(function (blob) {
       blob = wholeBlob(blob);
       if (change(blob) === false) return;
@@ -7768,6 +7782,12 @@ function updateSavedChats(projectKey, change) {
     console.error('persistSessions failed:', err);
     return false;
   });
+}
+
+// One at a time per project. A failure is the caller's to handle and never holds up the next.
+function inTurn(projectKey, work) {
+  var result = (persistChain.get(projectKey) || Promise.resolve()).then(work);
+  var next = result.catch(function () {});
   persistChain.set(projectKey, next);
   // Drop the entry once the tail of the chain resolves, so the Map doesn't
   // grow unbounded. Only delete if we're still the tail (a later call may
@@ -7775,7 +7795,7 @@ function updateSavedChats(projectKey, change) {
   next.finally(function () {
     if (persistChain.get(projectKey) === next) persistChain.delete(projectKey);
   });
-  return next;
+  return result;
 }
 
 function removeColumn(id) {
@@ -8535,6 +8555,34 @@ function openChatById(chatId) {
 }
 
 if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
+
+// Asked for from outside with --new-chat=<id> (see lib/new-chat.js): a new Claude chat in that project,
+// started as the Spawn button would, with the message typed in and not sent.
+async function openNewChat(request) {
+  voiceAttentionColumnId = null;
+  var why = null;
+  try {
+    var path = request.projectPath;
+    var idx = config.projects.findIndex(function (p) { return p.path === path; });
+    if (idx >= 0 && !popoutMode && idx !== config.activeProjectIndex) await setActiveProject(idx, false, 'spawn');
+    if (idx < 0 || activeProjectKey !== path || (popoutMode && popoutProjectKey !== path)) {
+      why = 'Claudes could not switch to that project.';
+    } else {
+      var state = getActiveState();
+      if (state.restorePromise) await state.restorePromise;
+      var before = state.columns.size;
+      if (maximizedColumnId != null) toggleMaximizeColumn(maximizedColumnId);
+      await spawnFromOptions(null, 'claude', null, request.message);
+      if (state.columns.size <= before) why = 'The chat could not be started.';
+    }
+  } catch (e) {
+    console.error('Could not open the new chat', e);
+    why = 'The chat could not be started.';
+  }
+  window.electronAPI.newChatDone({ id: request.id, why: why });
+}
+
+if (window.electronAPI && window.electronAPI.onNewChat) window.electronAPI.onNewChat(openNewChat);
 
 function minimizeColumn(id) {
   var col = allColumns.get(id);
@@ -13726,7 +13774,7 @@ async function spawnProjectDefault() {
 // `makeRow` is a lazy row-creation callback rather than an already-created
 // row so that an aborted spawn (project switched mid worktree-resolve)
 // doesn't leave a stray empty row behind.
-async function spawnFromOptions(makeRow, explicitAgent, restore) {
+async function spawnFromOptions(makeRow, explicitAgent, restore, message) {
   var project = restore ? restore.project : config.projects[config.activeProjectIndex];
   if (!project || (!restore && project.path !== activeProjectKey)) return;
   var state = getActiveState();
@@ -13772,6 +13820,7 @@ async function spawnFromOptions(makeRow, explicitAgent, restore) {
   // Headroom-bound spawn pins ANTHROPIC_MODEL to the dropdown pick even
   // though buildSpawnArgs skips --model for that case (see below).
   if (optModel.value) extra.model = optModel.value;
+  if (message) extra.prefill = message;
   var args = buildSpawnArgs(resolved);
   var targetRow = makeRow ? makeRow() : null;
   addColumn(args.length > 0 ? args : null, targetRow, spawnOpts(extra));
@@ -19918,6 +19967,7 @@ function openAutomationModal(existingAutomation) {
   // undefined (never-set, or pre-findings automations) means ON — only an
   // explicit `false` opts an automation out of the inbox/badge/notification.
   document.getElementById('automation-alert-on-findings').checked = !existingAutomation || existingAutomation.alertOnFindings !== false;
+  document.getElementById('automation-share-results').checked = !!existingAutomation && existingAutomation.shareResults === true;
 
   renderModalAgentCards();
 
@@ -20755,6 +20805,7 @@ function saveAutomation() {
   var automationProfileEl = document.getElementById('automation-profile');
   var automationProfileId = automationProfileEl ? (automationProfileEl.value || null) : null;
   var automationAlertOnFindings = document.getElementById('automation-alert-on-findings').checked;
+  var automationShareResults = document.getElementById('automation-share-results').checked;
 
   if (automationEditingId) {
     // Get current automation to find agents that were removed
@@ -20770,7 +20821,7 @@ function saveAutomation() {
 
       return Promise.all(removePromises);
     }).then(function () {
-      return window.electronAPI.updateAutomation(automationEditingId, { name: automationName, manager: managerConfig, runWindow: automationRunWindow, profileId: automationProfileId, alertOnFindings: automationAlertOnFindings });
+      return window.electronAPI.updateAutomation(automationEditingId, { name: automationName, manager: managerConfig, runWindow: automationRunWindow, profileId: automationProfileId, alertOnFindings: automationAlertOnFindings, shareResults: automationShareResults });
     }).then(function () {
       var promises = agents.map(function (ag) {
         if (ag.id && ag.id.indexOf('temp_') !== 0) {
@@ -20797,7 +20848,8 @@ function saveAutomation() {
       manager: managerConfig,
       runWindow: automationRunWindow,
       profileId: automationProfileId,
-      alertOnFindings: automationAlertOnFindings
+      alertOnFindings: automationAlertOnFindings,
+      shareResults: automationShareResults
     };
     window.electronAPI.createAutomation(config).then(function (automation) {
       if (needsCloneSetup) {

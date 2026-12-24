@@ -12,7 +12,7 @@ const threadId = '019fb86e-d6c5-7202-bf7c-258981429c4a';
 const loadSavedChats = (() => {
   const text = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
   const take = (name) => { const start = text.indexOf('function ' + name + '('); return text.slice(start, text.indexOf('\n}', start) + 2); };
-  return take('loadSavedChats') + take('savedChatId') + take('legacyRowChats');
+  return take('loadSavedChats') + take('readSavedChatsInTurn') + take('withUnsavedChats') + take('inTurn') + take('savedChatId') + take('legacyRowChats');
 })();
 
 test('a queued project save preserves newer layout changes and deletions by project path', () => {
@@ -92,7 +92,7 @@ test('a rejected session load logs the failure and releases both restore guards'
   const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
   const state = {}, errors = [], toasts = [], failure = Error('load failed');
   const ctx = {
-    stateKey: k => k, projectStates: new Map([['project', state]]),
+    persistChain: new Map(), unsavedChats: new Map(), stateKey: k => k, projectStates: new Map([['project', state]]),
     window: { electronAPI: { loadSessions: async () => { throw failure; } } },
     console: { error: (...args) => errors.push(args) }, showToast: message => toasts.push(message)
   };
@@ -111,18 +111,19 @@ test('explicit Spawn waits for an unopened workspace to load saved columns witho
   const state = { columns: new Map(), rows: [] };
   const loads = [], saves = [], starts = [];
   const ctx = {
-    stateKey: k => k, projectStates: new Map([['project', state]]), config: { projects: [{path:'project'}] },
+    persistChain: new Map(), unsavedChats: new Map(), stateKey: k => k, projectStates: new Map([['project', state]]), config: { projects: [{path:'project'}] },
     window: { CodexSpawn, electronAPI: { loadSessions: () => new Promise(r => loads.push(r)) } },
     buildSpawnArgs: () => [], ensureCodexCatalog() {}, codexRestoreModels: () => models,
     addColumn() { throw Error('unexpected default'); },
     addRowToProject(s) { const row = {}; s.rows.push(row); return row; },
     spawnCodexColumn(cwd, row, spec) { starts.push(spec.opts.codexThreadId); },
-    persistSessions() { saves.push(starts.slice()); }, withUnsavedChats: (key, blob) => blob, applyLayoutRatios() {}, removeRowIfEmpty() {}
+    persistSessions() { saves.push(starts.slice()); }, applyLayoutRatios() {}, removeRowIfEmpty() {}
   };
   const start = renderer.indexOf('function restoreSessions(');
   vm.runInNewContext(renderer.slice(start, renderer.indexOf('// Strip args that', start)) + loadSavedChats, ctx);
   const first = ctx.restoreSessions('project', null, true);
   const duplicate = ctx.restoreSessions('project', null, true);
+  await null;
   assert.equal(loads.length, 1);
   assert.ok(state.restoringLayout);
   loads.shift()({ sessions: [{ kind: 'codex', codexThreadId: threadId }] });
@@ -130,6 +131,7 @@ test('explicit Spawn waits for an unopened workspace to load saved columns witho
   assert.deepEqual(saves, [[threadId]]);
   assert.equal(state.restoringLayout, false);
   const empty = ctx.restoreSessions('project', null, true);
+  await null;
   loads.shift()({sessions: []});
   await empty;
   assert.deepEqual(starts, [threadId]);

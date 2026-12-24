@@ -120,7 +120,7 @@ function app(disk) {
     rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a, applyLayoutRatios() {}, removeRowIfEmpty() {},
     showToast: (m) => it.toasts.push(m), console: { error: (...a) => it.errors.push(a), warn() {} },
     window: { SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
-      loadSessions: async () => { if (it.locked) throw locked(); return JSON.parse(JSON.stringify(it.disk)); },
+      loadSessions: async () => { if (it.locked) throw locked(); const seen = JSON.parse(JSON.stringify(it.disk)); if (it.slowRead) { it.slowRead = false; await new Promise((r) => setTimeout(r, 3)); } return seen; },
       saveSessions: async (p, blob) => { if (it.failSaves && it.failSaves.shift()) throw locked(); it.saves++; it.disk = JSON.parse(JSON.stringify(blob)); }
     } }
   };
@@ -259,6 +259,40 @@ for (const [fails, when] of [[[], 'nothing fails'], [[true], 'the first save fai
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
+
+for (const moved of [true, false]) {
+  test('a chat ' + (moved ? 'moved' : 'closed') + ' after a failed restore stays gone when the next restore fails too', async () => {
+    const it = app(twoChats());
+    it.failOn = 'two';
+    await it.restore();
+    it.close(1);
+    it.open('three', 'project::w');
+    if (moved) it.open('one', 'project::w');
+    it.failSaves = [true, true];
+    await Promise.all([it.persist('w'), it.persist()]);
+    await it.restore();
+    it.open('new');
+    await it.persist();
+    await settle();
+    assert.deepEqual([it.saved(), it.saved('w')], [['new', 'two'], moved ? ['three', 'one'] : ['three']]);
+  });
+}
+
+test('a restore waits its turn, so a save finishing meanwhile cannot leave it with old chats', async () => {
+  const it = app({ version: 2, sessions: [{ sessionId: 'moved' }], workspaces: { w: { sessions: [{ sessionId: 'three' }] } } });
+  await it.restore();
+  it.open('three', 'project::w');
+  it.close(1);
+  it.open('moved', 'project::w');
+  it.failSaves = [true, true];
+  await Promise.all([it.persist('w'), it.persist()]);
+  it.slowRead = true; // the restore's read is answered after the retry has been and gone
+  it.later.forEach((again) => again());
+  await it.restore();
+  await settle();
+  assert.equal([...it.states.get('project').columns.values()].some((c) => c.sessionId === 'moved'), false);
+  assert.deepEqual([it.saved().includes('moved'), it.saved('w')], [false, ['three', 'moved']]);
+});
 
 test('going back to a workspace whose last chat moved away does not open it a second time', async () => {
   const it = app({ version: 2, sessions: [{ sessionId: 'moved' }], workspaces: { w: { sessions: [{ sessionId: 'three' }] } } });

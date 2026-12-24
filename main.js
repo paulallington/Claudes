@@ -25,6 +25,8 @@ const { resolveWorktreeCandidates, pathIsDirectory } = require('./lib/path-utils
 const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
 const { parseOpenChat } = require('./lib/open-chat');
+const { parseNewChat, readNewChat } = require('./lib/new-chat');
+const { addDesktopResult } = require('./lib/desktop-results');
 const { readSessionsFile } = require('./lib/session-file');
 const { isAppPageUrl } = require('./lib/app-navigation');
 const { planPtyServerRestart, WINDOW_MS: PTY_RESTART_WINDOW_MS } = require('./lib/pty-restart-policy');
@@ -435,6 +437,7 @@ const LOOPS_RUNS_DIR = path.join(CONFIG_DIR, app.isPackaged ? 'loop-runs' : 'loo
 const AUTOMATIONS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'automations.json' : 'automations-dev.json');
 const AUTOMATIONS_RUNS_DIR = path.join(CONFIG_DIR, app.isPackaged ? 'automation-runs' : 'automation-runs-dev');
 const FINDINGS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'findings.json' : 'findings-dev.json');
+const DESKTOP_RESULTS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'desktop-results.json' : 'desktop-results-dev.json');
 const AGENTS_DIR_DEFAULT = path.join(CONFIG_DIR, app.isPackaged ? 'agents' : 'agents-dev');
 const ENDPOINTS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'endpoints.json' : 'endpoints-dev.json');
 const PROFILES_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'profiles.json' : 'profiles-dev.json');
@@ -1135,6 +1138,16 @@ function readSnippets() {
 function writeSnippets(data) {
   ensureConfigDir();
   atomicWriteJson(SNIPPETS_FILE, data);
+}
+
+// "Share results with my desktop" (see lib/desktop-results.js). Never stops a run from finishing.
+function shareResult(automation, run) {
+  if (automation.shareResults !== true) return;
+  try {
+    ensureConfigDir();
+    atomicWriteJson(DESKTOP_RESULTS_FILE, addDesktopResult(readJsonWithRecovery(DESKTOP_RESULTS_FILE).data,
+      Object.assign({ automationId: automation.id, automation: automation.name, projectPath: automation.projectPath }, run)));
+  } catch (err) { console.error('[desktop-results]', err && err.message); }
 }
 
 function ensureAgentRunsDir(automationId, agentId) {
@@ -7335,7 +7348,8 @@ ipcMain.handle('automations:create', (event, config) => {
     createdAt: new Date().toISOString(),
     runWindow: config.runWindow || null,
     profileId: config.profileId || null,
-    alertOnFindings: config.alertOnFindings !== false
+    alertOnFindings: config.alertOnFindings !== false,
+    shareResults: config.shareResults === true
   };
 
   data.automations.push(automation);
@@ -7383,7 +7397,7 @@ ipcMain.handle('automations:update', (event, automationId, updates) => {
   const data = readAutomations();
   const automation = data.automations.find(a => a.id === automationId);
   if (!automation) return null;
-  const safeFields = ['name', 'enabled', 'runWindow', 'profileId', 'alertOnFindings'];
+  const safeFields = ['name', 'enabled', 'runWindow', 'profileId', 'alertOnFindings', 'shareResults'];
   safeFields.forEach(field => {
     if (updates[field] !== undefined) automation[field] = updates[field];
   });
@@ -9653,6 +9667,7 @@ function finalizeAgentRun(automationId, agentId, key, o) {
         freshAgent.lastSummary = parsed.summary || null;
         freshAgent.lastAttentionItems = parsed.attentionItems || [];
         writeAutomations(freshData);
+        shareResult(freshAuto, { agent: freshAgent.name, status: runStatus, summary: parsed.summary, items: parsed.attentionItems, error: freshAgent.lastError, finishedAt: completedAt });
       }
       triggerDependentAgents(automationId, agentId, runStatus, freshData);
       checkPipelineComplete(automationId);
@@ -10595,6 +10610,8 @@ async function runManager(automationId) {
       writeAutomations(finalData);
     }
 
+    if (finalAuto) shareResult(finalAuto, { agent: 'Manager', status: finalAuto.manager.lastRunStatus, summary: parsed.summary, needsYou: parsed.needsHuman, items: parsed.needsHuman && parsed.humanContext ? [parsed.humanContext] : [], error: finalAuto.manager.lastRunStatus, finishedAt: new Date().toISOString() });
+
     // Notify renderer
     if (mainWindow) {
       mainWindow.webContents.send('automations:manager-completed', {
@@ -10625,6 +10642,7 @@ async function runManager(automationId) {
       errAuto.manager.needsHuman = true;
       errAuto.manager.humanContext = 'Manager failed to start: ' + err.message;
       writeAutomations(errData);
+      shareResult(errAuto, { agent: 'Manager', status: 'error', error: err.message, finishedAt: new Date().toISOString() });
     }
     if (mainWindow) {
       mainWindow.webContents.send('automations:manager-completed', {
@@ -10848,6 +10866,50 @@ function createTray() {
   });
 }
 
+// --- New chats asked for from outside (see lib/new-chat.js) ---
+
+const REQUESTS_DIR = path.join(CONFIG_DIR, 'requests');
+const newChatsAsked = new Map(); // id -> { sender, answer }, until the window says how it went
+
+async function startNewChat(id) {
+  const file = path.join(REQUESTS_DIR, id + '.json');
+  let why;
+  try {
+    const size = fs.statSync(file).size;
+    const text = size > 65536 ? '' : fs.readFileSync(file, 'utf8');
+    fs.unlinkSync(file); // used once
+    const asked = readNewChat(text, readConfig().projects);
+    why = asked.why;
+    if (!why) {
+      // Its own window if it's popped out: the main window doesn't have its chats.
+      const win = asked.project.poppedOut ? popoutWindows.get(asked.project.path) : mainWindow;
+      if (newChatsAsked.size) why = 'Claudes is still opening the last chat.';
+      else if (!win || win.isDestroyed()) why = "That project's window is not open.";
+      else {
+        why = await new Promise((resolve) => {
+          const late = setTimeout(() => resolve('Claudes took too long to open the chat. It may still appear.'), 60000);
+          newChatsAsked.set(id, { sender: win.webContents, answer: (w) => { clearTimeout(late); resolve(w); } });
+          revealWindow(win);
+          win.webContents.send('chat:new', { id, projectPath: asked.project.path, message: asked.message });
+        });
+      }
+    }
+  } catch (err) {
+    console.error('[new-chat]', err && err.message);
+    why = 'The request could not be read.';
+  }
+  newChatsAsked.delete(id);
+  try { fs.writeFileSync(path.join(REQUESTS_DIR, id + '.done.json'), JSON.stringify(why ? { ok: false, why } : { ok: true })); } catch { /* nobody to tell */ }
+}
+
+function newChatAnswered(event, result) {
+  const asked = result && newChatsAsked.get(result.id);
+  if (asked && asked.sender === event.sender) asked.answer(typeof result.why === 'string' ? result.why : null);
+}
+// --- End of new chats ---
+
+ipcMain.on('chat:new-done', newChatAnswered);
+
 // --- App Lifecycle ---
 
 // In dev mode (not packaged), skip single-instance lock so dev can run alongside production
@@ -10858,6 +10920,8 @@ if (!gotLock) {
 } else {
   if (!isDev) {
     app.on('second-instance', (_event, argv) => {
+      const newChatId = parseNewChat(argv);
+      if (newChatId) { startNewChat(newChatId); return; }
       // --open-chat=<id>: every window is asked, because a popped-out project's columns live in
       // its own window. The one that has the chat brings it forward. Asked before the main window
       // comes forward, as its focus would otherwise read out a reply nobody clicked on.
