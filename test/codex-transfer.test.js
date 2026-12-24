@@ -16,7 +16,7 @@ test('popout and docking reattach the same managed PTY without transient credent
   let sent, received;
   const ctx = {
     maximizedColumnId: null, // a renderer global the transfer code reads
-    persistChain: new Map(),
+    persistChain: new Map(), unsavedChats: new Map(),
     window: { CodexSpawn, electronAPI: { saveSessions() {}, popOutProject() {},
       async popoutSetTransfer(_, transfer) { sent = transfer; } } },
     projectStates: new Map([[project, state]]), activeProjectKey: project,
@@ -49,7 +49,7 @@ test('a stuck transfer times out once and parks only pending Codex columns for R
   let elapsed = 0, warnings = 0;
   const ctx = {
     maximizedColumnId: null, // a renderer global the transfer code reads
-    persistChain: new Map(),
+    persistChain: new Map(), unsavedChats: new Map(),
     window: { CodexSpawn }, Date: { now: () => elapsed }, console: { warn() { warnings++; } },
     setTimeout(fn, ms) { elapsed += ms; assert.ok(elapsed <= 20100); fn(); }
   };
@@ -71,7 +71,7 @@ test('Pop Out waits for concurrent Codex preparations including a failed one', {
   const pending = [], state = { columns: new Map(), pendingCodexSpawns: 0 };
   const ctx = {
     maximizedColumnId: null, // a renderer global the transfer code reads
-    persistChain: new Map(),
+    persistChain: new Map(), unsavedChats: new Map(),
     projectStates: new Map([['project', state]]), stateKey: key => key,
     window: { CodexSpawn, electronAPI: {
       codexPrepareThread: () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
@@ -182,7 +182,7 @@ test('popout keeps minimised columns in dock order and the maximised column', as
   const minimised = [], maximised = [];
   const ctx = {
     maximizedColumnId: 3,
-    persistChain: new Map(),
+    persistChain: new Map(), unsavedChats: new Map(),
     window: { CodexSpawn, electronAPI: { saveSessions() {}, popOutProject() {},
       async popoutSetTransfer(_, transfer) { sent = transfer; } } },
     projectStates: new Map([[project, state]]), activeProjectKey: project,
@@ -229,7 +229,7 @@ test('a project whose saved chats did not all open says so to the window it move
     const chain = new Map();
     chain.set(project, Promise.resolve().then(() => { chain.set(project, new Promise((r) => setTimeout(r, 15)).then(() => order.push('saved'))); })); // another save joins the queue
     let clock = 0;
-    const ctx = { maximizedColumnId: null, persistChain: chain, window: { CodexSpawn }, console: { warn() {} }, Date: { now: () => clock }, setTimeout(fn) { clock += 5000; fn(); } };
+    const ctx = { maximizedColumnId: null, persistChain: chain, window: { CodexSpawn }, console: { warn() {} }, Date: { now: () => clock }, setTimeout(fn, ms) { if (ms === 5000) return; clock += 5000; fn(); } };
     vm.runInNewContext(cut('async function collectColumnTransfer(', '\nfunction applyTransferredColumns('), ctx);
     const list = await ctx.collectColumnTransfer({ columns: new Map([[1, { cmd: 'claude' }]]), ...flags }, project);
     order.push('moved');
@@ -243,4 +243,30 @@ test('a project whose saved chats did not all open says so to the window it move
     if (flags.restoredChats) assert.deepEqual(Array.from(there.restoredChats), ['a']);
   }
   assert.deepEqual(order.slice(0, 3), ['saved', 'moved', 'there true']); // the flag is set before the first save
+});
+
+test('a file that stays locked cannot hold up a move to another window for long', { timeout: 2000 }, async () => {
+  const chain = new Map(), limits = [];
+  let stop = false;
+  const again = () => stop || chain.set('project', new Promise((r) => setImmediate(r)).then(again)); // another save always joins
+  again();
+  const ctx = { maximizedColumnId: null, persistChain: chain, window: { CodexSpawn }, Date, console,
+    setTimeout(fn, ms) { limits.push(ms); setTimeout(fn, 20); } };
+  const start = renderer.indexOf('async function collectColumnTransfer(');
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  const list = await ctx.collectColumnTransfer({ columns: new Map([[1, { sessionId: 'one' }]]), restoringLayout: false, closedChats: [] }, 'project');
+  assert.equal(list.length, 1);
+  assert.deepEqual(limits, [5000]);
+  stop = true;
+});
+
+test('once a project has moved to its own window, a save still waiting here is not written', async () => {
+  const unsaved = new Map([['project', new Map([[null, {}], ['w', {}]])]]);
+  const state = { columns: new Map() };
+  const ctx = { maximizedColumnId: null, persistChain: new Map(), unsavedChats: unsaved, console, Date, setTimeout, activeProjectKey: null, disposeColumnLocalOnly() {},
+    projectStates: new Map([['project', state]]), window: { CodexSpawn, electronAPI: { popOutProject() {}, async popoutSetTransfer() {} } } };
+  const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
+  vm.runInNewContext(cut('async function prepareAndPopOut(', 'window.collectPopoutTransferForClose'), ctx);
+  await ctx.prepareAndPopOut('project');
+  assert.deepEqual([...unsaved.get('project').keys()], ['w']); // its other workspaces are still this window's
 });

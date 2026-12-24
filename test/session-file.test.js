@@ -104,28 +104,31 @@ function app(disk) {
   it.states.set('project', newState());
   let nextId = 0;
   const show = (state, sessionId) => {
-    const col = { sessionId, cmd: null, element: { getBoundingClientRect: () => ({ width: 1 }), style: {} } };
+    const col = { sessionId, cmd: null, projectKey: 'project', workspaceId: null, element: { remove() {}, getBoundingClientRect: () => ({ width: 1 }), style: {} } };
     if (!state.rows.length) ctx.addRowToProject(state);
     state.columns.set(++nextId, col); ctx.allColumns.set(nextId, col); state.rows[0].columnIds.push(nextId);
     return nextId;
   };
   const ctx = {
-    Map, Promise, isFinite, setTimeout: (fn) => it.later.push(fn), projectStates: it.states, stateKey: (p, w) => (w == null ? p : p + '::' + w), persistChain: new Map(), allColumns: new Map(),
+    Map, Promise, isFinite, setTimeout: (fn) => it.later.push(fn), projectStates: it.states, stateKey: (p, w) => (w == null ? p : p + '::' + w), persistChain: new Map(), unsavedChats: new Map(), allColumns: new Map(),
+    // what the real removeColumn touches besides the saved chats
+    diffSlotIndex: new Map(), activityTimers: new Map(), pendingEchoAt: {}, codexWatchCounts: new Map(), maximizedColumnId: null, lastFocusedColumnId: null, outputBatcher: null, clearTimeout,
+    ...Object.fromEntries(['dismissCodexBadgeDetailsForColumn', 'stopSessionSync', 'stopContextMeterPoll', 'wsSend', 'releaseWebglForColumn', 'setFocusedColumn', 'refitAll', 'saveColumnCounts', 'updateProjectBadges', 'updateSidebarActivity'].map((f) => [f, () => {}])),
     config: { projects: [{ path: 'project', workspaces: [{ id: 'w' }] }] }, buildSpawnArgs: () => [],
-    addColumn(args) { if (args && args === it.failOn) throw new Error('no terminal'); show(it.states.get('project'), args); },
+    addColumn(args) { if (it.beforeAdd) it.beforeAdd(args); if (args && args === it.failOn) throw new Error('no terminal'); show(it.states.get('project'), args); },
     addRowToProject(s) { const row = { columnIds: [], el: { getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; },
     rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a, applyLayoutRatios() {}, removeRowIfEmpty() {},
     showToast: (m) => it.toasts.push(m), console: { error: (...a) => it.errors.push(a), warn() {} },
     window: { SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
       loadSessions: async () => { if (it.locked) throw locked(); return JSON.parse(JSON.stringify(it.disk)); },
-      saveSessions: async (p, blob) => { it.saves++; it.disk = JSON.parse(JSON.stringify(blob)); }
+      saveSessions: async (p, blob) => { if (it.failSaves && it.failSaves.shift()) throw locked(); it.saves++; it.disk = JSON.parse(JSON.stringify(blob)); }
     } }
   };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
-  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction removeColumn('), ctx);
+  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject('), ctx);
   return Object.assign(it, {
     restore: () => ctx.restoreSessions('project', null), persist: (w = null) => ctx.persistSessions('project', w),
-    open: (id, key = 'project') => { if (!it.states.has(key)) it.states.set(key, newState()); return show(it.states.get(key), id); },
+    remove: (n) => ctx.removeColumn(n), open: (id, key = 'project') => { if (!it.states.has(key)) it.states.set(key, newState()); return show(it.states.get(key), id); },
     close: (n, key = 'project') => { const s = it.states.get(key); s.columns.delete(n); s.rows[0].columnIds.splice(s.rows[0].columnIds.indexOf(n), 1); },
     saved: (w) => (w ? it.disk.workspaces[w] : it.disk).sessions.map((s) => s.sessionId || s)
   });
@@ -232,9 +235,42 @@ test('chats in the older rows format are kept when they cannot be reopened, and 
   assert.equal('rows' in it.disk, false);
 });
 
-test('a moved chat is saved where it is going before it is taken off where it was', () => {
+// A chat moved from the workspace to the project itself, as migrateColumnToWorkspace does it.
+for (const [fails, when] of [[[], 'nothing fails'], [[true], 'the first save fails'], [[false, true], 'the second save fails'], [[true, true], 'both fail']]) {
+  test('a moved chat is always in exactly one place in the file: ' + when, async () => {
+    const it = app(twoChats());
+    await it.restore();
+    it.open('stays', 'project::w');
+    const n = it.open('moved', 'project::w');
+    await it.persist('w');
+    const everywhere = () => it.saved().concat(it.saved('w')).filter((c) => c === 'moved').length;
+    assert.equal(everywhere(), 1);
+    it.close(n, 'project::w');
+    it.open('moved');
+    it.failSaves = fails.slice();
+    const both = [it.persist(null), it.persist('w')];
+    await both[0];
+    assert.equal(everywhere(), 1);
+    await both[1];
+    assert.equal(everywhere(), 1);
+    if (fails[0] && fails[1]) { assert.equal(it.later.length, 1); it.later[0](); await new Promise((r) => setTimeout(r, 5)); } // one retry for the project
+    assert.deepEqual([it.saved(), it.saved('w')], [['one', 'two', 'moved'], ['stays']]);
+  });
+}
+
+test('moving a column asks for both saves at once, so they go in one write', () => {
   const start = renderer.indexOf('function migrateColumnToWorkspace(');
-  assert.match(renderer.slice(start, renderer.indexOf('\n}', start)), /persistSessions\(col\.projectKey, targetWsId\)\.then\(function \(\) \{ return persistSessions\(col\.projectKey, sourceWsId\); \}\);/);
+  assert.match(renderer.slice(start, renderer.indexOf('\n}', start)), /persistSessions\(col\.projectKey, targetWsId\);\s*persistSessions\(col\.projectKey, sourceWsId\);/);
+});
+
+test('a chat closed while the rest are still opening stays closed if one of those fails', async () => {
+  const it = app(twoChats());
+  it.failOn = 'two';
+  it.beforeAdd = (args) => { if (args === 'two') it.remove(1); };
+  await it.restore();
+  it.open('new');
+  await it.persist();
+  assert.deepEqual(it.saved(), ['new', 'two']);
 });
 
 test('it says when a damaged file was set aside, and does not save that note', async () => {

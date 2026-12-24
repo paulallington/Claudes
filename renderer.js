@@ -2812,6 +2812,8 @@ async function prepareAndPopOut(projectPath) {
 
     if (state.containerEl) state.containerEl.remove();
     projectStates.delete(projectPath);
+    var unsaved = unsavedChats.get(projectPath);
+    if (unsaved) unsaved.delete(null); // the other window saves these from now on
     if (activeProjectKey === projectPath) {
       activeProjectKey = null;
     }
@@ -2834,8 +2836,14 @@ async function collectColumnTransfer(state, projectPath) {
     }
     await new Promise(function (resolve) { setTimeout(resolve, 50); });
   }
-  // A save still waiting here would land on top of the other window's newer ones.
-  for (var tail, last; (tail = persistChain.get(projectPath)) && tail !== last; last = tail) await tail;
+  // A save still waiting here would land on top of the other window's newer ones. A file that stays
+  // locked can't hold the move up for long: what's still unsaved goes across with the columns.
+  if (persistChain.has(projectPath)) await Promise.race([
+    (async function () {
+      for (var tail, last; (tail = persistChain.get(projectPath)) && tail !== last; last = tail) await tail;
+    })(),
+    new Promise(function (resolve) { setTimeout(resolve, 5000); })
+  ]);
   var list = [];
   state.columns.forEach(function (col, id) {
     var entry = {
@@ -2854,7 +2862,7 @@ async function collectColumnTransfer(state, projectPath) {
       isDiff: !!col.isDiff,
       // Not every saved chat is open here, so the other window has to keep the rest too.
       chatsUnopened: (state.restoringLayout || state.restoreFailed || (state.unopenedChats && state.unopenedChats.length))
-        ? { except: state.restoredChats || [] } : null,
+        ? { except: (state.restoredChats || []).concat(state.closedChats || []) } : null,
       // Window state, so the column arrives as it was: minimised columns go
       // back to the dock in the same order, and a maximised one stays so.
       minimizedIndex: col.minimized ? state.minimized.indexOf(id) : -1,
@@ -4292,6 +4300,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   if (!state || state.restoringLayout || state.restorePromise) return state && state.restorePromise;
   // Guard writes from the first disk read until the complete slice is ready.
   state.restoringLayout = true;
+  state.closedChats = [];
   state.restorePromise = loadSavedChats(projectPath).then(async function (blob) {
     state.restoreFailed = false;
     state.restoredChats = [];
@@ -4602,7 +4611,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
     if (!state.restoringLayout) return; // everything was back before it went wrong
     // Some of what was saved isn't on screen, so the next save must keep it (see persistSessions).
     state.restoreFailed = true;
-    state.restoredChats = Array.from(state.columns ? state.columns.values() : []).map(savedChatId);
+    state.restoredChats = Array.from(state.columns ? state.columns.values() : []).map(savedChatId).concat(state.closedChats || []);
     showToast("Some of this project's saved chats couldn't be reopened. They're still saved: restart Claudes to try again.", { kind: 'error', duration: 15000 });
   }).finally(function () {
     state.restoringLayout = false;
@@ -7455,6 +7464,9 @@ function stopSessionSync(columnId) {
 // mutation with its own cold-read copy — data loss for whichever workspace's
 // update landed first.
 var persistChain = new Map();
+// projectKey -> (workspaceId -> what to write). Each save writes everything waiting here in one go, so
+// a chat moved between workspaces is never missing from both, whichever save fails.
+var unsavedChats = new Map();
 
 // Persist the current column layout for (projectKey, workspaceId) into the
 // single sessions.json blob. Primary (workspaceId null) writes to
@@ -7616,7 +7628,9 @@ function persistSessions(projectKey, workspaceId) {
 
   if (state.restoreFailed) state.restoredChats = (state.restoredChats || []).concat(sessionData.map(savedChatId));
 
-  return updateSavedChats(projectKey, function (blob) {
+  var waiting = unsavedChats.get(projectKey);
+  if (!waiting) unsavedChats.set(projectKey, waiting = new Map());
+  waiting.set(workspaceId == null ? null : workspaceId, { state: state, write: function (blob) {
     // Deleted while this save was waiting its turn.
     if (workspaceId != null && !project.workspaces.some(function (w) { return w && w.id === workspaceId; })) return false;
     var saved = workspaceId == null ? blob : (blob.workspaces[workspaceId] || {});
@@ -7629,12 +7643,34 @@ function persistSessions(projectKey, workspaceId) {
     } else {
       blob.workspaces[workspaceId] = { sessions: chats, rowHeightRatios: rowHeightRatios };
     }
+  } });
+  return saveWaitingChats(projectKey);
+}
+
+function saveWaitingChats(projectKey) {
+  var waiting = unsavedChats.get(projectKey);
+  var written = [];
+  return updateSavedChats(projectKey, function (blob) {
+    var changed = false;
+    waiting.forEach(function (one, workspaceId) {
+      written.push([workspaceId, one]);
+      if (one.write(blob) !== false) changed = true;
+    });
+    return changed;
   }).then(function (saved) {
-    if (saved || state.saveAgain) return saved;
-    state.saveAgain = setTimeout(function () {
-      state.saveAgain = null;
-      if (projectStates.get(stateKey(projectKey, workspaceId)) === state) persistSessions(projectKey, workspaceId);
-    }, 20000);
+    if (saved) {
+      written.forEach(function (w) { if (waiting.get(w[0]) === w[1]) waiting.delete(w[0]); }); // unless a newer one is waiting
+      return true;
+    }
+    if (!waiting.again) {
+      waiting.again = setTimeout(function () {
+        waiting.again = null;
+        waiting.forEach(function (one, workspaceId) {
+          if (projectStates.get(stateKey(projectKey, workspaceId)) !== one.state) waiting.delete(workspaceId);
+        });
+        if (waiting.size) saveWaitingChats(projectKey);
+      }, 20000);
+    }
     return false;
   });
 }
@@ -7767,6 +7803,7 @@ function removeColumn(id) {
   var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
   if (state) {
     state.columns.delete(id);
+    if (state.restoringLayout) state.closedChats = (state.closedChats || []).concat(savedChatId(col) || []);
 
     // Remove from row and reset remaining columns to fill space
     for (var r = 0; r < state.rows.length; r++) {
@@ -7876,6 +7913,7 @@ function migrateColumnToWorkspace(colId, targetWsId) {
   else if (next && next.classList.contains('resize-handle')) next.remove();
 
   srcState.columns.delete(colId);
+  if (srcState.restoringLayout) srcState.closedChats = (srcState.closedChats || []).concat(savedChatId(col) || []);
   var srcIdx = srcRow.columnIds.indexOf(colId);
   if (srcIdx >= 0) srcRow.columnIds.splice(srcIdx, 1);
   srcRow.columnIds.forEach(function (rid) {
@@ -7912,8 +7950,9 @@ function migrateColumnToWorkspace(colId, targetWsId) {
   targetState.columns.set(colId, col);
   targetRow.columnIds.push(colId);
 
-  // Saved where it's going before it's taken off where it was, so it's always in one of them.
-  persistSessions(col.projectKey, targetWsId).then(function () { return persistSessions(col.projectKey, sourceWsId); });
+  // Called together so both go into the file in one write (see unsavedChats).
+  persistSessions(col.projectKey, targetWsId);
+  persistSessions(col.projectKey, sourceWsId);
 
   setActiveWorkspace(projIdx, targetWsId, false);
   refitAll();

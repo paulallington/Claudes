@@ -29,7 +29,9 @@ either, or it clobbers settings the user just changed.
   `lib/session-file.js` retries a locked file for about 1.5 seconds and then rejects; a damaged
   one is moved to `sessions.corrupt-<ts>.json`. A missing project folder rejects too, since an
   unplugged drive looks just like a project that was never saved.
-- All changes go through `updateSavedChats` in the renderer, one at a time per project.
+- All changes go through `updateSavedChats` in the renderer, one at a time per project. A save writes
+  every workspace waiting in `unsavedChats`, not only its own, so a chat moved between workspaces is
+  never missing from both. What a failed save held stays waiting and is tried again after 20 seconds.
 - If a restore fails before the layout is complete, the renderer sets `restoreFailed` on that
   workspace. The next save works out which saved chats aren't open (`state.unopenedChats`) and
   every later save writes them back after the open ones, until they are opened or the project is
