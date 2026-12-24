@@ -8360,8 +8360,9 @@ function updateMinimizedChipActivity(id) {
   }
 }
 
-// Asked for from outside with --open-chat=<id> (see lib/open-chat.js): show that chat's column as
-// if the user had clicked it, wherever it is. Does nothing in a window that doesn't have it.
+// Asked for from outside with --open-chat=<id> (see lib/open-chat.js): show that chat's column,
+// wherever it is. Does nothing in a window that doesn't have it. Only a real click in Claudes
+// passes userFocus, so this never sets off a spoken reply.
 function openChatById(chatId) {
   var id = window.OpenChat.findChatColumn(allColumns, chatId);
   if (id === null) return;
@@ -8371,12 +8372,18 @@ function openChatById(chatId) {
   } else {
     var idx = config.projects.findIndex(function (p) { return p.path === col.projectKey; });
     if (idx < 0) return;
-    setActiveWorkspace(idx, col.workspaceId == null ? null : col.workspaceId, false);
+    var wsId = col.workspaceId == null ? null : col.workspaceId;
+    var shown = config.projects[idx].activeWorkspaceId;
+    if (idx === config.activeProjectIndex && (shown == null ? null : shown) === wsId) {
+      closeAutomationPage(); // already there: switching again would reset the spawn options
+    } else {
+      setActiveWorkspace(idx, wsId, false);
+    }
   }
   if (maximizedColumnId != null && maximizedColumnId !== id) toggleMaximizeColumn(maximizedColumnId);
   if (col.minimized) restoreMinimizedColumn(id);
   col.element.scrollIntoView({ behavior: 'smooth' });
-  setFocusedColumn(id, { userFocus: true });
+  setFocusedColumn(id);
 }
 
 if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
