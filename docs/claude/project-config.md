@@ -24,8 +24,12 @@ either, or it clobbers settings the user just changed.
   under `workspaces.<id>.sessions`.
 - A file with only `{ "sessions": [...] }` is read as Primary with an implicit empty
   `workspaces: {}`. The first save writes the full shape.
-- Writes are atomic (`atomicWriteJson` in `lib/config-io.js`: same-dir tmp, fsync, rename, with a
-  `.bak` roll-aside and corrupt-file quarantine and recovery on read).
+- Writes are atomic (same-dir `.tmp`, then rename). Every save loads the file, replaces one
+  workspace's part and writes it all back, so **a failed read must never look like an empty file**.
+  `lib/session-file.js` retries a locked file for about 1.5 seconds and then rejects; a damaged
+  one is moved to `sessions.corrupt-<ts>.json`. If a restore fails at any point before the
+  layout is complete, the renderer sets `restoreFailed` on that workspace and `persistSessions`
+  skips it, so chats that didn't come back stay in the file.
 
 Per-column optional fields:
 

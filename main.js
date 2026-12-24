@@ -25,6 +25,7 @@ const { resolveWorktreeCandidates, pathIsDirectory } = require('./lib/path-utils
 const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
 const { parseOpenChat } = require('./lib/open-chat');
+const { readSessionsFile } = require('./lib/session-file');
 const { isAppPageUrl } = require('./lib/app-navigation');
 const { planPtyServerRestart, WINDOW_MS: PTY_RESTART_WINDOW_MS } = require('./lib/pty-restart-policy');
 const WorkspaceScrub = require('./lib/workspace-scrub');
@@ -2956,22 +2957,16 @@ ipcMain.handle('sessions:save', (event, projectPath, blob) => {
   fs.renameSync(tmp, target);
 });
 
+// Rejects when the file is there but can't be read. Never turn that into an empty list here: the
+// renderer saves by loading, changing its own part and writing the lot back.
 ipcMain.handle('sessions:load', (event, projectPath) => {
+  let safeBase;
   try {
-    const safeBase = assertInsideAllowedRoots(projectPath);
-    const sessionsFile = path.join(safeBase, '.claudes', 'sessions.json');
-    const data = JSON.parse(fs.readFileSync(sessionsFile, 'utf8'));
-    if (data && typeof data === 'object' && !Array.isArray(data)) {
-      return {
-        ...data,
-        sessions: Array.isArray(data.sessions) ? data.sessions : [],
-        workspaces: (data.workspaces && typeof data.workspaces === 'object') ? data.workspaces : {}
-      };
-    }
-    return { sessions: [], workspaces: {} };
+    safeBase = assertInsideAllowedRoots(projectPath);
   } catch {
-    return { sessions: [], workspaces: {} };
+    return { sessions: [], workspaces: {} }; // sessions:save refuses this folder too
   }
+  return readSessionsFile(path.join(safeBase, '.claudes', 'sessions.json'));
 });
 
 // --- Sticky Notes Persistence ---

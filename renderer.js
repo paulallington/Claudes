@@ -3098,8 +3098,10 @@ function deleteWorkspace(projectIndex, workspaceId) {
       if (!blob || typeof blob !== 'object') return;
       if (blob.workspaces && blob.workspaces[workspaceId]) {
         delete blob.workspaces[workspaceId];
-        window.electronAPI.saveSessions(project.path, blob);
+        return window.electronAPI.saveSessions(project.path, blob);
       }
+    }).catch(function (error) {
+      console.error('Could not remove the workspace from the saved chats', error);
     });
   }
 
@@ -4286,6 +4288,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   // Guard writes from the first disk read until the complete slice is ready.
   state.restoringLayout = true;
   state.restorePromise = window.electronAPI.loadSessions(projectPath).then(async function (blob) {
+    state.restoreFailed = false;
     if (projectStates.get(key) !== state) return;
     var spawnArgs = buildSpawnArgs();
 
@@ -4600,6 +4603,17 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
     if (projectStates.get(key) === state) await persistSessions(projectPath, workspaceId);
   }).catch(function (error) {
     console.error('Could not restore workspace sessions', error);
+    if (!state.restoringLayout) return; // everything was back before it went wrong
+    // What's on screen isn't what was saved, so persistSessions must leave the file alone until
+    // a restore gets through (coming back to the project while it's empty tries again).
+    state.restoreFailed = true;
+    showToast("Some of this project's saved chats couldn't be reopened. They're still saved, but new changes here won't be. Restart Claudes to try again.", {
+      kind: 'error', duration: 60000,
+      action: { label: 'Save what is open instead', onClick: function () {
+        state.restoreFailed = false;
+        persistSessions(projectPath, workspaceId);
+      } }
+    });
   }).finally(function () {
     state.restoringLayout = false;
     state.restorePromise = null;
@@ -7483,6 +7497,8 @@ function persistSessions(projectKey, workspaceId) {
   if (state) {
     // Skip while restore is mid-flight — applyLayoutRatios will persist the correct shape on completion.
     if (state.restoringLayout) return Promise.resolve();
+    // The saved chats didn't all come back, so saving now would replace them with whatever is open.
+    if (state.restoreFailed) return Promise.resolve();
 
     // When the container is hidden (project not active), DOM measurements return 0. Use cached
     // ratios from the row/column objects instead so background session-sync persists still flush.

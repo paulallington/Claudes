@@ -84,17 +84,18 @@ test('layout restore waits for the session load and then replaces the restored c
 
 test('a rejected session load logs the failure and releases both restore guards', async () => {
   const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
-  const state = {}, errors = [], failure = Error('load failed');
+  const state = {}, errors = [], toasts = [], failure = Error('load failed');
   const ctx = {
     stateKey: k => k, projectStates: new Map([['project', state]]),
     window: { electronAPI: { loadSessions: async () => { throw failure; } } },
-    console: { error: (...args) => errors.push(args) }
+    console: { error: (...args) => errors.push(args) }, showToast: message => toasts.push(message)
   };
   const start = renderer.indexOf('function restoreSessions(');
   vm.runInNewContext(renderer.slice(start, renderer.indexOf('// Strip args that', start)), ctx);
   await ctx.restoreSessions('project', null);
   assert.equal(errors.length, 1);
   assert.ok(errors[0].includes(failure));
+  assert.equal(toasts.length, 1);
   assert.equal(state.restoringLayout, false);
   assert.equal(state.restorePromise, null);
 });
