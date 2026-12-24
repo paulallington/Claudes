@@ -136,9 +136,19 @@ function app(disk) {
     } }
   };
   ctx.ensureCodexCatalog = async () => {}; ctx.codexRestoreModels = () => []; ctx.window.CodexSpawn = { buildCodexRestore: () => ({ opts: {} }), codexColumnIntent: () => ({ kind: 'codex', codexModel: 'new' }) };
-  ctx.spawnCodexColumn = async () => { show(it.states.get('project'), null); };
+  ctx.spawnCodexColumn = async () => { if (it.stuck) await it.stuck; show(it.states.get('project'), null); };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
-  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\n// A fresh claim'), ctx);
+  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\n// A fresh claim')
+    + cut('function migrateColumnToWorkspace(', '\nfunction ') + cut('function findRowForColumn(', '\n}') + '\n}', ctx);
+  it.move = (n, w) => {
+    Object.assign(ctx, { popoutMode: false, refitAll() {}, setupResizeHandle() {}, document: { createElement: () => ({ dataset: {} }) },
+      getOrCreateProjectState: (key) => { if (!it.states.has(key)) it.states.set(key, newState()); return it.states.get(key); } });
+    ctx.addRowToProject = (s) => { const row = { columnIds: [], el: { appendChild() {}, getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; };
+    it.states.forEach((s) => s.rows.forEach((r) => { r.el.appendChild = () => {}; }));
+    ctx.allColumns.get(n).element.classList = { add() {}, remove() {}, contains: () => false };
+    ctx.migrateColumnToWorkspace(n, w);
+  };
+  it.col = (n) => ctx.allColumns.get(n);
   return Object.assign(it, {
     restore: () => ctx.restoreSessions('project', null), persist: (w = null) => ctx.persistSessions('project', w),
     deleteWorkspace: () => ctx.deleteWorkspace(0, 'w'), popOut: () => ctx.prepareAndPopOut('project'), remove: (n) => ctx.removeColumn(n), open: (id, key = 'project') => { if (!it.states.has(key)) it.states.set(key, newState()); return show(it.states.get(key), id); },
@@ -270,6 +280,46 @@ for (const [fails, when] of [[[], 'nothing fails'], [[true], 'the first save fai
     assert.deepEqual([it.saved(), it.saved('w')], [['one', 'two', 'moved'], ['stays']]);
   });
 }
+
+// A was moved into a workspace nobody had opened, then switched to a chat that was already saved there.
+for (const [end, saved] of [['moved back', [['two', 'three'], []]], ['closed', [['two'], []]], ['left there', [['two'], ['three']]]]) {
+  test('a column switched to a chat from its workspace, then ' + end + ', leaves that chat in one place', async () => {
+    const it = app(twoChats());
+    await it.restore();
+    it.move(1, 'w');
+    await settle();
+    assert.deepEqual([it.saved(), it.saved('w')], [['two'], ['one', 'three']]);
+    it.col(1).sessionId = 'three'; // what the Recent sessions menu does
+    if (end === 'moved back') it.move(1, null);
+    if (end === 'closed') it.remove(1);
+    await it.persist('w');
+    await settle();
+    assert.deepEqual([it.saved(), it.saved('w')], saved);
+  });
+}
+
+test('switching a column to another chat is saved straight away', () => {
+  const start = renderer.indexOf('col.sessionId = s.sessionId;');
+  assert.match(renderer.slice(start, renderer.indexOf('close();', start)), /restartColumn\(colId\);\s*persistSessions\(col\.projectKey, col\.workspaceId\);/);
+});
+
+test('moving to another window part way through a restore takes exactly the chats that are not open yet', async () => {
+  const codex = { kind: 'codex', codexModel: 'a' }, retry = { kind: 'codex', codexModel: 'b' };
+  const it = app({ version: 2, sessions: [codex, { sessionId: 'one' }, { sessionId: 'closed' }, codex, retry, { sessionId: 'two' }], workspaces: {} });
+
+  it.beforeAdd = (args) => { if (args === 'closed') it.stuck = new Promise(() => {}); };
+  it.restore();
+  await settle();
+  it.remove(3);
+  const state = it.states.get('project');
+  assert.equal(state.restoringLayout, true);
+  let clock = 0;
+  const there = { maximizedColumnId: null, persistChain: new Map(), console: { warn() {} }, Date: { now: () => clock }, setTimeout(fn) { clock += 5000; fn(); }, window: { CodexSpawn: { codexTransferState: () => ({}) } } };
+  const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
+  vm.runInNewContext(cut('async function collectColumnTransfer(', '\nwindow.collectPopoutTransferForClose') + cut('function savedChatId(', '\n// Rejects when'), there);
+  const list = await there.collectColumnTransfer(state, 'project');
+  assert.deepEqual(JSON.parse(JSON.stringify(list[0].chatsUnopened.chats)), [codex, retry, { sessionId: 'two' }]); // the first Codex chat came back, its twin didn't
+});
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
 

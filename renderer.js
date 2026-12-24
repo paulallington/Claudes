@@ -2854,6 +2854,9 @@ async function collectColumnTransfer(state, projectPath) {
     })(),
     new Promise(function (resolve) { setTimeout(resolve, 5000); })
   ]);
+  // Part way through a restore: what was saved, less what has come back or been closed since.
+  var stillToOpen = state.restoringLayout && state.savedHere
+    ? chatsNotOpened(state.savedHere, state.reopened, Array.from(state.columns.values()).map(savedChatId).concat(state.closedChats || [])) : null;
   var list = [];
   state.columns.forEach(function (col, id) {
     var entry = {
@@ -2872,7 +2875,7 @@ async function collectColumnTransfer(state, projectPath) {
       isDiff: !!col.isDiff,
       // Not every saved chat is open here, so the other window has to keep the rest too.
       chatsUnopened: (state.restoringLayout || state.restoreFailed || (state.unopenedChats && state.unopenedChats.length))
-        ? { except: (state.restoredChats || []).concat(state.closedChats || []), chats: state.restoringLayout || state.restoreFailed ? null : state.unopenedChats } : null,
+        ? { except: (state.restoredChats || []).concat(state.closedChats || []), chats: stillToOpen || (state.restoringLayout || state.restoreFailed ? null : state.unopenedChats) } : null,
       // Window state, so the column arrives as it was: minimised columns go
       // back to the dock in the same order, and a maximised one stays so.
       minimizedIndex: col.minimized ? state.minimized.indexOf(id) : -1,
@@ -4316,10 +4319,12 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   state.restoringLayout = true;
   state.closedChats = [];
   state.reopened = [];
+  state.savedHere = null;
   var savedHere = null; // what should be open here, once it's known
   state.restorePromise = readSavedChatsInTurn(projectPath).then(async function (blob) {
     var here = workspaceId == null ? blob : blob && blob.workspaces && blob.workspaces[workspaceId];
     savedHere = here ? (workspaceId == null && Array.isArray(here.rows) ? legacyRowChats(here.rows) : here.sessions) : [];
+    state.savedHere = savedHere; // for a window this moves to before it's all open
     state.restoreFailed = false;
     state.restoredChats = [];
     state.unopenedChats = [];
@@ -7762,11 +7767,7 @@ function savedChatId(entry) {
 // state.restoredChats covers any that came back and were closed before that save got through.
 function unopenedChats(state, saved, open) {
   if (state.restoreFailed) {
-    state.unopenedChats = (Array.isArray(saved) ? saved : []).filter(function (entry) {
-      // A Codex chat has no id until it's first used.
-      if (!savedChatId(entry)) return !!entry && entry.kind === 'codex' && (state.reopened || []).indexOf(entry) === -1;
-      return (state.restoredChats || []).indexOf(savedChatId(entry)) === -1;
-    });
+    state.unopenedChats = chatsNotOpened(saved, state.reopened, state.restoredChats);
     state.restoreFailed = false;
   }
   var openIds = open.map(savedChatId);
@@ -7776,6 +7777,24 @@ function unopenedChats(state, saved, open) {
     return false;
   });
   return state.unopenedChats;
+}
+
+function chatsNotOpened(saved, reopened, openedIds) {
+  return (Array.isArray(saved) ? saved : []).filter(function (entry) {
+    // A Codex chat has no id until it's first used.
+    if (!savedChatId(entry)) return !!entry && entry.kind === 'codex' && (reopened || []).indexOf(entry) === -1;
+    return (openedIds || []).indexOf(savedChatId(entry)) === -1;
+  });
+}
+
+// A column is leaving this workspace. The chat in it may have been switched since the last save to one
+// that's saved here but was never opened, and it takes that one with it.
+function chatIsLeaving(state, col) {
+  var id = savedChatId(col);
+  if (!id) return;
+  if (state.restoringLayout) state.closedChats = (state.closedChats || []).concat(id);
+  state.restoredChats = (state.restoredChats || []).concat(id);
+  state.unopenedChats = (state.unopenedChats || []).filter(function (entry) { return savedChatId(entry) !== id; });
 }
 
 // Rejects when the saved chats can't be read; never treat that as there being none.
@@ -7869,7 +7888,7 @@ function removeColumn(id) {
   var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
   if (state) {
     state.columns.delete(id);
-    if (state.restoringLayout) state.closedChats = (state.closedChats || []).concat(savedChatId(col) || []);
+    chatIsLeaving(state, col);
 
     // Remove from row and reset remaining columns to fill space
     for (var r = 0; r < state.rows.length; r++) {
@@ -7979,7 +7998,7 @@ function migrateColumnToWorkspace(colId, targetWsId) {
   else if (next && next.classList.contains('resize-handle')) next.remove();
 
   srcState.columns.delete(colId);
-  if (srcState.restoringLayout) srcState.closedChats = (srcState.closedChats || []).concat(savedChatId(col) || []);
+  chatIsLeaving(srcState, col);
   var srcIdx = srcRow.columnIds.indexOf(colId);
   if (srcIdx >= 0) srcRow.columnIds.splice(srcIdx, 1);
   srcRow.columnIds.forEach(function (rid) {
@@ -8845,6 +8864,7 @@ function showColumnSessionPicker(colId, clientX, clientY) {
         col.lastSpokenText = undefined;
         codexWatchMaybeStart();
         restartColumn(colId);
+        persistSessions(col.projectKey, col.workspaceId);
         close();
       });
       menu.appendChild(item);

@@ -22,12 +22,22 @@ test('the project has to be one that is in Claudes, however its path is written'
   for (const p of ['Alpha', 'D:/Git Repos', 'D:/Git Repos/Alpha/sub', '', 'D:/Git Repos/Beta/../Alpha']) assert.match(readNewChat(ask(p, 'Hello'), PROJECTS).why, /not in Claudes/);
 });
 
+test('two folders whose names differ only in capitals are different projects on Linux', (t) => {
+  const real = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => Object.defineProperty(process, 'platform', real));
+  for (const [platform, refused] of [['linux', true], ['darwin', false], ['win32', false]]) {
+    Object.defineProperty(process, 'platform', { value: platform });
+    assert.equal(!!readNewChat(ask('/work/Alpha', 'Hello'), [{ path: '/work/alpha' }]).why, refused, platform);
+    assert.ok(readNewChat(ask('/work/alpha', 'Hello'), [{ path: '/work/alpha' }]).project, platform);
+  }
+});
+
 test('nothing but the project and the message is taken from a request', () => {
   assert.deepEqual(Object.keys(readNewChat(ask(PROJECTS[0].path, 'Hello', { args: ['--x'], cwd: 'C:/', model: 'y' }), PROJECTS)), ['project', 'message']);
 });
 
 test('a message is refused if it is empty, too long, or a command', () => {
-  for (const m of ['', ' \n ', '\u200b', '!del x', '  /clear', '#note', 'a'.repeat(4001)]) assert.ok(readNewChat(ask(PROJECTS[0].path, m), PROJECTS).why, JSON.stringify(m));
+  for (const m of ['', ' \n ', '\u200b', '!del x', '  /clear', '\n\n   !del x', '#note', 'a'.repeat(4001)]) assert.ok(readNewChat(ask(PROJECTS[0].path, m), PROJECTS).why, JSON.stringify(m));
   for (const t of ['', '{', 'null', '7', '{"project":1,"message":"x"}']) assert.ok(readNewChat(t, PROJECTS).why, t);
 });
 
@@ -42,6 +52,7 @@ test('nothing that cannot be seen reaches the message box', () => {
   assert.equal(message('top' + '\n'.repeat(500) + 'x' + '\u00a0 '.repeat(500) + 'y\n \n \n \nz').message, 'top\n\nx' + ' '.repeat(8) + 'y\n\nz');
   const code = 'def a():\n    if b:\n        for c in d:\n            e = 1';
   assert.equal(message(code).message, code);
+  assert.equal(message('\n \n    x = 1\n    y = 2\n  \n').message, '    x = 1\n    y = 2'); // the first line's too
   assert.ok(message('a\n' + ' '.repeat(3000) + 'b').message.length < 60);
 });
 
