@@ -86,19 +86,20 @@ test('main.js passes a failed read on, and lets a project added a moment ago loa
   const start = main.indexOf("ipcMain.handle('sessions:load'");
   let load, written = false, asked = 0;
   vm.runInNewContext(main.slice(start, main.indexOf('\n});', start) + 4), {
-    path, ipcMain: { handle: (name, fn) => { load = fn; } }, flushPendingConfig() { written = true; },
+    authorizedProjectRoots: new Set([path.resolve('unreadable')]), path, ipcMain: { handle: (name, fn) => { load = fn; } }, flushPendingConfig() { written = true; },
     assertInsideAllowedRoots(p) { if (p === 'new' && written) return p; if (p === 'known') return p; throw Error('not allowed'); },
     readSessionsFile: async (file) => { asked++; if (file.startsWith('known')) throw locked(); return SAVED; }
   });
   await assert.rejects(load({}, 'known'), { code: 'EBUSY' });
   assert.equal(await load({}, 'new'), SAVED);
   assert.deepEqual(JSON.parse(JSON.stringify(await load({}, 'elsewhere'))), NOTHING);
+  await assert.rejects(async () => load({}, 'unreadable'), /not allowed/); // allowed, but its config can't be read just now
   assert.equal(asked, 2);
 });
 
 // The real restoring and saving code from renderer.js, with an object standing in for the disk.
 function app(disk) {
-  const it = { disk, saves: 0, toasts: [], errors: [], locked: false, failOn: null, states: new Map() };
+  const it = { disk, saves: 0, toasts: [], errors: [], locked: false, failOn: null, states: new Map(), later: [] };
   const newState = () => ({ rows: [], columns: new Map(), minimized: [], containerEl: null });
   it.states.set('project', newState());
   let nextId = 0;
@@ -109,7 +110,7 @@ function app(disk) {
     return nextId;
   };
   const ctx = {
-    Map, Promise, isFinite, projectStates: it.states, stateKey: (p, w) => (w == null ? p : p + '::' + w), persistChain: new Map(), allColumns: new Map(),
+    Map, Promise, isFinite, setTimeout: (fn) => it.later.push(fn), projectStates: it.states, stateKey: (p, w) => (w == null ? p : p + '::' + w), persistChain: new Map(), allColumns: new Map(),
     config: { projects: [{ path: 'project', workspaces: [{ id: 'w' }] }] }, buildSpawnArgs: () => [],
     addColumn(args) { if (args && args === it.failOn) throw new Error('no terminal'); show(it.states.get('project'), args); },
     addRowToProject(s) { const row = { columnIds: [], el: { getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; },
@@ -185,10 +186,55 @@ test('a project that is not open in this window is never saved from it', async (
 
 test('a save is dropped, not made from nothing, when the file cannot be read first', async () => {
   const it = app(twoChats());
+  it.open('new');
   it.locked = true;
   await it.persist();
+  await it.persist();
   assert.equal(it.saves, 0);
-  assert.equal(it.errors.length, 1);
+  assert.equal(it.errors.length, 2);
+  assert.equal(it.later.length, 1); // and one more go is made later, however many failed
+  it.locked = false;
+  it.later.pop()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(it.saved(), ['new']);
+});
+
+test('a chat that came back and was closed before the first save stays closed', async () => {
+  const it = app(twoChats());
+  it.failOn = 'two';
+  await it.restore();
+  it.close(1);
+  await it.persist();
+  assert.deepEqual(it.saved(), ['two']);
+});
+
+test('one opened again and closed while the file was locked stays closed too', async () => {
+  const it = app(twoChats());
+  it.failOn = 'one';
+  await it.restore();
+  it.locked = true;
+  const n = it.open('two');
+  await it.persist();
+  it.close(n);
+  it.locked = false;
+  await it.persist();
+  assert.deepEqual(it.saved(), ['one']);
+});
+
+test('chats in the older rows format are kept when they cannot be reopened, and moved to the newer one', async () => {
+  const it = app({ version: 2, rows: [{ heightRatio: 1, columns: [{ sessionId: 'one', title: 'First' }] }, { columns: [{ sessionId: 'two' }, {}] }] });
+  it.failOn = 'one';
+  await it.restore();
+  it.open('new');
+  await it.persist();
+  assert.deepEqual(it.saved(), ['new', 'one', 'two']);
+  assert.equal(it.disk.sessions[1].title, 'First');
+  assert.equal('rows' in it.disk, false);
+});
+
+test('a moved chat is saved where it is going before it is taken off where it was', () => {
+  const start = renderer.indexOf('function migrateColumnToWorkspace(');
+  assert.match(renderer.slice(start, renderer.indexOf('\n}', start)), /persistSessions\(col\.projectKey, targetWsId\)\.then\(function \(\) \{ return persistSessions\(col\.projectKey, sourceWsId\); \}\);/);
 });
 
 test('it says when a damaged file was set aside, and does not save that note', async () => {

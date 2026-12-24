@@ -225,9 +225,11 @@ test('a project whose saved chats did not all open says so to the window it move
   const project = 'D:/project';
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
   const order = [];
-  for (const [flags, expected] of [[{ restoreFailed: true }, true], [{ unopenedChats: ['x'] }, true], [{ unopenedChats: [] }, undefined], [{}, undefined]]) {
-    const saving = Promise.resolve().then(() => order.push('saved'));
-    const ctx = { maximizedColumnId: null, persistChain: new Map([[project, saving]]), window: { CodexSpawn } };
+  for (const [flags, expected] of [[{ restoreFailed: true, restoredChats: ['a'] }, true], [{ unopenedChats: ['x'] }, true], [{ restoringLayout: true }, true], [{ unopenedChats: [] }, undefined], [{}, undefined]]) {
+    const chain = new Map();
+    chain.set(project, Promise.resolve().then(() => { chain.set(project, new Promise((r) => setTimeout(r, 15)).then(() => order.push('saved'))); })); // another save joins the queue
+    let clock = 0;
+    const ctx = { maximizedColumnId: null, persistChain: chain, window: { CodexSpawn }, console: { warn() {} }, Date: { now: () => clock }, setTimeout(fn) { clock += 5000; fn(); } };
     vm.runInNewContext(cut('async function collectColumnTransfer(', '\nfunction applyTransferredColumns('), ctx);
     const list = await ctx.collectColumnTransfer({ columns: new Map([[1, { cmd: 'claude' }]]), ...flags }, project);
     order.push('moved');
@@ -238,6 +240,7 @@ test('a project whose saved chats did not all open says so to the window it move
     vm.runInNewContext(cut('function applyTransferredColumns(', 'function disposeColumnLocalOnly('), other);
     other.applyTransferredColumns(0, JSON.parse(JSON.stringify(list)));
     assert.equal(there.restoreFailed, expected);
+    if (flags.restoredChats) assert.deepEqual(Array.from(there.restoredChats), ['a']);
   }
   assert.deepEqual(order.slice(0, 3), ['saved', 'moved', 'there true']); // the flag is set before the first save
 });

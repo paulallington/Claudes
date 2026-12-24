@@ -2835,7 +2835,7 @@ async function collectColumnTransfer(state, projectPath) {
     await new Promise(function (resolve) { setTimeout(resolve, 50); });
   }
   // A save still waiting here would land on top of the other window's newer ones.
-  await persistChain.get(projectPath);
+  for (var tail, last; (tail = persistChain.get(projectPath)) && tail !== last; last = tail) await tail;
   var list = [];
   state.columns.forEach(function (col, id) {
     var entry = {
@@ -2853,7 +2853,8 @@ async function collectColumnTransfer(state, projectPath) {
       profileId: col.profileId || null,
       isDiff: !!col.isDiff,
       // Not every saved chat is open here, so the other window has to keep the rest too.
-      chatsUnopened: !!(state.restoreFailed || (state.unopenedChats && state.unopenedChats.length)),
+      chatsUnopened: (state.restoringLayout || state.restoreFailed || (state.unopenedChats && state.unopenedChats.length))
+        ? { except: state.restoredChats || [] } : null,
       // Window state, so the column arrives as it was: minimised columns go
       // back to the dock in the same order, and a maximised one stays so.
       minimizedIndex: col.minimized ? state.minimized.indexOf(id) : -1,
@@ -2886,7 +2887,11 @@ function applyTransferredColumns(projIdx, transfer) {
   var prevActive = activeProjectKey;
   activeProjectKey = project.path; // addColumn targets activeProjectKey
   var state = getOrCreateProjectState(project.path);
-  if (transfer.some(function (entry) { return entry.chatsUnopened; })) state.restoreFailed = true;
+  var kept = transfer.find(function (entry) { return entry.chatsUnopened; });
+  if (kept) {
+    state.restoreFailed = true;
+    state.restoredChats = kept.chatsUnopened.except;
+  }
 
   transfer.forEach(function (entry) {
     addColumn(entry.cmdArgs || [], null, {
@@ -4289,6 +4294,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   state.restoringLayout = true;
   state.restorePromise = loadSavedChats(projectPath).then(async function (blob) {
     state.restoreFailed = false;
+    state.restoredChats = [];
     state.unopenedChats = [];
     if (projectStates.get(key) !== state) return;
     var spawnArgs = buildSpawnArgs();
@@ -4389,22 +4395,11 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
       // to primary-workspace entries.
       for (var r = 0; r < blob.rows.length; r++) {
         var srow = blob.rows[r] || {};
-        var srowCols = Array.isArray(srow.columns) ? srow.columns : [];
         if (typeof srow.heightRatio === 'number' && isFinite(srow.heightRatio) && srow.heightRatio > 0) {
           rowHeightByIdx[r] = srow.heightRatio;
         }
-        for (var c = 0; c < srowCols.length; c++) {
-          var lcol = srowCols[c] || {};
-          if (!lcol.sessionId) continue;
-          var legacyEntry = {
-            rowIdx: r,
-            sessionId: lcol.sessionId,
-            title: lcol.title || null,
-            widthRatio: (typeof lcol.widthRatio === 'number' && isFinite(lcol.widthRatio) && lcol.widthRatio > 0) ? lcol.widthRatio : null
-          };
-          entries.push(legacyEntry);
-        }
       }
+      entries = legacyRowChats(blob.rows);
     } else if (slice && slice.length > 0) {
       // Synthesized shape OR personal/main flat list. Each entry may carry
       // rowIdx/widthRatio (synthesized) or be a bare string / {sessionId,title}
@@ -4607,6 +4602,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
     if (!state.restoringLayout) return; // everything was back before it went wrong
     // Some of what was saved isn't on screen, so the next save must keep it (see persistSessions).
     state.restoreFailed = true;
+    state.restoredChats = Array.from(state.columns ? state.columns.values() : []).map(savedChatId);
     showToast("Some of this project's saved chats couldn't be reopened. They're still saved: restart Claudes to try again.", { kind: 'error', duration: 15000 });
   }).finally(function () {
     state.restoringLayout = false;
@@ -7618,19 +7614,46 @@ function persistSessions(projectKey, workspaceId) {
     }
   }
 
+  if (state.restoreFailed) state.restoredChats = (state.restoredChats || []).concat(sessionData.map(savedChatId));
+
   return updateSavedChats(projectKey, function (blob) {
     // Deleted while this save was waiting its turn.
     if (workspaceId != null && !project.workspaces.some(function (w) { return w && w.id === workspaceId; })) return false;
     var saved = workspaceId == null ? blob : (blob.workspaces[workspaceId] || {});
-    var chats = sessionData.concat(unopenedChats(state, saved.sessions, sessionData));
+    var savedChats = workspaceId == null && Array.isArray(blob.rows) ? legacyRowChats(blob.rows) : saved.sessions;
+    var chats = sessionData.concat(unopenedChats(state, savedChats, sessionData));
     if (workspaceId == null) {
-      if (!state.unopenedChats.length) delete blob.rows; // the older format, which restoring would prefer
+      delete blob.rows; // the older format: its chats are in `chats` now, and restoring would prefer it
       blob.sessions = chats;
       blob.rowHeightRatios = rowHeightRatios;
     } else {
       blob.workspaces[workspaceId] = { sessions: chats, rowHeightRatios: rowHeightRatios };
     }
+  }).then(function (saved) {
+    if (saved || state.saveAgain) return saved;
+    state.saveAgain = setTimeout(function () {
+      state.saveAgain = null;
+      if (projectStates.get(stateKey(projectKey, workspaceId)) === state) persistSessions(projectKey, workspaceId);
+    }, 20000);
+    return false;
   });
+}
+
+// The oldest version 2 files hold rows of columns instead of a flat list of chats.
+function legacyRowChats(rows) {
+  var chats = [];
+  rows.forEach(function (row, r) {
+    (row && Array.isArray(row.columns) ? row.columns : []).forEach(function (col) {
+      if (!col || !col.sessionId) return;
+      chats.push({
+        rowIdx: r,
+        sessionId: col.sessionId,
+        title: col.title || null,
+        widthRatio: (typeof col.widthRatio === 'number' && isFinite(col.widthRatio) && col.widthRatio > 0) ? col.widthRatio : null
+      });
+    });
+  });
+  return chats;
 }
 
 function savedChatId(entry) {
@@ -7638,10 +7661,13 @@ function savedChatId(entry) {
 }
 
 // Saved chats that never made it onto the screen, to be written back beside the ones that did.
-// Worked out once, on the first save after a restore fails, so a chat closed later stays closed.
+// Worked out once, on the first save after a restore fails, so a chat closed later stays closed;
+// state.restoredChats covers any that came back and were closed before that save got through.
 function unopenedChats(state, saved, open) {
   if (state.restoreFailed) {
-    state.unopenedChats = (Array.isArray(saved) ? saved : []).filter(savedChatId);
+    state.unopenedChats = (Array.isArray(saved) ? saved : []).filter(function (entry) {
+      return savedChatId(entry) && (state.restoredChats || []).indexOf(savedChatId(entry)) === -1;
+    });
     state.restoreFailed = false;
   }
   var openIds = open.map(savedChatId);
@@ -7663,7 +7689,7 @@ function loadSavedChats(projectPath) {
 }
 
 // Every change to a project's saved chats goes through here, one at a time: load, change, save.
-// `change` edits the blob, or returns false to leave the file alone.
+// `change` edits the blob, or returns false to leave the file alone. Resolves to false if it failed.
 function updateSavedChats(projectKey, change) {
   var prev = persistChain.get(projectKey) || Promise.resolve();
   var next = prev.then(function () {
@@ -7676,8 +7702,9 @@ function updateSavedChats(projectKey, change) {
       if (change(blob) === false) return;
       return window.electronAPI.saveSessions(projectKey, blob);
     });
-  }).catch(function (err) {
+  }).then(function () { return true; }, function (err) {
     console.error('persistSessions failed:', err);
+    return false;
   });
   persistChain.set(projectKey, next);
   // Drop the entry once the tail of the chain resolves, so the Map doesn't
@@ -7885,8 +7912,8 @@ function migrateColumnToWorkspace(colId, targetWsId) {
   targetState.columns.set(colId, col);
   targetRow.columnIds.push(colId);
 
-  persistSessions(col.projectKey, sourceWsId);
-  persistSessions(col.projectKey, targetWsId);
+  // Saved where it's going before it's taken off where it was, so it's always in one of them.
+  persistSessions(col.projectKey, targetWsId).then(function () { return persistSessions(col.projectKey, sourceWsId); });
 
   setActiveWorkspace(projIdx, targetWsId, false);
   refitAll();

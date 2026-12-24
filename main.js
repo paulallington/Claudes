@@ -2968,8 +2968,10 @@ ipcMain.handle('sessions:load', (event, projectPath) => {
       flushPendingConfig(); // a project added a moment ago is only allowed once the config is written
       safeBase = assertInsideAllowedRoots(projectPath);
     }
-  } catch {
-    return { sessions: [], workspaces: {} }; // sessions:save refuses this folder too
+  } catch (err) {
+    // A project we do allow, so the config couldn't be read just now and may be by the next save.
+    if (authorizedProjectRoots.has(path.resolve(projectPath))) throw err;
+    return { sessions: [], workspaces: {} }; // sessions:save refuses this folder for the whole run
   }
   return readSessionsFile(path.join(safeBase, '.claudes', 'sessions.json'));
 });
