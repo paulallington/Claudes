@@ -8361,9 +8361,11 @@ function updateMinimizedChipActivity(id) {
 }
 
 // Asked for from outside with --open-chat=<id> (see lib/open-chat.js): show that chat's column,
-// wherever it is. Does nothing in a window that doesn't have it. Only a real click in Claudes
-// passes userFocus, so this never sets off a spoken reply.
+// wherever it is. Does nothing in a window that doesn't have it. It never saves the layout, and
+// never sets off a spoken reply: only a real click in Claudes passes userFocus, and clearing the
+// attended column stops the window's own focus catching one up.
 function openChatById(chatId) {
+  voiceAttentionColumnId = null;
   var id = window.OpenChat.findChatColumn(allColumns, chatId);
   if (id === null) return;
   var col = allColumns.get(id);
@@ -8381,7 +8383,7 @@ function openChatById(chatId) {
     }
   }
   if (maximizedColumnId != null && maximizedColumnId !== id) toggleMaximizeColumn(maximizedColumnId);
-  if (col.minimized) restoreMinimizedColumn(id);
+  if (col.minimized) restoreMinimizedColumn(id, { persist: false });
   col.element.scrollIntoView({ behavior: 'smooth' });
   setFocusedColumn(id);
 }
@@ -8449,7 +8451,7 @@ function minimizeColumn(id) {
   persistSessions(col.projectKey, col.workspaceId);
 }
 
-function restoreMinimizedColumn(id) {
+function restoreMinimizedColumn(id, opts) {
   var col = allColumns.get(id);
   if (!col || !col.minimized) return;
   var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
@@ -8508,7 +8510,7 @@ function restoreMinimizedColumn(id) {
 
   refitAll();
   setFocusedColumn(id);
-  persistSessions(col.projectKey, col.workspaceId);
+  if (!opts || opts.persist !== false) persistSessions(col.projectKey, col.workspaceId);
 }
 
 function killMinimizedColumn(id) {

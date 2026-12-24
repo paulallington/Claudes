@@ -10856,14 +10856,15 @@ if (!gotLock) {
 } else {
   if (!isDev) {
     app.on('second-instance', (_event, argv) => {
-      if (mainWindow) {
-        revealWindow(mainWindow);
-      }
       // --open-chat=<id>: every window is asked, because a popped-out project's columns live in
-      // its own window. The one that has the chat brings it forward; the others do nothing.
+      // its own window. The one that has the chat brings it forward. Asked before the main window
+      // comes forward, as its focus would otherwise read out a reply nobody clicked on.
       const chatId = parseOpenChat(argv);
       if (chatId) {
         BrowserWindow.getAllWindows().forEach((w) => { try { w.webContents.send('chat:open', chatId); } catch { /* closing */ } });
+      }
+      if (mainWindow) {
+        revealWindow(mainWindow);
       }
     });
   }

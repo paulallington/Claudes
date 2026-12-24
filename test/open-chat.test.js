@@ -57,13 +57,15 @@ function jump(setup) {
     setActiveWorkspace: say('switch'), closeAutomationPage: say('closePage'), toggleMaximizeColumn: say('unmaximise'),
     restoreMinimizedColumn: say('restore'), setFocusedColumn: say('focus')
   }, setup.world);
-  new Function(...Object.keys(world), body + '; openChatById(' + JSON.stringify(setup.id || ID) + ');')(...Object.values(world));
+  const run = new Function('voiceAttentionColumnId', ...Object.keys(world), body + '; openChatById(' + JSON.stringify(setup.id || ID) + '); return voiceAttentionColumnId;');
+  // Whatever happens, no window may go on to read out the chat the user was last in when it comes forward.
+  assert.equal(run(9, ...Object.values(world)), null);
   return did;
 }
 
 test('jump: switches project, clears whatever hides the column, then focuses it without speaking', () => {
   assert.deepEqual(jump({ col: { minimized: true, workspaceId: 'w' }, world: { maximizedColumnId: 3 } }),
-    [['switch', 1, 'w', false], ['unmaximise', 3], ['restore', 7], ['scroll'], ['focus', 7]]);
+    [['switch', 1, 'w', false], ['unmaximise', 3], ['restore', 7, { persist: false }], ['scroll'], ['focus', 7]]);
 });
 
 test('jump: stays put when that workspace is already showing', () => {
@@ -75,6 +77,20 @@ test('jump: a popped-out project comes forward in its own window', () => {
   assert.deepEqual(jump({ world: { popoutMode: true } }), [['popout', 'beta'], ['scroll'], ['focus', 7]]);
 });
 
+test('jump: every window hears about the chat before the main one comes forward, or it could speak first', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const handler = main.slice(main.indexOf("app.on('second-instance'")).slice(0, 1100);
+  assert.ok(handler.indexOf("send('chat:open'") > 0);
+  assert.ok(handler.indexOf("send('chat:open'") < handler.indexOf('revealWindow(mainWindow)'));
+});
+
+test('jump: a restore it asks for is not saved', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
+  const from = source.indexOf('function restoreMinimizedColumn(');
+  const body = source.slice(from, from + source.slice(from).search(/\r?\n}/));
+  assert.match(body, /if \(!opts \|\| opts\.persist !== false\) persistSessions\(/);
+});
+
 test('jump: nothing happens for a chat that is not here', () => {
   assert.deepEqual(jump({ id: 'not-open-here' }), []);
 });
@@ -83,8 +99,8 @@ test('wired up: second launch reveals the window, every window is asked, and the
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   const main = read('main.js');
   const at = main.indexOf("app.on('second-instance'");
-  const handler = main.slice(at, at + 900);
-  assert.match(handler, /revealWindow\(mainWindow\)[\s\S]*parseOpenChat\(argv\)[\s\S]*'chat:open'/);
+  const handler = main.slice(at, at + 1100);
+  assert.match(handler, /parseOpenChat\(argv\)[\s\S]*'chat:open'[\s\S]*revealWindow\(mainWindow\)/);
   assert.match(read('preload.js'), /onOpenChat: \(cb\) => ipcRenderer\.on\('chat:open'/);
   assert.match(read('renderer.js'), /onOpenChat\(openChatById\)/);
   assert.match(read('index.html'), /lib\/open-chat\.js/);
