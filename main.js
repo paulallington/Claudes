@@ -1150,6 +1150,13 @@ function shareResult(automation, run) {
   } catch (err) { console.error('[desktop-results]', err && err.message); }
 }
 
+function shareManagerResult(automation, parsed) {
+  if (!automation || !automation.manager) return;
+  const failed = automation.manager.lastRunStatus === 'error'; // the rest are 'resolved', 'acted' and 'escalated'
+  shareResult(automation, { agent: 'Manager', status: failed ? 'error' : 'completed', summary: parsed.summary, needsYou: parsed.needsHuman,
+    items: parsed.needsHuman && parsed.humanContext ? [parsed.humanContext] : [], error: 'Manager stopped early', finishedAt: new Date().toISOString() });
+}
+
 function ensureAgentRunsDir(automationId, agentId) {
   const dir = path.join(AUTOMATIONS_RUNS_DIR, automationId, agentId);
   if (!fs.existsSync(dir)) {
@@ -10525,6 +10532,7 @@ async function runManager(automationId) {
     if (mainWindow) mainWindow.webContents.send('automations:manager-output', { automationId, chunk: chunk.toString() });
   });
 
+  let startFailed = false; // 'close' comes after 'error' too
   child.on('close', (exitCode) => {
     runningManagers.delete(automationId);
     managerLiveOutputBuffers.delete(automationId);
@@ -10610,7 +10618,7 @@ async function runManager(automationId) {
       writeAutomations(finalData);
     }
 
-    if (finalAuto) shareResult(finalAuto, { agent: 'Manager', status: finalAuto.manager.lastRunStatus, summary: parsed.summary, needsYou: parsed.needsHuman, items: parsed.needsHuman && parsed.humanContext ? [parsed.humanContext] : [], error: finalAuto.manager.lastRunStatus, finishedAt: new Date().toISOString() });
+    if (!startFailed) shareManagerResult(finalAuto, parsed);
 
     // Notify renderer
     if (mainWindow) {
@@ -10632,6 +10640,7 @@ async function runManager(automationId) {
   });
 
   child.on('error', (err) => {
+    startFailed = true;
     runningManagers.delete(automationId);
     forgetBackgroundSession(child);
     if (mcpConfigPath) try { fs.unlinkSync(mcpConfigPath); } catch { /* ignore */ }
@@ -10872,6 +10881,7 @@ const REQUESTS_DIR = path.join(CONFIG_DIR, 'requests');
 const newChatsAsked = new Map(); // id -> { sender, answer }, until the window says how it went
 
 async function startNewChat(id) {
+  if (newChatsAsked.has(id)) return; // already on its way
   const file = path.join(REQUESTS_DIR, id + '.json');
   let why;
   try {
@@ -10887,10 +10897,14 @@ async function startNewChat(id) {
       else if (!win || win.isDestroyed()) why = "That project's window is not open.";
       else {
         why = await new Promise((resolve) => {
-          const late = setTimeout(() => resolve('Claudes took too long to open the chat. It may still appear.'), 60000);
-          newChatsAsked.set(id, { sender: win.webContents, answer: (w) => { clearTimeout(late); resolve(w); } });
+          const contents = win.webContents;
+          const closed = () => answer('The window was closed before the chat opened.');
+          const answer = (w) => { clearTimeout(late); contents.removeListener('destroyed', closed); resolve(w); };
+          const late = setTimeout(() => answer('Claudes took too long to open the chat. It may still appear.'), 60000);
+          contents.once('destroyed', closed);
+          newChatsAsked.set(id, { sender: contents, answer });
           revealWindow(win);
-          win.webContents.send('chat:new', { id, projectPath: asked.project.path, message: asked.message });
+          contents.send('chat:new', { id, projectPath: asked.project.path, message: asked.message });
         });
       }
     }

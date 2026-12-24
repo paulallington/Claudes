@@ -26,18 +26,31 @@ test('it says when a run needs a person: something found, a failure, or a manage
   assert.equal(needs({ items: [{}, null] }).needsYou, false);
 });
 
+test('what a manager did well is not a failure', () => {
+  const written = (status, more) => share({ id: 'a', name: 'x', shareResults: true, manager: { lastRunStatus: status } }, false, 'Manager', more)[0].results[0];
+  for (const ok of ['resolved', 'acted']) assert.deepEqual([written(ok).needsYou, written(ok).status, written(ok).error], [false, 'completed', null], ok);
+  assert.deepEqual([written('escalated', { needsHuman: true, humanContext: 'Look at this' }).needsYou, [...written('escalated', { needsHuman: true, humanContext: 'Look at this' }).items]], [true, ['Look at this']]);
+  assert.deepEqual([written('error').needsYou, written('error').status, written('error').error], [true, 'error', 'Manager stopped early']);
+  assert.equal(share({ id: 'a', name: 'x', shareResults: true }, false, 'Manager').length, 0);
+  const run = cut(read('main.js'), 'async function runManager(', '\nconst pipelineCompleteTimers');
+  assert.match(run, /child\.on\('close'[\s\S]*if \(!startFailed\) shareManagerResult\(finalAuto, parsed\);/);
+  assert.match(run, /child\.on\('error'[^\n]*\n\s*startFailed = true;/); // 'close' comes after it
+});
+
 test('long text is cut short', () => {
   const r = addDesktopResult(null, run({ summary: 'x'.repeat(9000), items: Array(40).fill('y'.repeat(900)) })).results[0];
   assert.deepEqual([r.summary.length, r.items.length, r.items[0].length], [2000, 20, 300]);
 });
 
 // The real shareResult from main.js.
-function share(automation, broken) {
+function share(automation, broken, manager, more) {
   const written = [];
   const ctx = { addDesktopResult, DESKTOP_RESULTS_FILE: 'file', console: { error() {} }, ensureConfigDir() {},
     readJsonWithRecovery: () => { if (broken) throw Error('locked'); return { data: null }; }, atomicWriteJson: (f, d) => written.push(d) };
   vm.runInNewContext(cut(read('main.js'), 'function shareResult(', '\n}'), ctx);
-  ctx.shareResult(automation, { agent: 'Checker', status: 'completed', finishedAt: 'now', items: [] });
+  vm.runInNewContext(cut(read('main.js'), 'function shareManagerResult(', '\n}'), ctx);
+  if (manager) ctx.shareManagerResult(automation, { summary: 'Done', ...more });
+  else ctx.shareResult(automation, { agent: 'Checker', status: 'completed', finishedAt: 'now', items: [] });
   return written;
 }
 

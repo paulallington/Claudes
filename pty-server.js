@@ -383,6 +383,15 @@ function findClaude() {
 }
 
 let CLAUDE_PATH = findClaude();
+// A message for Claude Code's box, for the user to read and send (--new-chat). Returns null if this
+// Claude can't be given one: on Windows a batch file goes through cmd.exe, which would run
+// whatever follows an & in the message, so only a real program gets it.
+function withPrefill(args, prefill, cmd, exe) {
+  if (cmd || typeof prefill !== 'string' || !prefill || prefill.length > 4000) return null;
+  if (process.platform === 'win32' && !/\.exe$/i.test(exe)) return null;
+  return args.concat('--prefill=' + prefill);
+}
+
 function claudePath() {
   if (!CLAUDE_FOUND) CLAUDE_PATH = findClaude();
   return CLAUDE_PATH;
@@ -557,7 +566,7 @@ function handleConnection(ws, req) {
       // in case useConptyDll doesn't fully eliminate it.
       const now = Date.now();
       if (p._lastDataAt && now - p._lastDataAt > 30000) {
-        breadcrumb('data-after-idle', { id, idleMs: now - p._lastDataAt, bytes: Buffer.byteLength(data, 'utf8'), head: String(data).replace(/[\x00-\x1f\x7f]/g, '.').slice(0, 24) });
+        breadcrumb('data-after-idle', { id, idleMs: now - p._lastDataAt, bytes: Buffer.byteLength(data, 'utf8'), head: p._prefilled ? undefined : String(data).replace(/[\x00-\x1f\x7f]/g, '.').slice(0, 24) });
       }
       p._lastDataAt = now;
       if (ws.readyState === 1 /* OPEN */) {
@@ -618,7 +627,7 @@ function handleConnection(ws, req) {
 
     switch (msg.type) {
       case 'create': {
-        const { id, cols, rows, cwd, args, cmd, env, spawnTicket } = msg;
+        const { id, cols, rows, cwd, args, cmd, env, spawnTicket, prefill } = msg;
 
         // Window-local id counters can collide across windows. Replacing a live
         // pty would cross-wire write/kill into another window's session, so refuse.
@@ -705,6 +714,8 @@ function handleConnection(ws, req) {
           spawnCmd = process.execPath;
           spawnArgs = [entrypoint, ...spawnArgs];
         }
+        const prefilled = prefill ? withPrefill(argList, prefill, cmd, spawnCmd) : null;
+        if (prefilled) spawnArgs = prefilled;
         try {
           p = pty.spawn(spawnCmd, spawnArgs, ptyOpts);
         } catch (err) {
@@ -737,7 +748,9 @@ function handleConnection(ws, req) {
         ptyOwners.set(id, ws);
         p._createdAt = Date.now();
         breadcrumb('spawned', { id, pid: p.pid });
+        p._prefilled = !!prefilled;
         attachPty(id, p);
+        if (prefill) { try { ws.send(JSON.stringify({ type: 'prefill', id, ok: !!prefilled })); } catch { /* ws closed */ } }
         break;
       }
 

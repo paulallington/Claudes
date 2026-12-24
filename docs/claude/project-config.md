@@ -64,6 +64,9 @@ Detected by scanning `~/.claude/projects/<path-key>/` for `.jsonl` files.
   (`lib/new-chat.js`, `startNewChat` in main.js, `openNewChat` in renderer.js). The request is
   `~/.claudes/requests/<id>.json`, `{ project, message }`; it's used once and answered in
   `<id>.done.json`. It can't choose a model, folder, permission mode or flag, and characters that
-  can't be seen are taken out. A popped-out project gets it in its own window.
+  can't be seen are taken out. A popped-out project gets it in its own window. The message goes to
+  pty-server.js as `prefill`, never as an argument: `withPrefill` refuses it on Windows unless Claude is an
+  `.exe`, because a batch file goes through cmd.exe, which runs whatever follows an `&`. The answer
+  waits until Claude has started with it.
 - `desktop-results.json` holds the last 50 results of automations with "Share results with my
   desktop" ticked (`shareResults`, off by default; `lib/desktop-results.js`).

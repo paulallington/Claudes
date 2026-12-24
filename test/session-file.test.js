@@ -278,6 +278,22 @@ for (const moved of [true, false]) {
   });
 }
 
+test('a chat moved while the file is locked stays moved when the first project is looked at again', async () => {
+  const it = app({ version: 2, sessions: [{ sessionId: 'one' }], workspaces: { w: { sessions: [{ sessionId: 'three' }] } } });
+  await it.restore();
+  it.open('three', 'project::w');
+  it.close(1);
+  it.open('one', 'project::w');
+  it.failSaves = [true, true];
+  await Promise.all([it.persist('w'), it.persist()]);
+  for (const again of [1, 2]) { it.locked = again; await it.restore(); }
+  it.locked = false;
+  it.open('new');
+  await it.persist();
+  await settle();
+  assert.deepEqual([it.saved(), it.saved('w')], [['new'], ['three', 'one']]);
+});
+
 test('a restore waits its turn, so a save finishing meanwhile cannot leave it with old chats', async () => {
   const it = app({ version: 2, sessions: [{ sessionId: 'moved' }], workspaces: { w: { sessions: [{ sessionId: 'three' }] } } });
   await it.restore();

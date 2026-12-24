@@ -1305,7 +1305,10 @@ function connectWS() {
       } else {
         handleColumnData(msg.id, msg.data);
       }
+    } else if (msg.type === 'prefill') {
+      prefillAnswer(msg.id, msg.ok === true);
     } else if (msg.type === 'exit') {
+      prefillAnswer(msg.id, null);
       var col2 = allColumns.get(msg.id);
       if (col2 && !col2.codexRetryThreadId) {
         // Endpoint failover: if this is a Claude column that died early with a
@@ -1329,6 +1332,7 @@ function connectWS() {
         if (col2.cmd) setTimeout(refreshRunConfigs, 300);
       }
     } else if (msg.type === 'create-refused') {
+      prefillAnswer(msg.id, null);
       // sameOwner: this column is already attached to its live pty on this socket
       // (a deferred respawn racing a wake-up reattach sent a duplicate create).
       // Otherwise the id belongs to another window's pty: drop the column without
@@ -4618,9 +4622,14 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
     console.error('Could not restore workspace sessions', error);
     if (!state.restoringLayout) return; // everything was back before it went wrong
     // Some of what was saved isn't on screen, so the next save must keep it (see persistSessions).
+    var goneBefore = state.restoreFailed ? state.restoredChats || [] : []; // still set if this read failed too
     state.restoreFailed = true;
-    state.restoredChats = Array.from(state.columns ? state.columns.values() : []).map(savedChatId).concat(state.closedChats || []);
-    // Worked out from what was read, not from the file later: that may still be waiting for a save.
+    state.restoredChats = goneBefore.concat(Array.from(state.columns ? state.columns.values() : []).map(savedChatId), state.closedChats || []);
+    // Worked out from what was read, or from a save that's still waiting. Not from the file later: that
+    // may be out of date.
+    var waiting = !savedHere && unsavedChats.get(projectPath);
+    waiting = waiting && waiting.get(workspaceId == null ? null : workspaceId);
+    if (waiting && waiting.state === state) savedHere = waiting.chats;
     if (savedHere) unopenedChats(state, savedHere, []);
     state.restoringLayout = false;
     // Saves were off until now, so a chat closed in the meantime hasn't been taken out of the file.
@@ -6232,7 +6241,7 @@ function addColumn(args, targetRow, opts) {
 
     vlog('spawn', { colId: id, cwd: cwd, cmd: sendMsg.cmd || 'claude', args: sendMsg.args });
     // Text to put in the message box, for the user to read and send. Only this once: it isn't kept or logged.
-    if (opts.prefill && !cmd) sendMsg.args = sendMsg.args.concat('--prefill=' + opts.prefill);
+    if (opts.prefill && !cmd) sendMsg.prefill = opts.prefill;
     gatedWsSend(sendMsg);
 
     var isResume = claudeArgs.indexOf('--resume') !== -1;
@@ -7647,7 +7656,7 @@ function persistSessions(projectKey, workspaceId) {
   var kept = state.restoreFailed ? null : unopenedChats(state, null, sessionData);
   var waiting = unsavedChats.get(projectKey);
   if (!waiting) unsavedChats.set(projectKey, waiting = new Map());
-  waiting.set(workspaceId == null ? null : workspaceId, { state: state, write: function (blob) {
+  waiting.set(workspaceId == null ? null : workspaceId, { state: state, chats: kept && sessionData.concat(kept), write: function (blob) {
     // Deleted while this save was waiting its turn.
     if (workspaceId != null && !project.workspaces.some(function (w) { return w && w.id === workspaceId; })) return false;
     var saved = workspaceId == null ? blob : (blob.workspaces[workspaceId] || {});
@@ -8558,6 +8567,24 @@ if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOp
 
 // Asked for from outside with --new-chat=<id> (see lib/new-chat.js): a new Claude chat in that project,
 // started as the Spawn button would, with the message typed in and not sent.
+var prefillsAsked = new Map();
+// What went wrong, or null once Claude has started in this column with the message in its box.
+function prefilled(id) {
+  return new Promise(function (resolve) {
+    var late = setTimeout(function () { prefillAnswer(id, null); }, 40000);
+    prefillsAsked.set(id, function (ok) {
+      clearTimeout(late);
+      prefillsAsked.delete(id);
+      resolve(ok ? null : ok === false ? "The chat is open, but this copy of Claude Code can't have a message typed in for it." : 'The chat was opened, but Claude did not start.');
+    });
+  });
+}
+function prefillAnswer(id, ok) {
+  var answer = prefillsAsked.get(id);
+  if (answer) answer(ok);
+}
+// --- End of prefills
+
 async function openNewChat(request) {
   voiceAttentionColumnId = null;
   var why = null;
@@ -8570,10 +8597,15 @@ async function openNewChat(request) {
     } else {
       var state = getActiveState();
       if (state.restorePromise) await state.restorePromise;
-      var before = state.columns.size;
-      if (maximizedColumnId != null) toggleMaximizeColumn(maximizedColumnId);
-      await spawnFromOptions(null, 'claude', null, request.message);
-      if (state.columns.size <= before) why = 'The chat could not be started.';
+      if (activeProjectKey !== path || getActiveState() !== state) {
+        why = 'Another project was opened before the chat could start.';
+      } else {
+        var before = Array.from(state.columns.keys());
+        if (maximizedColumnId != null) toggleMaximizeColumn(maximizedColumnId);
+        await spawnFromOptions(null, 'claude', null, request.message);
+        var added = Array.from(state.columns.keys()).filter(function (id) { return before.indexOf(id) === -1; });
+        why = added.length ? await prefilled(added[added.length - 1]) : 'The chat could not be started.';
+      }
     }
   } catch (e) {
     console.error('Could not open the new chat', e);

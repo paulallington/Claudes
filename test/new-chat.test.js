@@ -33,6 +33,13 @@ test('a message is refused if it is empty, too long, or a command', () => {
 
 test('nothing that cannot be seen reaches the message box', () => {
   assert.equal(readNewChat(ask(PROJECTS[0].path, 'Look\u202e at\u200b "this"\x1b[2J & that\r\n- café £5 \u{e0041}ok'), PROJECTS).message, 'Look at "this"[2J & that\n- café £5 ok');
+  const message = (m) => readNewChat(ask(PROJECTS[0].path, m), PROJECTS);
+  for (const m of ['\u034f', '\u3164', '\u2800', '\ufe00\ufe01', '\u{1d173}', '\ud800']) {
+    assert.match(message(m).why || '', /empty/, escape(m));
+    assert.equal(message('a' + m + 'b').message.replace(' ', ''), 'ab', escape(m));
+  }
+  // Nor can it be pushed out of sight by a gap.
+  assert.equal(message('top' + '\n'.repeat(500) + 'x' + '\u00a0 '.repeat(500) + 'y\n \n \n \nz').message, 'top\n\nx' + ' '.repeat(8) + 'y\n\nz');
 });
 
 // The real startNewChat from main.js.
@@ -41,14 +48,16 @@ async function start(request, setup = {}) {
   try {
     if (request !== null) fs.writeFileSync(path.join(dir, ID + '.json'), request);
     const did = [];
-    const win = (name) => ({ name, isDestroyed: () => false, webContents: { send: (channel, r) => { did.push([name, channel, r.projectPath, r.message]); if (setup.answer !== false) setImmediate(() => ctx.newChatAnswered({ sender: ctx.wins[setup.liar || name].webContents }, { id: r.id, why: setup.answer || null })); } } });
+    const win = (name) => ({ name, isDestroyed: () => false, webContents: { once: (e, f) => { ctx.gone = f; }, removeListener: () => { ctx.gone = null; }, send: (channel, r) => { did.push([name, channel, r.projectPath, r.message]); if (setup.answer !== false) setImmediate(() => ctx.newChatAnswered({ sender: ctx.wins[setup.liar || name].webContents }, { id: r.id, why: setup.answer || null })); } } });
     const ctx = { path, fs, setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 30)), clearTimeout, Promise, Map, Date, JSON, console, readNewChat, REQUESTS_DIR: dir, readConfig: () => ({ projects: PROJECTS }),
       mainWindow: null, popoutWindows: new Map(), revealWindow: (w) => did.push(['reveal', w.name]), wins: {} };
     ctx.mainWindow = ctx.wins.main = win('main');
     ctx.wins.beta = win('beta');
     if (!setup.betaClosed) ctx.popoutWindows.set(PROJECTS[1].path, ctx.wins.beta);
     vm.runInNewContext(cut(read('main.js'), 'const newChatsAsked', '\n// --- End of new chats'), ctx);
-    await ctx.startNewChat(ID);
+    const started = ctx.startNewChat(ID);
+    if (setup.meanwhile) await setup.meanwhile(ctx);
+    await started;
     const left = fs.readdirSync(dir);
     return { did, left, done: left.includes(ID + '.done.json') ? JSON.parse(fs.readFileSync(path.join(dir, ID + '.done.json'), 'utf8')) : null };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -78,14 +87,27 @@ test('a refusal, a window that says no and one that never answers are all report
   assert.equal((await start(ask(PROJECTS[0].path, 'a'.repeat(70000)))).done.ok, false);
 });
 
+test('asking twice for the same chat does not lose the answer to the first', async () => {
+  const r = await start(ask(PROJECTS[0].path, 'Hello'), { meanwhile: (ctx) => ctx.startNewChat(ID) });
+  assert.deepEqual([r.done, r.did.length], [{ ok: true }, 2]);
+});
+
+test('a window that closes before answering is reported at once', async () => {
+  let took;
+  const r = await start(ask(PROJECTS[1].path, 'Hello'), { answer: false, meanwhile: (ctx) => { took = Date.now(); ctx.gone(); } });
+  assert.match(r.done.why, /closed/);
+  assert.ok(Date.now() - took < 25);
+});
+
 // The real openNewChat from renderer.js.
 async function open(setup = {}) {
   const did = [], answers = [];
-  const state = { columns: new Map(), restorePromise: setup.restore || null };
+  const state = { columns: new Map([[7, {}]]), restorePromise: setup.leaves ? Promise.resolve().then(() => { ctx.left = true; }) : null };
   const ctx = { config: { activeProjectIndex: setup.at || 0, projects: PROJECTS }, popoutMode: !!setup.popout, popoutProjectKey: setup.popout, activeProjectKey: PROJECTS[setup.at || 0].path, maximizedColumnId: setup.max || null, voiceAttentionColumnId: 4, console: { error() {} },
     setActiveProject: async (i, startup, intent) => { did.push(['switch', i, intent]); if (!setup.stuck) ctx.activeProjectKey = PROJECTS[i].path; },
-    getActiveState: () => state, toggleMaximizeColumn: (n) => did.push(['unmaximise', n]),
-    spawnFromOptions: async (row, agent, restore, message) => { did.push(['spawn', agent, message]); if (!setup.fails) state.columns.set(1, {}); },
+    getActiveState: () => (setup.leaves && ctx.left ? { columns: new Map() } : state), toggleMaximizeColumn: (n) => did.push(['unmaximise', n]),
+    spawnFromOptions: async (row, agent, restore, message) => { did.push(['spawn', agent, message]); if (!setup.fails) state.columns.set(8, {}); },
+    prefilled: async (id) => { did.push(['wait', id]); return setup.typed || null; },
     window: { electronAPI: { newChatDone: (r) => answers.push(r) } } };
   vm.runInNewContext(cut(read('renderer.js'), 'async function openNewChat(', '\n}'), ctx);
   await ctx.openNewChat({ id: ID, projectPath: setup.path || PROJECTS[1].path, message: 'Hello' });
@@ -95,13 +117,14 @@ async function open(setup = {}) {
 }
 
 test('it switches to the project without a spare chat, then spawns Claude with the message', async () => {
-  assert.deepEqual(await open({ max: 9 }), { did: [['switch', 1, 'spawn'], ['unmaximise', 9], ['spawn', 'claude', 'Hello']], why: null });
-  assert.deepEqual((await open({ at: 1 })).did, [['spawn', 'claude', 'Hello']]);
-  assert.deepEqual((await open({ popout: PROJECTS[1].path, at: 1 })).did, [['spawn', 'claude', 'Hello']]);
+  assert.deepEqual(await open({ max: 9 }), { did: [['switch', 1, 'spawn'], ['unmaximise', 9], ['spawn', 'claude', 'Hello'], ['wait', 8]], why: null });
+  assert.deepEqual((await open({ at: 1 })).did, [['spawn', 'claude', 'Hello'], ['wait', 8]]);
+  assert.equal((await open({ typed: 'Claude did not start.' })).why, 'Claude did not start.');
+  assert.deepEqual((await open({ popout: PROJECTS[1].path, at: 1 })).did, [['spawn', 'claude', 'Hello'], ['wait', 8]]);
 });
 
 test('it never opens in a different project from the one asked for', async () => {
-  for (const setup of [{ stuck: true }, { path: 'D:/gone' }, { popout: PROJECTS[0].path }, { fails: true }]) {
+  for (const setup of [{ stuck: true }, { leaves: true }, { leaves: true, at: 1 }, { path: 'D:/gone' }, { popout: PROJECTS[0].path }, { fails: true }]) {
     const r = await open(setup);
     assert.ok(r.why, JSON.stringify(setup));
     if (!setup.fails) assert.equal(r.did.some((d) => d[0] === 'spawn'), false);
@@ -110,12 +133,42 @@ test('it never opens in a different project from the one asked for', async () =>
 
 test('the message goes to Claude Code as text to review, and is never kept, logged or sent again', () => {
   const renderer = read('renderer.js');
-  const wire = "if (opts.prefill && !cmd) sendMsg.args = sendMsg.args.concat('--prefill=' + opts.prefill);";
+  const wire = 'if (opts.prefill && !cmd) sendMsg.prefill = opts.prefill;';
   const at = renderer.indexOf(wire);
   assert.ok(at > renderer.indexOf("vlog('spawn', { colId: id, cwd: cwd"));
   assert.ok(renderer.slice(at + wire.length).trimStart().startsWith('gatedWsSend(sendMsg);'));
-  assert.equal(renderer.split('--prefill').length, 2); // nothing else uses it, so a respawn can't repeat it
+  assert.equal(renderer.split(/[pP]refill = /).length, 3); // set on the way in and on the wire: a respawn can't repeat it
+  assert.equal(renderer.includes('--prefill'), false); // only the terminal server makes it an argument
   assert.match(cut(renderer, 'async function spawnFromOptions(', '\n}'), /if \(message\) extra\.prefill = message;/);
+});
+
+// The real withPrefill from pty-server.js.
+test('Windows never gets the message through a batch file, which would run what follows an &', () => {
+  const ctx = { process: { platform: 'win32' } };
+  const server = read('pty-server.js');
+  vm.runInNewContext(cut(server, 'function withPrefill(', '\n}'), ctx);
+  const args = (exe, prefill, cmd) => { const r = ctx.withPrefill(['--x'], prefill, cmd, exe); return r && Array.from(r); };
+  assert.deepEqual(args('C:/bin/claude.EXE', 'R&D'), ['--x', '--prefill=R&D']);
+  for (const exe of ['C:/npm/claude.cmd', 'C:/npm/claude.bat', 'C:/npm/claude', 'claude', 'C:/x.exe/claude.cmd', '']) assert.equal(args(exe, 'R&D'), null, exe);
+  for (const bad of ['', null, undefined, 7, ['x'], 'a'.repeat(4001)]) assert.equal(args('C:/bin/claude.exe', bad), null);
+  assert.equal(args('C:/bin/claude.exe', 'R&D', 'codex'), null);
+  ctx.process.platform = 'linux';
+  assert.deepEqual(args('/usr/bin/claude', 'R&D'), ['--x', '--prefill=R&D']);
+  // Said either way, and what's on that screen stays out of the log.
+  assert.match(server, /type: 'prefill', id, ok: /);
+  assert.match(server, /head: p\._prefilled \? undefined : /);
+});
+
+// The real prefilled and prefillAnswer from renderer.js.
+test('a chat counts as open only once Claude has started with the message', async () => {
+  const ctx = { setTimeout: (f) => setTimeout(f, 20), clearTimeout, Promise, Map };
+  vm.runInNewContext(cut(read('renderer.js'), 'var prefillsAsked', '\n// --- End of prefills'), ctx);
+  const ask = (id, ...said) => { const p = ctx.prefilled(id); said.forEach((s) => ctx.prefillAnswer(...s)); return p; };
+  assert.equal(await ask(1, [2, false], [1, true]), null);
+  assert.match(await ask(1, [1, false]), /typed in/);
+  assert.match(await ask(1, [1, null]), /did not start/);
+  assert.match(await ask(1), /did not start/);
+  assert.match(read('renderer.js'), /msg\.type === 'exit'\) \{\n\s*prefillAnswer\(msg\.id, null\);/);
 });
 
 test('wired up: a second launch asks for it before anything else happens, and windows hear and answer', () => {
