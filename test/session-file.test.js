@@ -72,6 +72,14 @@ test('a damaged file that cannot be moved aside is an error', async (t) => {
   assert.equal(fs.readFileSync(file, 'utf8'), '{"sess');
 });
 
+test('a damaged file is left alone when .claudes leads out of the project', async (t) => {
+  const { dir: outside, file } = folder(t, '{"sess');
+  const project = folder(t).dir;
+  fs.symlinkSync(outside, path.join(project, '.claudes'), 'junction');
+  await assert.rejects(readSessionsFile(path.join(project, '.claudes', 'sessions.json'), { wait }), /outside the project/);
+  assert.deepEqual([fs.readdirSync(outside), fs.readFileSync(file, 'utf8')], [['sessions.json'], '{"sess']);
+});
+
 test('a file caught half written is read again before it is called damaged', async (t) => {
   const { file, dir } = folder(t, JSON.stringify(SAVED));
   let tries = 0;
@@ -114,21 +122,26 @@ function app(disk) {
     // what the real removeColumn touches besides the saved chats
     diffSlotIndex: new Map(), activityTimers: new Map(), pendingEchoAt: {}, codexWatchCounts: new Map(), maximizedColumnId: null, lastFocusedColumnId: null, outputBatcher: null, clearTimeout,
     ...Object.fromEntries(['dismissCodexBadgeDetailsForColumn', 'stopSessionSync', 'stopContextMeterPoll', 'wsSend', 'releaseWebglForColumn', 'setFocusedColumn', 'refitAll', 'saveColumnCounts', 'updateProjectBadges', 'updateSidebarActivity'].map((f) => [f, () => {}])),
+    projectsNeedingAttention: new Set(), setActiveWorkspace() {}, saveConfig() {}, renderProjectList() {},
+    collectColumnTransfer: async (s) => Array.from(s.columns.values()), disposeColumnLocalOnly() {}, activeProjectKey: null,
     config: { projects: [{ path: 'project', workspaces: [{ id: 'w' }] }] }, buildSpawnArgs: () => [],
     addColumn(args) { if (it.beforeAdd) it.beforeAdd(args); if (args && args === it.failOn) throw new Error('no terminal'); show(it.states.get('project'), args); },
     addRowToProject(s) { const row = { columnIds: [], el: { getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; },
     rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a, applyLayoutRatios() {}, removeRowIfEmpty() {},
     showToast: (m) => it.toasts.push(m), console: { error: (...a) => it.errors.push(a), warn() {} },
     window: { SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
+      popOutProject: async () => { it.poppedOut = true; }, popoutSetTransfer: async () => {},
       loadSessions: async () => { if (it.locked) throw locked(); const seen = JSON.parse(JSON.stringify(it.disk)); if (it.slowRead) { it.slowRead = false; await new Promise((r) => setTimeout(r, 3)); } return seen; },
       saveSessions: async (p, blob) => { if (it.failSaves && it.failSaves.shift()) throw locked(); it.saves++; it.disk = JSON.parse(JSON.stringify(blob)); }
     } }
   };
+  ctx.ensureCodexCatalog = async () => {}; ctx.codexRestoreModels = () => []; ctx.window.CodexSpawn = { buildCodexRestore: () => ({ opts: {} }), codexColumnIntent: () => ({ kind: 'codex', codexModel: 'new' }) };
+  ctx.spawnCodexColumn = async () => { show(it.states.get('project'), null); };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
-  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject('), ctx);
+  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\n// A fresh claim'), ctx);
   return Object.assign(it, {
     restore: () => ctx.restoreSessions('project', null), persist: (w = null) => ctx.persistSessions('project', w),
-    remove: (n) => ctx.removeColumn(n), open: (id, key = 'project') => { if (!it.states.has(key)) it.states.set(key, newState()); return show(it.states.get(key), id); },
+    deleteWorkspace: () => ctx.deleteWorkspace(0, 'w'), popOut: () => ctx.prepareAndPopOut('project'), remove: (n) => ctx.removeColumn(n), open: (id, key = 'project') => { if (!it.states.has(key)) it.states.set(key, newState()); return show(it.states.get(key), id); },
     close: (n, key = 'project') => { const s = it.states.get(key); s.columns.delete(n); s.rows[0].columnIds.splice(s.rows[0].columnIds.indexOf(n), 1); },
     saved: (w) => (w ? it.disk.workspaces[w] : it.disk).sessions.map((s) => s.sessionId || s)
   });
@@ -292,6 +305,71 @@ test('a chat moved while the file is locked stays moved when the first project i
   await it.persist();
   await settle();
   assert.deepEqual([it.saved(), it.saved('w')], [['new'], ['three', 'one']]);
+});
+
+test('deleting a workspace while a move out of it is still unsaved keeps the chat', async () => {
+  const it = app({ version: 2, sessions: [], workspaces: { w: { sessions: [{ sessionId: 'moved' }] } } });
+  await it.restore();
+  const n = it.open('moved', 'project::w');
+  it.close(n, 'project::w');
+  it.open('moved');
+  it.failSaves = [true, true];
+  await Promise.all([it.persist('w'), it.persist()]);
+  it.deleteWorkspace(); // and Claudes is closed before the retry
+  await settle();
+  assert.deepEqual([it.saved(), it.disk.workspaces], [['moved'], {}]);
+});
+
+test('a move that was read but not written stays a move when the next read fails', async () => {
+  const it = app({ version: 2, sessions: [{ sessionId: 'one' }], workspaces: { w: { sessions: [{ sessionId: 'three' }] } } });
+  it.locked = true;
+  await it.restore();
+  const n = it.open('one');
+  await it.persist();
+  it.locked = false;
+  it.open('three', 'project::w');
+  it.close(n);
+  it.open('one', 'project::w');
+  it.failSaves = [true, true];
+  await Promise.all([it.persist('w'), it.persist()]);
+  it.locked = true;
+  await it.restore();
+  it.locked = false;
+  it.open('new');
+  await it.persist();
+  await settle();
+  assert.deepEqual([it.saved(), it.saved('w')], [['new'], ['three', 'one']]);
+});
+
+test('a saved Codex chat with no thread yet is kept with the rest, once', async () => {
+  const codex = { kind: 'codex', codexModel: 'm' };
+  const it = app({ version: 2, sessions: [codex, { sessionId: 'two' }, { ...codex, codexModel: 'n' }], workspaces: { w: { sessions: [codex] } } });
+  const kept = (w) => (w ? it.disk.workspaces[w] : it.disk).sessions.filter((s) => s.kind === 'codex').map((s) => s.codexModel);
+  it.open('moved', 'project::w');
+  it.states.get('project::w').restoreFailed = true; // what a move into a workspace that isn't open does
+  await it.persist('w');
+  const n = it.open(null, 'project::w'); // a new one, with no id either, doesn't push it out
+  it.states.get('project::w').columns.get(n).cmd = 'codex';
+  await it.persist('w');
+  assert.deepEqual([it.saved('w').length, kept('w')], [3, ['new', 'm']]);
+  it.failOn = 'two'; // the first Codex chat comes back, the second never gets its turn
+  await it.restore();
+  await it.persist();
+  assert.deepEqual(kept(), ['n']);
+});
+
+test('a project whose last chat was closed is not popped out until that is saved', async () => {
+  const it = app({ version: 2, sessions: [{ sessionId: 'one' }], workspaces: {} });
+  await it.restore();
+  it.failSaves = [true];
+  it.close(1);
+  await it.persist();
+  await it.popOut();
+  assert.deepEqual([it.poppedOut, it.toasts.length], [undefined, 1]);
+  it.later.forEach((again) => again());
+  await settle();
+  await it.popOut();
+  assert.deepEqual([it.poppedOut, it.saved()], [true, []]);
 });
 
 test('a restore waits its turn, so a save finishing meanwhile cannot leave it with old chats', async () => {

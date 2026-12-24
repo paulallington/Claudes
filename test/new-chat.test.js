@@ -40,6 +40,9 @@ test('nothing that cannot be seen reaches the message box', () => {
   }
   // Nor can it be pushed out of sight by a gap.
   assert.equal(message('top' + '\n'.repeat(500) + 'x' + '\u00a0 '.repeat(500) + 'y\n \n \n \nz').message, 'top\n\nx' + ' '.repeat(8) + 'y\n\nz');
+  const code = 'def a():\n    if b:\n        for c in d:\n            e = 1';
+  assert.equal(message(code).message, code);
+  assert.ok(message('a\n' + ' '.repeat(3000) + 'b').message.length < 60);
 });
 
 // The real startNewChat from main.js.
@@ -58,6 +61,7 @@ async function start(request, setup = {}) {
     const started = ctx.startNewChat(ID);
     if (setup.meanwhile) await setup.meanwhile(ctx);
     await started;
+    if (setup.afterwards) await setup.afterwards(ctx);
     const left = fs.readdirSync(dir);
     return { did, left, done: left.includes(ID + '.done.json') ? JSON.parse(fs.readFileSync(path.join(dir, ID + '.done.json'), 'utf8')) : null };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -90,6 +94,9 @@ test('a refusal, a window that says no and one that never answers are all report
 test('asking twice for the same chat does not lose the answer to the first', async () => {
   const r = await start(ask(PROJECTS[0].path, 'Hello'), { meanwhile: (ctx) => ctx.startNewChat(ID) });
   assert.deepEqual([r.done, r.did.length], [{ ok: true }, 2]);
+  let after;
+  const late = await start(ask(PROJECTS[0].path, 'Hello'), { afterwards: (ctx) => { after = true; return ctx.startNewChat(ID); } });
+  assert.deepEqual([after, late.done], [true, { ok: true }]);
 });
 
 test('a window that closes before answering is reported at once', async () => {
@@ -104,7 +111,7 @@ async function open(setup = {}) {
   const did = [], answers = [];
   const state = { columns: new Map([[7, {}]]), restorePromise: setup.leaves ? Promise.resolve().then(() => { ctx.left = true; }) : null };
   const ctx = { config: { activeProjectIndex: setup.at || 0, projects: PROJECTS }, popoutMode: !!setup.popout, popoutProjectKey: setup.popout, activeProjectKey: PROJECTS[setup.at || 0].path, maximizedColumnId: setup.max || null, voiceAttentionColumnId: 4, console: { error() {} },
-    setActiveProject: async (i, startup, intent) => { did.push(['switch', i, intent]); if (!setup.stuck) ctx.activeProjectKey = PROJECTS[i].path; },
+    setActiveProject: async (i, startup, intent) => { did.push(['switch', i, intent]); if (!setup.stuck) ctx.activeProjectKey = PROJECTS[i].path; if (setup.elsewhere) ctx.config.projects = PROJECTS.map((p) => ({ ...p, activeWorkspaceId: 'w' })); },
     getActiveState: () => (setup.leaves && ctx.left ? { columns: new Map() } : state), toggleMaximizeColumn: (n) => did.push(['unmaximise', n]),
     spawnFromOptions: async (row, agent, restore, message) => { did.push(['spawn', agent, message]); if (!setup.fails) state.columns.set(8, {}); },
     prefilled: async (id) => { did.push(['wait', id]); return setup.typed || null; },
@@ -124,7 +131,7 @@ test('it switches to the project without a spare chat, then spawns Claude with t
 });
 
 test('it never opens in a different project from the one asked for', async () => {
-  for (const setup of [{ stuck: true }, { leaves: true }, { leaves: true, at: 1 }, { path: 'D:/gone' }, { popout: PROJECTS[0].path }, { fails: true }]) {
+  for (const setup of [{ stuck: true }, { elsewhere: true }, { leaves: true }, { leaves: true, at: 1 }, { path: 'D:/gone' }, { popout: PROJECTS[0].path }, { fails: true }]) {
     const r = await open(setup);
     assert.ok(r.why, JSON.stringify(setup));
     if (!setup.fails) assert.equal(r.did.some((d) => d[0] === 'spawn'), false);
@@ -161,11 +168,12 @@ test('Windows never gets the message through a batch file, which would run what 
 
 // The real prefilled and prefillAnswer from renderer.js.
 test('a chat counts as open only once Claude has started with the message', async () => {
-  const ctx = { setTimeout: (f) => setTimeout(f, 20), clearTimeout, Promise, Map };
+  const ctx = { setTimeout: (f, ms) => setTimeout(f, ms / 1000), clearTimeout, Promise, Map };
   vm.runInNewContext(cut(read('renderer.js'), 'var prefillsAsked', '\n// --- End of prefills'), ctx);
   const ask = (id, ...said) => { const p = ctx.prefilled(id); said.forEach((s) => ctx.prefillAnswer(...s)); return p; };
   assert.equal(await ask(1, [2, false], [1, true]), null);
   assert.match(await ask(1, [1, false]), /typed in/);
+  assert.match(await ask(1, [1, true], [1, null]), /did not start/); // it started, and stopped straight away
   assert.match(await ask(1, [1, null]), /did not start/);
   assert.match(await ask(1), /did not start/);
   assert.match(read('renderer.js'), /msg\.type === 'exit'\) \{\n\s*prefillAnswer\(msg\.id, null\);/);

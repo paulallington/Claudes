@@ -2812,8 +2812,9 @@ async function prepareAndPopOut(projectPath) {
     transfer = await collectColumnTransfer(state, projectPath);
     if (projectStates.get(projectPath) !== state) return;
     var unsaved = unsavedChats.get(projectPath);
-    // A chat moved between workspaces is saved in both or neither, which only this window can do.
-    if (unsaved && unsaved.has(null) && unsaved.size > 1) {
+    // A chat moved between workspaces is saved in both or neither, which only this window can do. And
+    // with no chats to hand over, the other window opens whatever the file says.
+    if (unsaved && unsaved.has(null) && (unsaved.size > 1 || !transfer.length)) {
       showToast("This project's chats are still being saved. Try again in a moment.", { kind: 'error' });
       return;
     }
@@ -2871,7 +2872,7 @@ async function collectColumnTransfer(state, projectPath) {
       isDiff: !!col.isDiff,
       // Not every saved chat is open here, so the other window has to keep the rest too.
       chatsUnopened: (state.restoringLayout || state.restoreFailed || (state.unopenedChats && state.unopenedChats.length))
-        ? { except: (state.restoredChats || []).concat(state.closedChats || []) } : null,
+        ? { except: (state.restoredChats || []).concat(state.closedChats || []), chats: state.restoringLayout || state.restoreFailed ? null : state.unopenedChats } : null,
       // Window state, so the column arrives as it was: minimised columns go
       // back to the dock in the same order, and a maximised one stays so.
       minimizedIndex: col.minimized ? state.minimized.indexOf(id) : -1,
@@ -2906,7 +2907,8 @@ function applyTransferredColumns(projIdx, transfer) {
   var state = getOrCreateProjectState(project.path);
   var kept = transfer.find(function (entry) { return entry.chatsUnopened; });
   if (kept) {
-    state.restoreFailed = true;
+    state.restoreFailed = !kept.chatsUnopened.chats; // when the other window knew which ones, they come with it
+    state.unopenedChats = kept.chatsUnopened.chats || [];
     state.restoredChats = kept.chatsUnopened.except;
   }
 
@@ -3122,7 +3124,10 @@ function deleteWorkspace(projectIndex, workspaceId) {
   // (4) Scrub the disk blob.
   if (window.electronAPI) {
     updateSavedChats(project.path, function (blob) {
-      if (!blob.workspaces[workspaceId]) return false;
+      // A chat just moved out of it may not be saved in its new place yet, so that goes in with this.
+      var waiting = unsavedChats.get(project.path);
+      if (!blob.workspaces[workspaceId] && !(waiting && waiting.size)) return false;
+      withUnsavedChats(project.path, blob);
       delete blob.workspaces[workspaceId];
     });
   }
@@ -4310,6 +4315,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   // Guard writes from the first disk read until the complete slice is ready.
   state.restoringLayout = true;
   state.closedChats = [];
+  state.reopened = [];
   var savedHere = null; // what should be open here, once it's known
   state.restorePromise = readSavedChatsInTurn(projectPath).then(async function (blob) {
     var here = workspaceId == null ? blob : blob && blob.workspaces && blob.workspaces[workspaceId];
@@ -4447,7 +4453,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
         // list so they don't create rows/affect rowHeightRatios. They restore
         // live-but-minimised into the dock after the grid is built.
         if (typeof entry === 'object' && entry && entry.minimized === true) {
-          var minEntry = { title: title };
+          var minEntry = { title: title, saved: entry };
           if (sid) minEntry.sessionId = sid;
           if (cwd) minEntry.cwd = cwd;
           if (cwdSource) minEntry.cwdSource = cwdSource;
@@ -4462,7 +4468,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
           minimizedEntries.push(minEntry);
           continue;
         }
-        var pushedEntry = { rowIdx: rowIdx, title: title, widthRatio: widthRatio };
+        var pushedEntry = { rowIdx: rowIdx, title: title, widthRatio: widthRatio, saved: entry };
         if (sid) pushedEntry.sessionId = sid;
         if (cwd) pushedEntry.cwd = cwd;
         if (cwdSource) pushedEntry.cwdSource = cwdSource;
@@ -4549,6 +4555,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
             threadId: codexSpec.opts.codexThreadId,
             columnOpts: rowOpts
           });
+          state.reopened.push(e.saved);
           continue;
         }
         // A legacy entry carrying a raw cmd/cmdArgs is the exact shape of the
@@ -4602,6 +4609,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
             threadId: minCodexSpec.opts.codexThreadId,
             columnOpts: minRowOpts
           });
+          state.reopened.push(ment.saved);
         } else {
           var mBuilt = await buildResumeForEntry(ment, minRowOpts);
           addColumn(mBuilt.resumeArgs, null, mBuilt.resumeRowOpts);
@@ -7656,13 +7664,13 @@ function persistSessions(projectKey, workspaceId) {
   var kept = state.restoreFailed ? null : unopenedChats(state, null, sessionData);
   var waiting = unsavedChats.get(projectKey);
   if (!waiting) unsavedChats.set(projectKey, waiting = new Map());
-  waiting.set(workspaceId == null ? null : workspaceId, { state: state, chats: kept && sessionData.concat(kept), write: function (blob) {
+  var one = { state: state, chats: kept && sessionData.concat(kept), write: function (blob) {
     // Deleted while this save was waiting its turn.
     if (workspaceId != null && !project.workspaces.some(function (w) { return w && w.id === workspaceId; })) return false;
     var saved = workspaceId == null ? blob : (blob.workspaces[workspaceId] || {});
     var savedChats = workspaceId == null && Array.isArray(blob.rows) ? legacyRowChats(blob.rows) : saved.sessions;
     if (!kept) kept = unopenedChats(state, savedChats, sessionData);
-    var chats = sessionData.concat(kept);
+    var chats = one.chats = sessionData.concat(kept);
     if (workspaceId == null) {
       delete blob.rows; // the older format: its chats are in `chats` now, and restoring would prefer it
       blob.sessions = chats;
@@ -7670,7 +7678,8 @@ function persistSessions(projectKey, workspaceId) {
     } else {
       blob.workspaces[workspaceId] = { sessions: chats, rowHeightRatios: rowHeightRatios };
     }
-  } });
+  } };
+  waiting.set(workspaceId == null ? null : workspaceId, one);
   return saveWaitingChats(projectKey);
 }
 
@@ -7754,13 +7763,15 @@ function savedChatId(entry) {
 function unopenedChats(state, saved, open) {
   if (state.restoreFailed) {
     state.unopenedChats = (Array.isArray(saved) ? saved : []).filter(function (entry) {
-      return savedChatId(entry) && (state.restoredChats || []).indexOf(savedChatId(entry)) === -1;
+      // A Codex chat has no id until it's first used.
+      if (!savedChatId(entry)) return !!entry && entry.kind === 'codex' && (state.reopened || []).indexOf(entry) === -1;
+      return (state.restoredChats || []).indexOf(savedChatId(entry)) === -1;
     });
     state.restoreFailed = false;
   }
   var openIds = open.map(savedChatId);
   state.unopenedChats = (state.unopenedChats || []).filter(function (entry) {
-    if (openIds.indexOf(savedChatId(entry)) === -1) return true;
+    if (!savedChatId(entry) || openIds.indexOf(savedChatId(entry)) === -1) return true;
     state.restoredChats = (state.restoredChats || []).concat(savedChatId(entry)); // for a window this project moves to
     return false;
   });
@@ -8574,8 +8585,12 @@ function prefilled(id) {
     var late = setTimeout(function () { prefillAnswer(id, null); }, 40000);
     prefillsAsked.set(id, function (ok) {
       clearTimeout(late);
+      if (ok === true) { // an older Claude Code doesn't know the option, and stops straight away
+        late = setTimeout(function () { prefillsAsked.delete(id); resolve(null); }, 2500);
+        return;
+      }
       prefillsAsked.delete(id);
-      resolve(ok ? null : ok === false ? "The chat is open, but this copy of Claude Code can't have a message typed in for it." : 'The chat was opened, but Claude did not start.');
+      resolve(ok === false ? "The chat is open, but this copy of Claude Code can't have a message typed in for it." : 'The chat was opened, but Claude did not start.');
     });
   });
 }
@@ -8591,14 +8606,16 @@ async function openNewChat(request) {
   try {
     var path = request.projectPath;
     var idx = config.projects.findIndex(function (p) { return p.path === path; });
+    var workspace = idx >= 0 ? config.projects[idx].activeWorkspaceId : null;
     if (idx >= 0 && !popoutMode && idx !== config.activeProjectIndex) await setActiveProject(idx, false, 'spawn');
     if (idx < 0 || activeProjectKey !== path || (popoutMode && popoutProjectKey !== path)) {
       why = 'Claudes could not switch to that project.';
     } else {
       var state = getActiveState();
       if (state.restorePromise) await state.restorePromise;
-      if (activeProjectKey !== path || getActiveState() !== state) {
-        why = 'Another project was opened before the chat could start.';
+      var project = config.projects.find(function (p) { return p.path === path; });
+      if (activeProjectKey !== path || getActiveState() !== state || !project || project.activeWorkspaceId !== workspace) {
+        why = 'Another project or workspace was opened before the chat could start.';
       } else {
         var before = Array.from(state.columns.keys());
         if (maximizedColumnId != null) toggleMaximizeColumn(maximizedColumnId);

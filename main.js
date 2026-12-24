@@ -10881,7 +10881,7 @@ const REQUESTS_DIR = path.join(CONFIG_DIR, 'requests');
 const newChatsAsked = new Map(); // id -> { sender, answer }, until the window says how it went
 
 async function startNewChat(id) {
-  if (newChatsAsked.has(id)) return; // already on its way
+  if (newChatsAsked.has(id) || fs.existsSync(path.join(REQUESTS_DIR, id + '.done.json'))) return; // on its way, or answered
   const file = path.join(REQUESTS_DIR, id + '.json');
   let why;
   try {

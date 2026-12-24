@@ -225,7 +225,7 @@ test('a project whose saved chats did not all open says so to the window it move
   const project = 'D:/project';
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
   const order = [];
-  for (const [flags, expected] of [[{ restoreFailed: true, restoredChats: ['a'] }, true], [{ unopenedChats: ['x'] }, true], [{ restoringLayout: true }, true], [{ unopenedChats: [] }, undefined], [{}, undefined]]) {
+  for (const [flags, expected] of [[{ restoreFailed: true, restoredChats: ['a'] }, true], [{ unopenedChats: ['x'] }, false], [{ restoringLayout: true }, true], [{ unopenedChats: [] }, undefined], [{}, undefined]]) {
     const chain = new Map();
     chain.set(project, Promise.resolve().then(() => { chain.set(project, new Promise((r) => setTimeout(r, 15)).then(() => order.push('saved'))); })); // another save joins the queue
     let clock = 0;
@@ -240,6 +240,7 @@ test('a project whose saved chats did not all open says so to the window it move
     vm.runInNewContext(cut('function applyTransferredColumns(', 'function disposeColumnLocalOnly('), other);
     other.applyTransferredColumns(0, JSON.parse(JSON.stringify(list)));
     assert.equal(there.restoreFailed, expected);
+    if (expected !== undefined) assert.deepEqual(Array.from(there.unopenedChats), flags.unopenedChats || []); // known ones go across with it
     if (flags.restoredChats) assert.deepEqual(Array.from(there.restoredChats), ['a']);
   }
   assert.deepEqual(order.slice(0, 3), ['saved', 'moved', 'there true']); // the flag is set before the first save
@@ -277,7 +278,7 @@ test('a project does not move to its own window while a chat moved between works
 
 test('once a project has moved to its own window, a save still waiting here is not written', async () => {
   const unsaved = new Map([['project', new Map([[null, {}]])]]);
-  const state = { columns: new Map() };
+  const state = { columns: new Map([[1, {}]]) };
   const ctx = { maximizedColumnId: null, persistChain: new Map(), unsavedChats: unsaved, console, Date, setTimeout, activeProjectKey: null, disposeColumnLocalOnly() {},
     projectStates: new Map([['project', state]]), window: { CodexSpawn, electronAPI: { popOutProject() {}, async popoutSetTransfer() {} } } };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
