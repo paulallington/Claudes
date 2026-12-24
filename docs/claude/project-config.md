@@ -27,9 +27,14 @@ either, or it clobbers settings the user just changed.
 - Writes are atomic (same-dir `.tmp`, then rename). Every save loads the file, replaces one
   workspace's part and writes it all back, so **a failed read must never look like an empty file**.
   `lib/session-file.js` retries a locked file for about 1.5 seconds and then rejects; a damaged
-  one is moved to `sessions.corrupt-<ts>.json`. If a restore fails at any point before the
-  layout is complete, the renderer sets `restoreFailed` on that workspace and `persistSessions`
-  skips it, so chats that didn't come back stay in the file.
+  one is moved to `sessions.corrupt-<ts>.json`. A missing project folder rejects too, since an
+  unplugged drive looks just like a project that was never saved.
+- All changes go through `updateSavedChats` in the renderer, one at a time per project.
+- If a restore fails before the layout is complete, the renderer sets `restoreFailed` on that
+  workspace. The next save works out which saved chats aren't open (`state.unopenedChats`) and
+  every later save writes them back after the open ones, until they are opened or the project is
+  restored in full. The flag travels with a popped-out or docked project (`chatsUnopened` on each
+  transferred column), and is set on a workspace that gains a moved column without being opened.
 
 Per-column optional fields:
 

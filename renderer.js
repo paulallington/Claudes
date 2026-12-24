@@ -2834,6 +2834,8 @@ async function collectColumnTransfer(state, projectPath) {
     }
     await new Promise(function (resolve) { setTimeout(resolve, 50); });
   }
+  // A save still waiting here would land on top of the other window's newer ones.
+  await persistChain.get(projectPath);
   var list = [];
   state.columns.forEach(function (col, id) {
     var entry = {
@@ -2850,6 +2852,8 @@ async function collectColumnTransfer(state, projectPath) {
       model: col.model || null,
       profileId: col.profileId || null,
       isDiff: !!col.isDiff,
+      // Not every saved chat is open here, so the other window has to keep the rest too.
+      chatsUnopened: !!(state.restoreFailed || (state.unopenedChats && state.unopenedChats.length)),
       // Window state, so the column arrives as it was: minimised columns go
       // back to the dock in the same order, and a maximised one stays so.
       minimizedIndex: col.minimized ? state.minimized.indexOf(id) : -1,
@@ -2881,7 +2885,8 @@ function applyTransferredColumns(projIdx, transfer) {
 
   var prevActive = activeProjectKey;
   activeProjectKey = project.path; // addColumn targets activeProjectKey
-  getOrCreateProjectState(project.path);
+  var state = getOrCreateProjectState(project.path);
+  if (transfer.some(function (entry) { return entry.chatsUnopened; })) state.restoreFailed = true;
 
   transfer.forEach(function (entry) {
     addColumn(entry.cmdArgs || [], null, {
@@ -3094,14 +3099,9 @@ function deleteWorkspace(projectIndex, workspaceId) {
 
   // (4) Scrub the disk blob.
   if (window.electronAPI) {
-    window.electronAPI.loadSessions(project.path).then(function (blob) {
-      if (!blob || typeof blob !== 'object') return;
-      if (blob.workspaces && blob.workspaces[workspaceId]) {
-        delete blob.workspaces[workspaceId];
-        return window.electronAPI.saveSessions(project.path, blob);
-      }
-    }).catch(function (error) {
-      console.error('Could not remove the workspace from the saved chats', error);
+    updateSavedChats(project.path, function (blob) {
+      if (!blob.workspaces[workspaceId]) return false;
+      delete blob.workspaces[workspaceId];
     });
   }
 
@@ -4287,8 +4287,9 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   if (!state || state.restoringLayout || state.restorePromise) return state && state.restorePromise;
   // Guard writes from the first disk read until the complete slice is ready.
   state.restoringLayout = true;
-  state.restorePromise = window.electronAPI.loadSessions(projectPath).then(async function (blob) {
+  state.restorePromise = loadSavedChats(projectPath).then(async function (blob) {
     state.restoreFailed = false;
+    state.unopenedChats = [];
     if (projectStates.get(key) !== state) return;
     var spawnArgs = buildSpawnArgs();
 
@@ -4604,16 +4605,9 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   }).catch(function (error) {
     console.error('Could not restore workspace sessions', error);
     if (!state.restoringLayout) return; // everything was back before it went wrong
-    // What's on screen isn't what was saved, so persistSessions must leave the file alone until
-    // a restore gets through (coming back to the project while it's empty tries again).
+    // Some of what was saved isn't on screen, so the next save must keep it (see persistSessions).
     state.restoreFailed = true;
-    showToast("Some of this project's saved chats couldn't be reopened. They're still saved, but new changes here won't be. Restart Claudes to try again.", {
-      kind: 'error', duration: 60000,
-      action: { label: 'Save what is open instead', onClick: function () {
-        state.restoreFailed = false;
-        persistSessions(projectPath, workspaceId);
-      } }
-    });
+    showToast("Some of this project's saved chats couldn't be reopened. They're still saved: restart Claudes to try again.", { kind: 'error', duration: 15000 });
   }).finally(function () {
     state.restoringLayout = false;
     state.restorePromise = null;
@@ -7492,13 +7486,13 @@ function persistSessions(projectKey, workspaceId) {
   // Snapshot the live row/column layout for this (projectKey, workspaceId)
   // synchronously so each queued persist captures its invocation-time view.
   var state = projectStates.get(stateKey(projectKey, workspaceId));
+  // Not open in this window (popped out, say), so there is nothing here to save.
+  if (!state) return Promise.resolve();
   var sessionData = [];
   var rowHeightRatios = [];
   if (state) {
     // Skip while restore is mid-flight — applyLayoutRatios will persist the correct shape on completion.
     if (state.restoringLayout) return Promise.resolve();
-    // The saved chats didn't all come back, so saving now would replace them with whatever is open.
-    if (state.restoreFailed) return Promise.resolve();
 
     // When the container is hidden (project not active), DOM measurements return 0. Use cached
     // ratios from the row/column objects instead so background session-sync persists still flush.
@@ -7624,20 +7618,62 @@ function persistSessions(projectKey, workspaceId) {
     }
   }
 
+  return updateSavedChats(projectKey, function (blob) {
+    // Deleted while this save was waiting its turn.
+    if (workspaceId != null && !project.workspaces.some(function (w) { return w && w.id === workspaceId; })) return false;
+    var saved = workspaceId == null ? blob : (blob.workspaces[workspaceId] || {});
+    var chats = sessionData.concat(unopenedChats(state, saved.sessions, sessionData));
+    if (workspaceId == null) {
+      if (!state.unopenedChats.length) delete blob.rows; // the older format, which restoring would prefer
+      blob.sessions = chats;
+      blob.rowHeightRatios = rowHeightRatios;
+    } else {
+      blob.workspaces[workspaceId] = { sessions: chats, rowHeightRatios: rowHeightRatios };
+    }
+  });
+}
+
+function savedChatId(entry) {
+  return typeof entry === 'string' ? entry : (entry && (entry.sessionId || entry.codexThreadId)) || null;
+}
+
+// Saved chats that never made it onto the screen, to be written back beside the ones that did.
+// Worked out once, on the first save after a restore fails, so a chat closed later stays closed.
+function unopenedChats(state, saved, open) {
+  if (state.restoreFailed) {
+    state.unopenedChats = (Array.isArray(saved) ? saved : []).filter(savedChatId);
+    state.restoreFailed = false;
+  }
+  var openIds = open.map(savedChatId);
+  state.unopenedChats = (state.unopenedChats || []).filter(function (entry) {
+    return openIds.indexOf(savedChatId(entry)) === -1;
+  });
+  return state.unopenedChats;
+}
+
+// Rejects when the saved chats can't be read; never treat that as there being none.
+function loadSavedChats(projectPath) {
+  return window.electronAPI.loadSessions(projectPath).then(function (blob) {
+    if (blob && blob.damagedCopy) {
+      showToast('The saved chats file for this project was damaged. A copy is in its .claudes folder as ' + blob.damagedCopy + '.', { kind: 'error', duration: 15000 });
+      delete blob.damagedCopy;
+    }
+    return blob;
+  });
+}
+
+// Every change to a project's saved chats goes through here, one at a time: load, change, save.
+// `change` edits the blob, or returns false to leave the file alone.
+function updateSavedChats(projectKey, change) {
   var prev = persistChain.get(projectKey) || Promise.resolve();
   var next = prev.then(function () {
-    return window.electronAPI.loadSessions(projectKey).then(function (blob) {
+    return loadSavedChats(projectKey).then(function (blob) {
       if (!blob || typeof blob !== 'object' || Array.isArray(blob)) blob = { version: 2, sessions: [], rowHeightRatios: [], workspaces: {} };
       if (!Array.isArray(blob.sessions)) blob.sessions = [];
       if (!Array.isArray(blob.rowHeightRatios)) blob.rowHeightRatios = [];
       if (!blob.workspaces || typeof blob.workspaces !== 'object') blob.workspaces = {};
       blob.version = 2;
-      if (workspaceId == null) {
-        blob.sessions = sessionData;
-        blob.rowHeightRatios = rowHeightRatios;
-      } else {
-        blob.workspaces[workspaceId] = { sessions: sessionData, rowHeightRatios: rowHeightRatios };
-      }
+      if (change(blob) === false) return;
       return window.electronAPI.saveSessions(projectKey, blob);
     });
   }).catch(function (err) {
@@ -7801,8 +7837,10 @@ function migrateColumnToWorkspace(colId, targetWsId) {
   var srcRow = srcState ? findRowForColumn(srcState, colId) : null;
   if (!srcState || !srcRow) return;
 
+  var neverOpened = !projectStates.has(stateKey(col.projectKey, targetWsId));
   var targetState = getOrCreateProjectState(stateKey(col.projectKey, targetWsId));
   if (targetState.restoringLayout) return;
+  if (neverOpened) targetState.restoreFailed = true; // its own saved chats aren't open, so keep them
 
   var prev = col.element.previousElementSibling;
   var next = col.element.nextElementSibling;

@@ -9,6 +9,12 @@ const CodexSpawn = require('../lib/codex-spawn');
 const models = require('../lib/codex-models');
 const threadId = '019fb86e-d6c5-7202-bf7c-258981429c4a';
 
+const loadSavedChats = (() => {
+  const text = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
+  const start = text.indexOf('function loadSavedChats(');
+  return text.slice(start, text.indexOf('\n}', start) + 2);
+})();
+
 test('a queued project save preserves newer layout changes and deletions by project path', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const layouts = [{ name: 'pair', layout: { rows: [{ columns: [{ kind: 'codex', codexThreadId: threadId }] }] } }];
@@ -91,7 +97,7 @@ test('a rejected session load logs the failure and releases both restore guards'
     console: { error: (...args) => errors.push(args) }, showToast: message => toasts.push(message)
   };
   const start = renderer.indexOf('function restoreSessions(');
-  vm.runInNewContext(renderer.slice(start, renderer.indexOf('// Strip args that', start)), ctx);
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('// Strip args that', start)) + loadSavedChats, ctx);
   await ctx.restoreSessions('project', null);
   assert.equal(errors.length, 1);
   assert.ok(errors[0].includes(failure));
@@ -114,7 +120,7 @@ test('explicit Spawn waits for an unopened workspace to load saved columns witho
     persistSessions() { saves.push(starts.slice()); }, applyLayoutRatios() {}, removeRowIfEmpty() {}
   };
   const start = renderer.indexOf('function restoreSessions(');
-  vm.runInNewContext(renderer.slice(start, renderer.indexOf('// Strip args that', start)), ctx);
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('// Strip args that', start)) + loadSavedChats, ctx);
   const first = ctx.restoreSessions('project', null, true);
   const duplicate = ctx.restoreSessions('project', null, true);
   assert.equal(loads.length, 1);

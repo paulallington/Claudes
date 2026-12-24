@@ -23,8 +23,13 @@ function folder(t, text) {
 test('a saved file is read whole, and a project with none has no saved chats', async (t) => {
   assert.deepEqual(await readSessionsFile(folder(t, JSON.stringify(SAVED)).file, { wait }), SAVED);
   assert.deepEqual(await readSessionsFile(folder(t).file, { wait }), NOTHING);
-  assert.deepEqual(await readSessionsFile(path.join(folder(t).dir, 'not', 'here.json'), { wait }), NOTHING);
+  assert.deepEqual(await readSessionsFile(path.join(folder(t).dir, '.claudes', 'sessions.json'), { wait }), NOTHING);
+  assert.deepEqual(await readSessionsFile(folder(t, '{"workspaces":[],"damagedCopy":"x"}').file, { wait }), NOTHING);
   assert.deepEqual(await readSessionsFile(folder(t, '{"version":2,"rows":[]}').file, { wait }), { version: 2, rows: [], ...NOTHING });
+});
+
+test('a project folder that is not there, such as an unplugged drive, is an error', async (t) => {
+  await assert.rejects(readSessionsFile(path.join(folder(t).dir, 'gone', '.claudes', 'sessions.json'), { wait }), { code: 'ENOENT' });
 });
 
 test('the oldest format, a bare list, keeps its chats', async (t) => {
@@ -51,8 +56,10 @@ test('a file that stays locked is an error, never an empty list', async (t) => {
 test('a damaged file is moved aside with everything in it', async (t) => {
   for (const text of ['{"sessions":[{"sess', '', 'null', '7', '<<<<<<< HEAD\n{}']) {
     const { file, dir } = folder(t, text);
-    assert.deepEqual(await readSessionsFile(file, { wait }), NOTHING);
+    const { damagedCopy, ...rest } = await readSessionsFile(file, { wait });
+    assert.deepEqual(rest, NOTHING);
     const left = fs.readdirSync(dir);
+    assert.deepEqual(left, [damagedCopy]);
     assert.equal(left.length, 1);
     assert.match(left[0], /^sessions\.corrupt-\d+\.json$/);
     assert.equal(fs.readFileSync(path.join(dir, left[0]), 'utf8'), text);
@@ -73,57 +80,121 @@ test('a file caught half written is read again before it is called damaged', asy
   assert.deepEqual(fs.readdirSync(dir), ['sessions.json']);
 });
 
-// The real persistSessions and restoreSessions from renderer.js, with a file standing in for the disk.
-function app(load) {
-  const state = { rows: [], columns: new Map(), minimized: [], containerEl: null };
-  const it = { state, saves: [], toasts: [], errors: [], spawned: 0 };
+// The real sessions:load from main.js.
+test('main.js passes a failed read on, and lets a project added a moment ago load', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const start = main.indexOf("ipcMain.handle('sessions:load'");
+  let load, written = false, asked = 0;
+  vm.runInNewContext(main.slice(start, main.indexOf('\n});', start) + 4), {
+    path, ipcMain: { handle: (name, fn) => { load = fn; } }, flushPendingConfig() { written = true; },
+    assertInsideAllowedRoots(p) { if (p === 'new' && written) return p; if (p === 'known') return p; throw Error('not allowed'); },
+    readSessionsFile: async (file) => { asked++; if (file.startsWith('known')) throw locked(); return SAVED; }
+  });
+  await assert.rejects(load({}, 'known'), { code: 'EBUSY' });
+  assert.equal(await load({}, 'new'), SAVED);
+  assert.deepEqual(JSON.parse(JSON.stringify(await load({}, 'elsewhere'))), NOTHING);
+  assert.equal(asked, 2);
+});
+
+// The real restoring and saving code from renderer.js, with an object standing in for the disk.
+function app(disk) {
+  const it = { disk, saves: 0, toasts: [], errors: [], locked: false, failOn: null, states: new Map() };
+  const newState = () => ({ rows: [], columns: new Map(), minimized: [], containerEl: null });
+  it.states.set('project', newState());
+  let nextId = 0;
+  const show = (state, sessionId) => {
+    const col = { sessionId, cmd: null, element: { getBoundingClientRect: () => ({ width: 1 }), style: {} } };
+    if (!state.rows.length) ctx.addRowToProject(state);
+    state.columns.set(++nextId, col); ctx.allColumns.set(nextId, col); state.rows[0].columnIds.push(nextId);
+    return nextId;
+  };
   const ctx = {
-    Map, Promise, isFinite, projectStates: new Map([['project', state]]), stateKey: (k) => k, persistChain: new Map(),
-    config: { projects: [{ path: 'project' }] }, buildSpawnArgs: () => [],
-    addColumn(args) {
-      if (it.failOn && args === it.failOn) throw new Error('no terminal');
-      it.spawned++; state.columns.set(it.spawned, {});
-    },
+    Map, Promise, isFinite, projectStates: it.states, stateKey: (p, w) => (w == null ? p : p + '::' + w), persistChain: new Map(), allColumns: new Map(),
+    config: { projects: [{ path: 'project', workspaces: [{ id: 'w' }] }] }, buildSpawnArgs: () => [],
+    addColumn(args) { if (args && args === it.failOn) throw new Error('no terminal'); show(it.states.get('project'), args); },
     addRowToProject(s) { const row = { columnIds: [], el: { getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; },
-    rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a,
-    showToast: (m, o) => it.toasts.push([m, o]), console: { error: (...a) => it.errors.push(a), warn() {} },
-    window: { SpawnSession: { planResumeArgs: (o) => o.sessionId }, electronAPI: { loadSessions: load, saveSessions: async (p, blob) => { it.saves.push(blob); } } }
+    rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a, applyLayoutRatios() {}, removeRowIfEmpty() {},
+    showToast: (m) => it.toasts.push(m), console: { error: (...a) => it.errors.push(a), warn() {} },
+    window: { SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
+      loadSessions: async () => { if (it.locked) throw locked(); return JSON.parse(JSON.stringify(it.disk)); },
+      saveSessions: async (p, blob) => { it.saves++; it.disk = JSON.parse(JSON.stringify(blob)); }
+    } }
   };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
   vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction removeColumn('), ctx);
-  return Object.assign(it, { restore: () => ctx.restoreSessions('project', null), persist: () => ctx.persistSessions('project', null) });
+  return Object.assign(it, {
+    restore: () => ctx.restoreSessions('project', null), persist: (w = null) => ctx.persistSessions('project', w),
+    open: (id, key = 'project') => { if (!it.states.has(key)) it.states.set(key, newState()); return show(it.states.get(key), id); },
+    close: (n, key = 'project') => { const s = it.states.get(key); s.columns.delete(n); s.rows[0].columnIds.splice(s.rows[0].columnIds.indexOf(n), 1); },
+    saved: (w) => (w ? it.disk.workspaces[w] : it.disk).sessions.map((s) => s.sessionId || s)
+  });
 }
+const twoChats = () => ({ version: 2, sessions: [{ sessionId: 'one' }, { sessionId: 'two' }], workspaces: { w: { sessions: [{ sessionId: 'three' }] } } });
 
-test('chats that could not be loaded are never saved over, and it says so once', async () => {
-  let ok = false;
-  const it = app(async () => { if (!ok) throw locked(); return JSON.parse(JSON.stringify(NOTHING)); });
+test('chats that could not be loaded stay in the file beside new ones', async () => {
+  const it = app(twoChats());
+  it.locked = true;
   await it.restore();
-  assert.equal(it.spawned, 0);
   assert.equal(it.toasts.length, 1);
-  ok = true; // readable again, but what is on screen still isn't what was saved
+  assert.equal(it.saves, 0);
+  it.locked = false;
+  const n = it.open('new');
   await it.persist();
-  assert.deepEqual(it.saves, []);
-  await it.restore(); // coming back to the project tries again, and saves once it's through
-  assert.equal(it.saves.length, 1);
-  assert.equal(it.toasts.length, 1);
+  assert.deepEqual(it.saved(), ['new', 'one', 'two']);
+  assert.deepEqual(it.saved('w'), ['three']);
+  it.close(n); // a chat closed since stays closed
+  await it.persist();
+  assert.deepEqual(it.saved(), ['one', 'two']);
+  await it.restore(); // and coming back to the project opens the rest
+  assert.equal(it.states.get('project').columns.size, 2);
+  assert.deepEqual(it.saved(), ['one', 'two']);
 });
 
-test('chats that only half came back are not saved over either', async () => {
-  const it = app(async () => ({ sessions: [{ sessionId: 'one' }, { sessionId: 'two' }], workspaces: {} }));
+test('when only some chats come back the others are kept, once each', async () => {
+  const it = app(twoChats());
   it.failOn = 'two';
   await it.restore();
-  assert.equal(it.spawned, 1);
+  assert.equal(it.states.get('project').columns.size, 1);
   assert.equal(it.toasts.length, 1);
   await it.persist();
-  assert.deepEqual(it.saves, []);
-  it.toasts[0][1].action.onClick(); // a chat that can never reopen must not stop saving for good
   await it.persist();
-  assert.ok(it.saves.length > 0);
+  assert.deepEqual(it.saved(), ['one', 'two']);
+  const n = it.open('two'); // reopened from the history
+  await it.persist();
+  assert.deepEqual(it.saved(), ['one', 'two']);
+  it.close(n);
+  await it.persist();
+  assert.deepEqual(it.saved(), ['one']);
+});
+
+test('a chat moved into a workspace that was never opened joins the ones saved there', async () => {
+  const it = app(twoChats());
+  it.open('moved', 'project::w');
+  it.states.get('project::w').restoreFailed = true; // as migrateColumnToWorkspace leaves it
+  await it.persist('w');
+  assert.deepEqual(it.saved('w'), ['moved', 'three']);
+  assert.match(renderer, /if \(neverOpened\) targetState\.restoreFailed = true;/);
+});
+
+test('a project that is not open in this window is never saved from it', async () => {
+  const it = app(twoChats());
+  it.states.clear();
+  await it.persist();
+  assert.equal(it.saves, 0);
 });
 
 test('a save is dropped, not made from nothing, when the file cannot be read first', async () => {
-  const it = app(async () => { throw locked(); });
+  const it = app(twoChats());
+  it.locked = true;
   await it.persist();
-  assert.deepEqual(it.saves, []);
+  assert.equal(it.saves, 0);
   assert.equal(it.errors.length, 1);
+});
+
+test('it says when a damaged file was set aside, and does not save that note', async () => {
+  const it = app({ sessions: [], workspaces: {}, damagedCopy: 'sessions.corrupt-1.json' });
+  it.open('new');
+  await it.persist();
+  assert.match(it.toasts[0], /sessions\.corrupt-1\.json/);
+  assert.equal('damagedCopy' in it.disk, false);
 });

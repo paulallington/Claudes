@@ -16,6 +16,7 @@ test('popout and docking reattach the same managed PTY without transient credent
   let sent, received;
   const ctx = {
     maximizedColumnId: null, // a renderer global the transfer code reads
+    persistChain: new Map(),
     window: { CodexSpawn, electronAPI: { saveSessions() {}, popOutProject() {},
       async popoutSetTransfer(_, transfer) { sent = transfer; } } },
     projectStates: new Map([[project, state]]), activeProjectKey: project,
@@ -48,6 +49,7 @@ test('a stuck transfer times out once and parks only pending Codex columns for R
   let elapsed = 0, warnings = 0;
   const ctx = {
     maximizedColumnId: null, // a renderer global the transfer code reads
+    persistChain: new Map(),
     window: { CodexSpawn }, Date: { now: () => elapsed }, console: { warn() { warnings++; } },
     setTimeout(fn, ms) { elapsed += ms; assert.ok(elapsed <= 20100); fn(); }
   };
@@ -69,6 +71,7 @@ test('Pop Out waits for concurrent Codex preparations including a failed one', {
   const pending = [], state = { columns: new Map(), pendingCodexSpawns: 0 };
   const ctx = {
     maximizedColumnId: null, // a renderer global the transfer code reads
+    persistChain: new Map(),
     projectStates: new Map([['project', state]]), stateKey: key => key,
     window: { CodexSpawn, electronAPI: {
       codexPrepareThread: () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
@@ -179,6 +182,7 @@ test('popout keeps minimised columns in dock order and the maximised column', as
   const minimised = [], maximised = [];
   const ctx = {
     maximizedColumnId: 3,
+    persistChain: new Map(),
     window: { CodexSpawn, electronAPI: { saveSessions() {}, popOutProject() {},
       async popoutSetTransfer(_, transfer) { sent = transfer; } } },
     projectStates: new Map([[project, state]]), activeProjectKey: project,
@@ -215,4 +219,25 @@ test('docking does not take over a column already maximised in the receiving win
   vm.runInNewContext(renderer.slice(start, renderer.indexOf('function disposeColumnLocalOnly(')), ctx);
   ctx.applyTransferredColumns(0, [{ ptyId: 5, minimizedIndex: -1, maximized: true }]);
   assert.deepEqual(maximised, []);
+});
+
+test('a project whose saved chats did not all open says so to the window it moves to', async () => {
+  const project = 'D:/project';
+  const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
+  const order = [];
+  for (const [flags, expected] of [[{ restoreFailed: true }, true], [{ unopenedChats: ['x'] }, true], [{ unopenedChats: [] }, undefined], [{}, undefined]]) {
+    const saving = Promise.resolve().then(() => order.push('saved'));
+    const ctx = { maximizedColumnId: null, persistChain: new Map([[project, saving]]), window: { CodexSpawn } };
+    vm.runInNewContext(cut('async function collectColumnTransfer(', '\nfunction applyTransferredColumns('), ctx);
+    const list = await ctx.collectColumnTransfer({ columns: new Map([[1, { cmd: 'claude' }]]), ...flags }, project);
+    order.push('moved');
+    const there = { columns: new Map() };
+    const other = { maximizedColumnId: null, activeProjectKey: null, popoutMode: false, window: { CodexSpawn },
+      config: { projects: [{ path: project }] }, getOrCreateProjectState: () => there, addColumn() {}, setActiveProject() {},
+      persistSessions() { order.push('there ' + !!there.restoreFailed); }, allColumns: { has: () => false }, minimizeColumn() {}, toggleMaximizeColumn() {} };
+    vm.runInNewContext(cut('function applyTransferredColumns(', 'function disposeColumnLocalOnly('), other);
+    other.applyTransferredColumns(0, JSON.parse(JSON.stringify(list)));
+    assert.equal(there.restoreFailed, expected);
+  }
+  assert.deepEqual(order.slice(0, 3), ['saved', 'moved', 'there true']); // the flag is set before the first save
 });

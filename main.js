@@ -2962,7 +2962,12 @@ ipcMain.handle('sessions:save', (event, projectPath, blob) => {
 ipcMain.handle('sessions:load', (event, projectPath) => {
   let safeBase;
   try {
-    safeBase = assertInsideAllowedRoots(projectPath);
+    try {
+      safeBase = assertInsideAllowedRoots(projectPath);
+    } catch {
+      flushPendingConfig(); // a project added a moment ago is only allowed once the config is written
+      safeBase = assertInsideAllowedRoots(projectPath);
+    }
   } catch {
     return { sessions: [], workspaces: {} }; // sessions:save refuses this folder too
   }
