@@ -32,10 +32,12 @@ either, or it clobbers settings the user just changed.
 - All changes go through `updateSavedChats` in the renderer, one at a time per project. A save writes
   every workspace waiting in `unsavedChats`, not only its own, so a chat moved between workspaces is
   never missing from both. What a failed save held stays waiting and is tried again after 20 seconds.
-  Until then the file is out of date, so `restoreSessions` reads it through `withUnsavedChats`, and a
+  Until then the file is out of date, so `restoreSessions` reads it in turn with the saves
+  (`readSavedChatsInTurn`) and adds what's waiting (`withUnsavedChats`), and a
   project with a half-saved move can't be popped out.
 - If a restore fails before the layout is complete, the renderer sets `restoreFailed` on that
-  workspace. The next save works out which saved chats aren't open (`state.unopenedChats`) and
+  workspace, and works out which saved chats aren't open (`state.unopenedChats`) from what it read, or
+  on the next save if it couldn't read the file;
   every later save writes them back after the open ones, until they are opened or the project is
   restored in full. The flag travels with a popped-out or docked project (`chatsUnopened` on each
   transferred column), and is set on a workspace that gains a moved column without being opened.
@@ -54,3 +56,14 @@ Per-column optional fields:
 ## Claude sessions
 
 Detected by scanning `~/.claude/projects/<path-key>/` for `.jsonl` files.
+
+## Files for other programs on this PC
+
+- `--open-chat=<id>` shows a chat that's open (`lib/open-chat.js`). It only moves focus.
+- `--new-chat=<id>` opens a Claude chat in a project with a message typed in and **never sent**
+  (`lib/new-chat.js`, `startNewChat` in main.js, `openNewChat` in renderer.js). The request is
+  `~/.claudes/requests/<id>.json`, `{ project, message }`; it's used once and answered in
+  `<id>.done.json`. It can't choose a model, folder, permission mode or flag, and characters that
+  can't be seen are taken out. A popped-out project gets it in its own window.
+- `desktop-results.json` holds the last 50 results of automations with "Share results with my
+  desktop" ticked (`shareResults`, off by default; `lib/desktop-results.js`).
