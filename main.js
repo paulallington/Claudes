@@ -24,6 +24,7 @@ const http = require('http');
 const { resolveWorktreeCandidates, pathIsDirectory } = require('./lib/path-utils');
 const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
+const { parseOpenChat } = require('./lib/open-chat');
 const { isAppPageUrl } = require('./lib/app-navigation');
 const { planPtyServerRestart, WINDOW_MS: PTY_RESTART_WINDOW_MS } = require('./lib/pty-restart-policy');
 const WorkspaceScrub = require('./lib/workspace-scrub');
@@ -10854,9 +10855,15 @@ if (!gotLock) {
   app.quit();
 } else {
   if (!isDev) {
-    app.on('second-instance', () => {
+    app.on('second-instance', (_event, argv) => {
       if (mainWindow) {
         revealWindow(mainWindow);
+      }
+      // --open-chat=<id>: every window is asked, because a popped-out project's columns live in
+      // its own window. The one that has the chat brings it forward; the others do nothing.
+      const chatId = parseOpenChat(argv);
+      if (chatId) {
+        BrowserWindow.getAllWindows().forEach((w) => { try { w.webContents.send('chat:open', chatId); } catch { /* closing */ } });
       }
     });
   }

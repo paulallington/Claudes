@@ -8360,6 +8360,27 @@ function updateMinimizedChipActivity(id) {
   }
 }
 
+// Asked for from outside with --open-chat=<id> (see lib/open-chat.js): show that chat's column as
+// if the user had clicked it, wherever it is. Does nothing in a window that doesn't have it.
+function openChatById(chatId) {
+  var id = window.OpenChat.findChatColumn(allColumns, chatId);
+  if (id === null) return;
+  var col = allColumns.get(id);
+  if (popoutMode) {
+    window.electronAPI.focusPopoutWindow(col.projectKey);
+  } else {
+    var idx = config.projects.findIndex(function (p) { return p.path === col.projectKey; });
+    if (idx < 0) return;
+    setActiveWorkspace(idx, col.workspaceId == null ? null : col.workspaceId, false);
+  }
+  if (maximizedColumnId != null && maximizedColumnId !== id) toggleMaximizeColumn(maximizedColumnId);
+  if (col.minimized) restoreMinimizedColumn(id);
+  col.element.scrollIntoView({ behavior: 'smooth' });
+  setFocusedColumn(id, { userFocus: true });
+}
+
+if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
+
 function minimizeColumn(id) {
   var col = allColumns.get(id);
   if (!col) return;

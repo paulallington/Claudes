@@ -162,6 +162,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   findingsResolve: (id, choice) => ipcRenderer.invoke('findings:resolve', { id, choiceId: choice && choice.choiceId, text: choice && choice.text }),
   findingsAcknowledgeAll: (filter) => ipcRenderer.invoke('findings:acknowledgeAll', filter),
   findingsOpenConversation: (id) => ipcRenderer.invoke('findings:openConversation', id),
+  onOpenChat: (cb) => ipcRenderer.on('chat:open', (_e, id) => cb(id)),
   onFindingsUpdated: (cb) => ipcRenderer.on('findings:updated', (_e, v) => cb(v)),
   onFindingsFocus: (cb) => ipcRenderer.on('findings:focus', (_e, v) => cb(v)),
   findingsOpenSticky: () => ipcRenderer.invoke('findings:openSticky'),
