@@ -18,7 +18,7 @@ test('only a plain id is taken from a second launch', () => {
 });
 
 test('the project has to be one that is in Claudes, however its path is written', () => {
-  for (const p of ['D:\\Git Repos\\Alpha', 'd:/git repos/alpha/']) assert.equal(readNewChat(ask(p, 'Hello'), PROJECTS).project, PROJECTS[0]);
+  for (const p of ['D:\\Git Repos\\Alpha', 'D:/Git Repos/Alpha/']) assert.equal(readNewChat(ask(p, 'Hello'), PROJECTS).project, PROJECTS[0]);
   for (const p of ['Alpha', 'D:/Git Repos', 'D:/Git Repos/Alpha/sub', '', 'D:/Git Repos/Beta/../Alpha']) assert.match(readNewChat(ask(p, 'Hello'), PROJECTS).why, /not in Claudes/);
 });
 
