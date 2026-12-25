@@ -20069,7 +20069,7 @@ function bindMcpConnectorRefresh(rootEl, projectPath, rerender) {
       e.preventDefault(); // it sits in the tick box's label
       promptForValue('What do you want to call this connector? Leave it empty for its usual name.', btn.getAttribute('data-label')).then(function (name) {
         if (name === null || name === btn.getAttribute('data-label')) return;
-        return window.electronAPI.renameMcpConnector(btn.getAttribute('data-server'), name).then(function (res) {
+        return window.electronAPI.renameMcpConnector(projectPath, btn.getAttribute('data-server'), name).then(function (res) {
           if (!res || !res.ok) throw new Error('not saved');
           rerender();
         });
@@ -22200,7 +22200,7 @@ function renderFindingDecision(finding, now) {
       tag.textContent = 'Recommended';
       btn.appendChild(tag);
     }
-    btn.addEventListener('click', function () { findingsInboxResolve(finding.id, opt.id, null); });
+    btn.addEventListener('click', function () { findingsInboxResolve(finding, opt.id, null); });
     optionsEl.appendChild(btn);
   });
   wrap.appendChild(optionsEl);
@@ -22211,13 +22211,14 @@ function renderFindingDecision(finding, now) {
     var input = document.createElement('input');
     input.type = 'text';
     input.placeholder = 'Type an answer…';
+    input.maxLength = 4000;
     var submitBtn = document.createElement('button');
     submitBtn.type = 'button';
     submitBtn.textContent = 'Send';
     var submit = function () {
       var text = input.value.trim();
       if (!text) return;
-      findingsInboxResolve(finding.id, null, text);
+      findingsInboxResolve(finding, null, text);
     };
     submitBtn.addEventListener('click', submit);
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
@@ -22229,8 +22230,12 @@ function renderFindingDecision(finding, now) {
   return wrap;
 }
 
-function findingsInboxResolve(id, choiceId, text) {
-  window.electronAPI.findingsResolve(id, { choiceId: choiceId, text: text }).then(function () { refreshFindingSurfaces(); }).catch(function () {
+function findingsInboxResolve(finding, choiceId, text) {
+  window.electronAPI.findingsResolve(finding.id, { choiceId: choiceId, text: text, asked: finding.decision }).then(function (res) {
+    if (res && res.changed) showToast('That question has changed or been answered since. Nothing was recorded.', { kind: 'error' });
+    else if (!res || !res.ok) throw new Error('not recorded');
+    refreshFindingSurfaces();
+  }).catch(function () {
     if (typeof showToast === 'function') showToast('Could not record answer', { kind: 'error' });
   });
 }
@@ -22357,7 +22362,9 @@ if (findingsStickyBtn) {
 
 if (window.electronAPI && window.electronAPI.onFindingsUpdated) {
   window.electronAPI.onFindingsUpdated(function () {
-    refreshFindingSurfaces();
+    // Runs report all the time: don't redraw the cards under somebody typing an answer.
+    if (Array.from(document.querySelectorAll('.findings-inbox-decision-freetext input')).some(function (i) { return i.value.trim(); })) refreshSidebarAutomations();
+    else refreshFindingSurfaces();
   });
 }
 

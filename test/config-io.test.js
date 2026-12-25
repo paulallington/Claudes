@@ -88,3 +88,23 @@ test('readJsonWithRecovery on a missing file returns null without quarantining, 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('readJsonOrThrow: a file that is there but can\'t be read is an error, not an empty one', () => {
+  const { readJsonOrThrow } = require('../lib/config-io');
+  const dir = makeTmpDir();
+  const file = path.join(dir, 'x.json');
+  assert.equal(readJsonOrThrow(file).data, null, 'not there yet');
+  fs.writeFileSync(file, '{"a":1}');
+  assert.deepEqual(readJsonOrThrow(file), { data: { a: 1 }, recovered: false });
+  fs.writeFileSync(file, '{ broken');
+  assert.deepEqual(readJsonOrThrow(file), { data: null, recovered: true });
+  assert.ok(fs.readdirSync(dir).some((f) => f.includes('.corrupt-')), 'and a copy of the broken one is kept');
+  assert.throws(() => readJsonOrThrow(dir)); // reading a folder fails with something other than "not there"
+});
+
+test('main.js reads findings and connectors so that a failed read can never be saved back as an empty file', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(main, /readJsonOrThrow\(FINDINGS_FILE\)/);
+  assert.match(main, /readJsonOrThrow\(MCP_CONNECTORS_FILE\)/);
+  assert.doesNotMatch(main, /readJsonWithRecovery\((FINDINGS_FILE|MCP_CONNECTORS_FILE)\)/);
+});

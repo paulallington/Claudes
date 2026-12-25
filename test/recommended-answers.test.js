@@ -160,12 +160,84 @@ test('a question whose key can\'t be written plainly is left for the user, and o
   assert.equal(get(store.applyRecommendations(s, 'a', 'g', { n: ['2'] }), 'n').decision.recommended, null);
 });
 
+test('an answer meant for an agent that has gone says so', () => {
+  let s = start(ask('q'), ask('q', undefined, { agentId: 'gone', agentName: 'Old\nsorter' }));
+  for (const f of s.findings) s = store.resolveFinding(s, f.id, { choiceId: f.agentId === 'g' ? 'file' : 'leave' }, T(1));
+  const lines = inject.buildResolutionsBlock(s, 'a', 'g', ['g']).split('\n').filter((l) => l.startsWith('q: '));
+  assert.deepEqual(lines.sort(), ['q: file', 'q: leave (asked by "Old sorter", an agent this automation no longer has, so not your question of that name)']);
+});
+
+test('a different question with the same choices is asked again; the same one reworded is not', () => {
+  const yesNo = (prompt) => ({ automationId: 'a', agentId: 'g', item: { key: 'q', summary: 's', decision: { prompt, options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] } } });
+  let s = start(yesNo('Archive these 12 newsletters?'));
+  s = store.resolveFinding(s, s.findings[0].id, { choiceId: 'yes' }, T(1));
+  s = store.markResolutionsDelivered(s, [s.findings[0].id], T(2));
+  assert.equal(store.upsertFindings(s, [yesNo('Archive these 14 newsletters now?')], T(3)).newFindings.length, 0);
+  assert.equal(store.upsertFindings(s, [yesNo('Filing failed. Delete the label and start over?')], T(3)).newFindings.length, 1);
+});
+
+test('one answer counts only for the question that was on the card', () => {
+  const s = start(ask('q'));
+  const f = s.findings[0];
+  const can = (st, choice, asked) => store.canAnswer(st, f.id, choice, asked);
+  assert.equal(can(s, { choiceId: 'file' }, f.decision), true);
+  assert.equal(can(s, { choiceId: 'file' }, JSON.parse(JSON.stringify(f.decision))), true);
+  assert.equal(can(s, { choiceId: 'burn' }, f.decision), false, 'not one of its options');
+  assert.equal(can(s, { text: 'x'.repeat(4001) }, f.decision), false, 'would have to be cut short on the way');
+  assert.equal(can(s, { text: 'fine' }, f.decision), true);
+  assert.equal(can(s, { choiceId: 'file' }, Object.assign({}, f.decision, { prompt: 'Something else?' })), false, 'replaced since');
+  assert.equal(can(s, { choiceId: 'file' }, undefined), false);
+  assert.equal(can(store.resolveFinding(s, f.id, { choiceId: 'leave' }, T(1)), { choiceId: 'file' }, f.decision), false, 'already answered');
+  assert.equal(store.canAnswer(s, 'nope', { choiceId: 'file' }, f.decision), false);
+  // A recommendation arriving meanwhile is not a different question.
+  assert.equal(can(store.applyRecommendations(s, 'a', 'g', { q: 'file' }), { choiceId: 'file' }, f.decision), true);
+});
+
+test('both blocks together keep the whole prompt inside a Windows command line', () => {
+  let s = start(...Array.from({ length: 200 }, (_, i) => ask('answered-"quoted"-' + i)));
+  s = { version: 1, findings: s.findings.map((f) => Object.assign({}, f, { resolution: { choiceId: 'file', text: 'say "yes"', resolvedAt: T(1), deliveredAt: null } })) };
+  s = store.upsertFindings(s, Array.from({ length: 60 }, (_, i) => ask('open-' + i)), T(1)).store;
+  for (const size of [100, 15000, 19000, 25000, 27900, 40000]) {
+    const own = 'p'.repeat(size);
+    const b = inject.promptBlocks(s, 'a', 'g', ['g'], own);
+    if (size < 28000) assert.ok(inject.onCommandLine(own + b.text) <= 29000, size + ' gave ' + inject.onCommandLine(own + b.text));
+    else assert.deepEqual(b, { text: '', answerIds: [], questionIds: [] });
+    assert.equal((b.text.match(/^answered-.*: file/gm) || []).length, b.answerIds.length);
+    assert.equal((b.text.match(/^open-\d+: /gm) || []).length, b.questionIds.length);
+  }
+  const quotes = { version: 1, findings: s.findings.map((f, i) => i ? f : Object.assign({}, f, { resolution: { choiceId: null, text: '"'.repeat(4000), resolvedAt: T(1), deliveredAt: null } })) };
+  const alone = inject.promptBlocks({ version: 1, findings: [quotes.findings[0]] }, 'a', 'g', ['g'], 'p'.repeat(5000));
+  assert.deepEqual([alone.answerIds.length, inject.onCommandLine(alone.text) < 24000], [1, true], 'a long one full of quotes still goes, on its own');
+  assert.ok(inject.promptBlocks(s, 'a', 'g', ['g'], 'p').questionIds.length > 0, 'a full set of answers still leaves room for questions');
+});
+
+test('answers are claimed while a run starts, and go back if it never does', () => {
+  const claimed = new Set();
+  const stamped = [];
+  const first = inject.claimAnswers(claimed, ['x', 'y'], () => stamped.push('first'));
+  assert.deepEqual([...claimed], ['x', 'y']);
+  first(false);
+  first(true); // too late: it already failed
+  assert.deepEqual([claimed.size, stamped], [0, []]);
+  const second = inject.claimAnswers(claimed, ['x'], () => stamped.push('second'));
+  second(true); second(true); second(false);
+  assert.deepEqual([claimed.size, stamped], [0, ['second']]);
+});
+
 test('main.js marks answers collected only once the run has started, and survives one that can\'t start', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const headless = main.slice(main.indexOf('// --- Headless run (default, unchanged) ---'));
   const spawn = headless.indexOf('spawnHeadlessClaude(fullPrompt');
-  assert.ok(headless.indexOf('} catch (err) {', spawn) < headless.indexOf('promptDelivered();', spawn));
-  assert.match(headless.slice(spawn, headless.indexOf('promptDelivered();', spawn)), /finalizeAgentRun\(/);
+  assert.ok(spawn > 0);
+  assert.match(headless, /child\.once\('spawn', \(\) => answersCollected\(true\)\)/);
+  assert.match(headless.slice(spawn), /catch \(err\) \{[^}]*answersCollected\(false\);\s*finalizeAgentRun\(/);
+  assert.match(headless.slice(headless.indexOf("child.on('error'")), /^[^}]*answersCollected\(false\)/);
+  const interactive = main.slice(main.indexOf('// --- Interactive scheduled run (opt-in) ---'), main.indexOf('// --- Headless run (default, unchanged) ---'));
+  assert.match(interactive, /onPromptSent: \(\) => answersCollected\(true\)/);
+  assert.match(interactive, /onComplete: \(result\) => \{\s*answersCollected\(false\);/);
+  // Recommendations are for the questions as they stood when the run began, so they go on before its new ones.
+  const hook = main.slice(main.indexOf('function finalizeAgentRun('));
+  assert.ok(hook.indexOf('FindingsStore.applyRecommendations(') < hook.indexOf('FindingsStore.upsertFindings('));
 });
 
 test('the cards know which answer is recommended and what accepting them all would do', () => {

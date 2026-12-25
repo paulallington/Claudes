@@ -41,7 +41,7 @@ const { chooseInstallCommand, FALLBACK_INSTALL_COMMAND } = require('./lib/headro
 const { planHeadroomWatchdog } = require('./lib/headroom-watchdog');
 const { columnTranscriptPath, resolveTranscriptPath, isUnderProjectsRoot } = require('./lib/voice-transcript-path');
 const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice-personality');
-const { atomicWriteJson, readJsonWithRecovery } = require('./lib/config-io');
+const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
 const { tagBackgroundEvent } = require('./lib/voice-background');
 const { resolveProjectMcpSpawn, matchesProjectScope } = require('./lib/mcp-project');
@@ -71,7 +71,7 @@ const { checkAttachmentPath, checkAttachmentOpenPath, checkAttachmentContainment
 const FindingsStore = require('./lib/findings-store');
 const AutomationSidebarView = require('./lib/automation-sidebar-view');
 const { isFresh: statIsFresh } = require('./lib/stat-cache');
-const { buildResolutionsBlock, pendingResolutionIds, buildOpenQuestionsBlock, openQuestionIds } = require('./lib/findings-resolution-injection');
+const { promptBlocks, claimAnswers } = require('./lib/findings-resolution-injection');
 const https = require('https');
 
 // GUI launches don't inherit the user's shell PATH, so tools installed to
@@ -1056,7 +1056,7 @@ function readFindings() {
   if (findingsCache && statIsFresh(findingsCache, stat)) return findingsCache.data;
   findingsCache = null;
   const defaults = { version: 1, findings: [] };
-  const { data, recovered } = readJsonWithRecovery(FINDINGS_FILE);
+  const { data, recovered } = readJsonOrThrow(FINDINGS_FILE);
   const result = (data && typeof data === 'object') ? data : defaults;
   if (!Array.isArray(result.findings)) result.findings = [];
   if (typeof result.version !== 'number') result.version = 1;
@@ -7109,7 +7109,7 @@ ipcMain.handle('automations:getForProject', (event, projectPath) => {
 // health-checks every server (~40s). So the result is cached per profile
 // (each subscription has its own account/connectors) and refreshed in the
 // background. Cache shape: { byProfile: { [profileId]: { fetchedAt, connectors: [{name,url}] } },
-// labels: { [name]: what the user calls it } }
+// labels: { [profileId]: { [name]: what the user calls it } } }
 const CONNECTOR_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const CONNECTOR_REFRESH_TIMEOUT_MS = 120000;
 const CONNECTOR_AUTO_RETRY_MS = 5 * 60 * 1000;
@@ -7117,15 +7117,15 @@ const connectorRefreshes = new Map();     // profileId -> in-flight Promise
 const connectorRefreshAttempts = new Map(); // profileId -> last start ms (throttles auto-refresh after failures)
 
 function readConnectorCache() {
-  if (!fs.existsSync(MCP_CONNECTORS_FILE)) return { byProfile: {} };
-  const { data } = readJsonWithRecovery(MCP_CONNECTORS_FILE); // the user's own labels can't be fetched again
+  const { data } = readJsonOrThrow(MCP_CONNECTORS_FILE); // the user's own labels can't be fetched again
   if (data && typeof data === 'object' && data.byProfile && typeof data.byProfile === 'object') return data;
-  return { byProfile: {}, unreadable: true };
+  return { byProfile: {} };
 }
 
 function connectorUrlMap() {
   const out = {};
-  const cache = readConnectorCache();
+  let cache;
+  try { cache = readConnectorCache(); } catch (e) { console.warn('[mcp] connector cache not readable:', e && e.message); return out; }
   for (const pid of Object.keys(cache.byProfile)) {
     const entry = cache.byProfile[pid];
     for (const c of ((entry && Array.isArray(entry.connectors)) ? entry.connectors : [])) {
@@ -7162,7 +7162,6 @@ function refreshClaudeAiConnectors(profile) {
         try {
           fetchedAt = new Date().toISOString();
           const cache = readConnectorCache();
-          delete cache.unreadable;
           cache.byProfile[pid] = { fetchedAt, connectors };
           ensureConfigDir();
           atomicWriteJson(MCP_CONNECTORS_FILE, cache);
@@ -7240,7 +7239,7 @@ ipcMain.handle('automations:discoverMcpServers', (event, projectPath) => {
     const entry = cache.byProfile[profile.id];
     if (entry && Array.isArray(entry.connectors)) {
       const names = entry.connectors.filter((c) => c && c.name).map((c) => c.name);
-      const labels = connectorLabels(names, cache.labels);
+      const labels = connectorLabels(names, (cache.labels || {})[profile.id]);
       names.forEach((name) => servers.push({ name, scope: 'claude.ai', label: labels[name] }));
     }
     const fetchedAt = entry && entry.fetchedAt ? entry.fetchedAt : null;
@@ -7261,16 +7260,17 @@ ipcMain.handle('automations:discoverMcpServers', (event, projectPath) => {
 });
 
 // What the user calls a connector. Only the label on screen: its real name is still what's saved and matched.
-// An empty label goes back to claude.ai's.
-ipcMain.handle('mcp:renameConnector', (event, name, label) => {
+// An empty label goes back to claude.ai's. Kept per subscription: the same name can be another account on another one.
+ipcMain.handle('mcp:renameConnector', (event, projectPath, name, label) => {
   try {
     if (!isConnectorName(name) || name.length > 200) return { ok: false, error: 'invalid connector' };
     const cache = readConnectorCache();
-    if (cache.unreadable) return { ok: false, error: 'the connector list could not be read' };
-    const labels = new Map(Object.entries(cache.labels && typeof cache.labels === 'object' ? cache.labels : {}));
+    const pid = profileForProjectPath(projectPath).id;
+    const all = cache.labels && typeof cache.labels === 'object' ? cache.labels : {};
+    const labels = new Map(Object.entries(all[pid] || {}));
     const clean = cleanConnectorLabel(label);
     if (clean) labels.set(name, clean); else labels.delete(name);
-    cache.labels = Object.fromEntries(labels);
+    cache.labels = Object.assign({}, all, { [pid]: Object.fromEntries(labels) });
     ensureConfigDir();
     atomicWriteJson(MCP_CONNECTORS_FILE, cache);
     return { ok: true };
@@ -8751,10 +8751,12 @@ ipcMain.handle('findings:acknowledge',(event, id) => {
   }
 });
 
-ipcMain.handle('findings:resolve', (event, { id, choiceId, text } = {}) => {
+// `asked` is the question as it was on the card: an answer to one that has been replaced or answered since is refused.
+ipcMain.handle('findings:resolve', (event, { id, choiceId, text, asked } = {}) => {
   try {
     if (typeof id !== 'string' || !id) return { ok: false, error: 'invalid id' };
     const store = readFindings();
+    if (!FindingsStore.canAnswer(store, id, { choiceId, text }, asked)) return { ok: false, changed: true };
     const updated = FindingsStore.resolveFinding(store, id, { choiceId, text }, new Date().toISOString());
     writeFindings(updated);
     // Same reconciliation as findings:acknowledge — an answer given in one
@@ -9740,6 +9742,12 @@ function finalizeAgentRun(automationId, agentId, key, o) {
       // (queueFindingsNotification), not whether the inbox/badge reflect
       // reality.
       try {
+        // Before this run's own findings: they are for the questions as they stood when it began.
+        if (parsed.recommendations) {
+          const recommended = FindingsStore.applyRecommendations(readFindings(), automationId, agentId, parsed.recommendations);
+          writeFindings(recommended);
+          broadcastFindingsUpdated(recommended);
+        }
         if (parsed.attentionItems && parsed.attentionItems.length) {
           const runAgentName = (freshAuto.agents.find(ag => ag.id === agentId) || {}).name || agentId;
           // parseAgentResult doesn't validate attentionItems' shape — a
@@ -9778,11 +9786,6 @@ function finalizeAgentRun(automationId, agentId, key, o) {
               }
             }
           }
-        }
-        if (parsed.recommendations) {
-          const recommended = FindingsStore.applyRecommendations(readFindings(), automationId, agentId, parsed.recommendations);
-          writeFindings(recommended);
-          broadcastFindingsUpdated(recommended);
         }
       } catch (findingsErr) { console.error('[findings] write hook failed:', findingsErr && findingsErr.message); }
     }
@@ -9908,7 +9911,7 @@ function spawnInteractiveScheduled(prompt, cwd, opts) {
       ws.send(JSON.stringify({ type: 'write', id: ptyId, data: BRACKET_START + line + BRACKET_END }));
       // Submit after the paste has been processed by the TUI.
       setTimeout(() => {
-        try { if (!done && ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'write', id: ptyId, data: '\r' })); } catch { /* ignore */ }
+        try { if (!done && ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify({ type: 'write', id: ptyId, data: '\r' })); if (typeof opts.onPromptSent === 'function') opts.onPromptSent(); } } catch { /* ignore */ }
       }, 700);
     } catch { /* ignore */ }
   };
@@ -10009,6 +10012,8 @@ function spawnInteractiveScheduled(prompt, cwd, opts) {
 
   return { kill: () => finish({ status: 'interrupted', output: capTail(denoiseInteractive(buffer), 8000), lastError: 'Killed' }) };
 }
+
+const answersClaimed = new Set(); // finding ids whose answers are with a run that is still starting
 
 async function runAgent(automationId, agentId, opts) {
   opts = opts || {};
@@ -10145,32 +10150,6 @@ async function runAgent(automationId, agentId, opts) {
   }
   let fullPrompt = promptPrefix + agent.prompt + AGENT_PROMPT_SUFFIX;
 
-  // Answers to decisions this agent asked in a previous run, and its questions
-  // that still wait for one — see lib/findings-resolution-injection.js. Both
-  // are stamped as soon as the run has started (promptDelivered, below), so
-  // the same answer is never replayed on a later run; the block's own header
-  // promises "since your last run", and an automation handed a two-month-old
-  // answer as if it were new will re-action it. A run that can't start leaves
-  // them for the next. Best-effort: a findings.json read/write failure must
-  // never block the run itself. Nothing between here and the spawn waits.
-  let promptDelivered = () => {};
-  try {
-    const findingsForRun = readFindings();
-    const agentIds = automation.agents.map(ag => ag.id);
-    const deliveredIds = pendingResolutionIds(findingsForRun, automationId, agentId, agentIds);
-    const questionIds = openQuestionIds(findingsForRun, automationId, agentId);
-    fullPrompt += buildResolutionsBlock(findingsForRun, automationId, agentId, agentIds) + buildOpenQuestionsBlock(findingsForRun, automationId, agentId);
-    if (deliveredIds.length || questionIds.length) {
-      promptDelivered = () => {
-        try {
-          writeFindings(FindingsStore.markQuestionsAsked(FindingsStore.markResolutionsDelivered(readFindings(), deliveredIds, new Date().toISOString()), questionIds));
-        } catch (err) { console.error('[automations] failed to stamp delivered answers:', err); }
-      };
-    }
-  } catch (err) {
-    console.error('[automations] failed to build resolutions block:', err);
-  }
-
   // If passUpstreamContext is enabled, prepend upstream agents' summaries
   if (agent.passUpstreamContext && agent.runMode === 'run_after' && agent.runAfter && agent.runAfter.length > 0) {
     const upstreamParts = [];
@@ -10272,6 +10251,30 @@ async function runAgent(automationId, agentId, opts) {
   const hasConflictingSessionFlag = agentExtraArgs.includes('--resume') || agentExtraArgs.includes('--session-id');
   const finalizedSessionId = hasConflictingSessionFlag ? null : runSessionId;
 
+  // Answers to decisions this agent asked in a previous run, and its questions
+  // that still wait for one — see lib/findings-resolution-injection.js. They
+  // are stamped once the agent has them, so the same answer is never replayed
+  // on a later run: the block's own header promises "since your last run", and
+  // an automation handed a two-month-old answer as if it were new will
+  // re-action it. A run that never starts leaves them for the next, and until
+  // it is known which, no other run is given them. Best-effort: a
+  // findings.json read/write failure must never block the run itself.
+  let answersCollected = () => {};
+  try {
+    const pending = { version: 1, findings: readFindings().findings.filter(f => !answersClaimed.has(f.id)) };
+    const { text, answerIds, questionIds } = promptBlocks(pending, automationId, agentId, automation.agents.map(ag => ag.id), fullPrompt);
+    if (text) {
+      fullPrompt += text;
+      answersCollected = claimAnswers(answersClaimed, answerIds, () => {
+        try {
+          writeFindings(FindingsStore.markQuestionsAsked(FindingsStore.markResolutionsDelivered(readFindings(), answerIds, new Date().toISOString()), questionIds));
+        } catch (err) { console.error('[automations] failed to stamp delivered answers:', err); }
+      });
+    }
+  } catch (err) {
+    console.error('[automations] failed to build resolutions block:', err);
+  }
+
   // --- Interactive scheduled run (opt-in) ---
   if (agent.sessionMode === 'interactive') {
     interactiveRunActive = true;
@@ -10300,7 +10303,9 @@ async function runAgent(automationId, agentId, opts) {
         textChunks.push(clean);
         if (mainWindow) mainWindow.webContents.send('automations:agent-output', { automationId, agentId, chunk: clean });
       },
+      onPromptSent: () => answersCollected(true),
       onComplete: (result) => {
+        answersCollected(false);
         finalizeAgentRun(automationId, agentId, key, {
           sessionMode: 'interactive',
           status: result.status || 'completed',
@@ -10317,7 +10322,6 @@ async function runAgent(automationId, agentId, opts) {
     });
     runningAgents.set(key, handle);
     agentLiveOutputBuffers.set(key, textChunks);
-    promptDelivered();
     return;
   }
 
@@ -10342,11 +10346,12 @@ async function runAgent(automationId, agentId, opts) {
       }
     });
   } catch (err) { // too long a prompt for a command line, say: without this the agent would count as running for ever
+    answersCollected(false);
     finalizeAgentRun(automationId, agentId, key, { status: 'error', exitCode: null, output: '', startedAt, cwd, profileId: profile.id, sessionId: null, lastError: err.message });
     return;
   }
-  promptDelivered();
   const child = spawned.child;
+  child.once('spawn', () => answersCollected(true));
 
   runningAgents.set(key, child);
   agentLiveOutputBuffers.set(key, textChunks);
@@ -10366,6 +10371,7 @@ async function runAgent(automationId, agentId, opts) {
   });
 
   child.on('error', (err) => {
+    answersCollected(false);
     forgetBackgroundSession(child);
     spawned.cleanup();
     finalizeAgentRun(automationId, agentId, key, {
