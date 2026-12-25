@@ -9,7 +9,7 @@ const claude = { five_hour: { utilization: 41.6, resets_at: '2027-01-15T10:00:00
 
 test('keeps how much is used and when it starts again, and nothing else', () => {
   assert.deepEqual(addPlanLimits(null, 'claude', claude, AT), { version: 1, claude: { at: AT,
-    session: { used: 42, resetsAt: '2027-01-15T10:00:00Z' }, week: { used: 80, resetsAt: null } } });
+    session: { used: 42, resetsAt: '2027-01-15T10:00:00Z' }, week: { used: 80, resetsAt: null }, models: [{ name: 'Opus', used: 5, resetsAt: null }] } });
 });
 
 test('Claude and Codex are kept side by side, and either can be missing a window', () => {
@@ -21,11 +21,31 @@ test('Claude and Codex are kept side by side, and either can be missing a window
 test('a model with a weekly limit of its own, such as Fable, is kept beside the general one', () => {
   const fable = { kind: 'weekly_scoped', percent: 60, percent_precise: 61.4, resets_at: '2027-01-15T10:00:00Z', scope: { model: { display_name: 'Fable' } }, secret: 1 };
   const got = addPlanLimits(null, 'claude', { ...claude, limits: [fable, { kind: 'weekly_all', percent: 80 }] }, AT);
-  assert.deepEqual(got.claude.models, [{ name: 'Fable', used: 61, resetsAt: '2027-01-15T10:00:00Z' }]);
+  assert.deepEqual(got.claude.models, [{ name: 'Fable', used: 61, resetsAt: '2027-01-15T10:00:00Z' }, { name: 'Opus', used: 5, resetsAt: null }]);
   assert.deepEqual(addPlanLimits(got, 'codex', {}, AT).claude, got.claude);
   const odd = { claude: { at: AT, models: ['x', null, { name: 5, used: 1 }, { name: 'Fable', used: 'x' }, { name: 'Fable', used: 7, secret: 1 }] } };
   assert.deepEqual(addPlanLimits(odd, 'codex', {}, AT).claude.models, [{ name: 'Fable', used: 7, resetsAt: null }]);
   assert.deepEqual(addPlanLimits({ claude: { at: AT, models: 'x' } }, 'codex', {}, AT).claude, { at: AT, session: null, week: null });
+});
+
+const own = (name, percent) => ({ kind: 'weekly_scoped', percent, scope: { model: { display_name: name } } });
+const names = (store) => (store.claude.models || []).map((m) => m.name + ' ' + m.used);
+
+test('Opus and Sonnet are there however the answer gives them, and once each', () => {
+  const say = (data) => names(addPlanLimits(null, 'claude', data, AT));
+  assert.deepEqual(say({ seven_day_opus: {}, limits: [own('Opus', 9)] }), ['Opus 9']);
+  assert.deepEqual(say({ seven_day_opus: { utilization: 9 }, seven_day_sonnet: { utilization: 3 }, limits: [own('Opus', 9)] }), ['Opus 9', 'Sonnet 3']);
+  assert.deepEqual(say(null), []);
+});
+
+test('only something that looks like a model name gets in, only for Claude, and only a few', () => {
+  const many = [own('someone@example.com', 1), own('someone.with.a.long.name@example.com', 1), own('<b>x</b>', 1), own('Fable', 2), own('fable', 3), ...Array.from({ length: 50 }, (_, i) => own('Model ' + i, i))];
+  const got = addPlanLimits(null, 'claude', { limits: many }, AT);
+  assert.deepEqual(names(got), ['Fable 2', 'Model 0 0', 'Model 1 1', 'Model 2 2', 'Model 3 3', 'Model 4 4']);
+  assert.equal(addPlanLimits(null, 'codex', { limits: many }, AT).codex.models, undefined);
+  const edited = { claude: { at: AT, models: [{ name: 'someone@example.com', used: 1 }] }, codex: { at: AT, models: [{ name: 'Fable', used: 1 }] } };
+  assert.equal(addPlanLimits(edited, 'codex', {}, AT - 1).claude.models, undefined);
+  assert.equal(addPlanLimits(edited, 'claude', {}, AT + 1).codex.models, undefined);
 });
 
 test('a damaged file or a strange answer does no harm', () => {
