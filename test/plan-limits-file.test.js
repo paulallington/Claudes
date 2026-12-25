@@ -38,6 +38,13 @@ test('Opus and Sonnet are there however the answer gives them, and once each', (
   assert.deepEqual(say(null), []);
 });
 
+test('a model given twice keeps whichever reset time there is', () => {
+  const resets_at = '2027-01-15T10:00:00Z';
+  const say = (data) => addPlanLimits(null, 'claude', data, AT).claude.models;
+  assert.deepEqual(say({ seven_day_opus: { utilization: 9, resets_at }, limits: [own('Opus', 9)] }), [{ name: 'Opus', used: 9, resetsAt: resets_at }]);
+  assert.deepEqual(say({ seven_day_opus: { utilization: 9 }, limits: [{ ...own('Opus', 9), resets_at }] }), [{ name: 'Opus', used: 9, resetsAt: resets_at }]);
+});
+
 test('only something that looks like a model name gets in, only for Claude, and only a few', () => {
   const many = [own('someone@example.com', 1), own('someone.with.a.long.name@example.com', 1), own('<b>x</b>', 1), own('Fable', 2), own('fable', 3), ...Array.from({ length: 50 }, (_, i) => own('Model ' + i, i))];
   const got = addPlanLimits(null, 'claude', { limits: many }, AT);
