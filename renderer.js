@@ -2711,7 +2711,7 @@ function loadProjects() {
       // claude processes) over rehydrating from sessions.json.
       if (window.electronAPI && window.electronAPI.popoutTakeTransfer) {
         window.electronAPI.popoutTakeTransfer(popoutProjectKey).then(function (transfer) {
-          if (transfer && transfer.length > 0) {
+          if (transfer && transfer.length > 0 && !transfer[0].closedChats) {
             applyTransferredColumns(idx, transfer);
           } else {
             activatePopoutProject(idx);
@@ -2889,10 +2889,32 @@ async function collectColumnTransfer(state, projectPath) {
   return list;
 }
 
-window.collectPopoutTransferForClose = function () {
+window.collectPopoutTransferForClose = async function () {
   var state = popoutMode && projectStates.get(popoutProjectKey);
-  return state ? collectColumnTransfer(state, popoutProjectKey) : [];
+  if (!state) return [];
+  var list = await collectColumnTransfer(state, popoutProjectKey);
+  if (list.length) return list;
+  // Every chat was closed, but the file may still have them. Only the ids of the ones that were closed
+  // go across, never that nothing is open: the main window can't then lose a chat nobody closed.
+  var unsaved = unsavedChats.get(popoutProjectKey);
+  var closed = state.closedChats || [];
+  if (unsaved && unsaved.has(null)) closed = closed.concat(state.restoredChats || []);
+  return closed.length ? [{ closedChats: closed }] : [];
 };
+
+// Chats closed in a pop-out before it was docked, by project. Used once, the next time this window opens
+// that project's saved chats, and out of date as soon as this window saves them itself.
+var closedInPopout = new Map();
+
+function withoutClosedChats(projectPath, blob) {
+  var closed = closedInPopout.get(projectPath);
+  closedInPopout.delete(projectPath);
+  if (!closed || !blob || typeof blob !== 'object') return blob;
+  var stays = function (entry) { return !savedChatId(entry) || closed.indexOf(savedChatId(entry)) === -1; };
+  if (Array.isArray(blob.sessions)) blob.sessions = blob.sessions.filter(stays);
+  if (Array.isArray(blob.rows)) blob.rows.forEach(function (row) { if (row && Array.isArray(row.columns)) row.columns = row.columns.filter(stays); });
+  return blob;
+}
 
 function applyTransferredColumns(projIdx, transfer) {
   // Called when a window receives a pty transfer from another window.
@@ -3020,6 +3042,11 @@ function handleProjectPoppedIn(projectPath) {
 
   if (window.electronAPI && window.electronAPI.popoutTakeTransfer) {
     window.electronAPI.popoutTakeTransfer(projectPath).then(function (transfer) {
+      closedInPopout.delete(projectPath);
+      if (transfer && transfer.length > 0 && transfer[0].closedChats) {
+        closedInPopout.set(projectPath, transfer[0].closedChats);
+        transfer = null;
+      }
       if (transfer && transfer.length > 0) {
         applyTransferredColumns(idx, transfer);
       } else {
@@ -4328,6 +4355,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   state.savedHere = null;
   var savedHere = null; // what should be open here, once it's known
   state.restorePromise = readSavedChatsInTurn(projectPath).then(async function (blob) {
+    if (workspaceId == null) blob = withoutClosedChats(projectPath, blob);
     var here = workspaceId == null ? blob : blob && blob.workspaces && blob.workspaces[workspaceId];
     savedHere = here ? (workspaceId == null && Array.isArray(here.rows) ? legacyRowChats(here.rows) : here.sessions) : [];
     state.savedHere = savedHere; // for a window this moves to before it's all open
@@ -7544,6 +7572,7 @@ function persistSessions(projectKey, workspaceId) {
   if (state) {
     // Skip while restore is mid-flight — applyLayoutRatios will persist the correct shape on completion.
     if (state.restoringLayout) return Promise.resolve();
+    if (workspaceId == null) closedInPopout.delete(projectKey); // what's here now is newer
 
     // When the container is hidden (project not active), DOM measurements return 0. Use cached
     // ratios from the row/column objects instead so background session-sync persists still flush.

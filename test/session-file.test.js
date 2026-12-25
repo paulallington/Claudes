@@ -123,7 +123,7 @@ function app(disk) {
     diffSlotIndex: new Map(), activityTimers: new Map(), pendingEchoAt: {}, codexWatchCounts: new Map(), maximizedColumnId: null, lastFocusedColumnId: null, outputBatcher: null, clearTimeout,
     ...Object.fromEntries(['dismissCodexBadgeDetailsForColumn', 'stopSessionSync', 'stopContextMeterPoll', 'wsSend', 'releaseWebglForColumn', 'setFocusedColumn', 'refitAll', 'saveColumnCounts', 'updateProjectBadges', 'updateSidebarActivity'].map((f) => [f, () => {}])),
     projectsNeedingAttention: new Set(), setActiveWorkspace() {}, saveConfig() {}, renderProjectList() {},
-    collectColumnTransfer: async (s) => Array.from(s.columns.values()), disposeColumnLocalOnly() {}, activeProjectKey: null,
+    Date: { now: () => 0 }, Array, disposeColumnLocalOnly() {}, activeProjectKey: null, popoutMode: false, popoutProjectKey: 'project',
     config: { projects: [{ path: 'project', workspaces: [{ id: 'w' }] }] }, buildSpawnArgs: () => [],
     addColumn(args) { if (it.beforeAdd) it.beforeAdd(args); if (args && args === it.failOn) throw new Error('no terminal'); show(it.states.get('project'), args); },
     addRowToProject(s) { const row = { columnIds: [], el: { getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; },
@@ -138,7 +138,7 @@ function app(disk) {
   ctx.ensureCodexCatalog = async () => {}; ctx.codexRestoreModels = () => []; ctx.window.CodexSpawn = { buildCodexRestore: () => ({ opts: {} }), codexColumnIntent: () => ({ kind: 'codex', codexModel: 'new' }) };
   ctx.spawnCodexColumn = async () => { if (it.stuck) await it.stuck; show(it.states.get('project'), null); };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
-  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\n// A fresh claim')
+  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\nfunction applyTransferredColumns(') + cut('function handleProjectPoppedIn(', '\nfunction saveConfig(')
     + cut('function migrateColumnToWorkspace(', '\nfunction ') + cut('function findRowForColumn(', '\n}') + '\n}', ctx);
   it.move = (n, w) => {
     Object.assign(ctx, { popoutMode: false, refitAll() {}, setupResizeHandle() {}, document: { createElement: () => ({ dataset: {} }) },
@@ -149,6 +149,23 @@ function app(disk) {
     ctx.migrateColumnToWorkspace(n, w);
   };
   it.col = (n) => ctx.allColumns.get(n);
+  // Close this window, a pop-out, and hand what it says to the main one, which opens the project's saved chats.
+  it.dockInto = async (main) => {
+    ctx.popoutMode = true;
+    const list = JSON.parse(JSON.stringify(await ctx.window.collectPopoutTransferForClose()));
+    main.states.clear();
+    main.disk = it.disk;
+    await main.takeIn(list);
+    return list;
+  };
+  it.takeIn = async (list) => {
+    ctx.window.electronAPI.popoutTakeTransfer = async () => (list.length ? list : null);
+    ctx.setActiveProject = () => { if (!it.states.has('project')) it.states.set('project', newState()); it.opening = ctx.restoreSessions('project', null); };
+    ctx.applyTransferredColumns = () => { it.tookColumns = true; };
+    ctx.handleProjectPoppedIn('project');
+    await settle();
+    await it.opening;
+  };
   return Object.assign(it, {
     restore: () => ctx.restoreSessions('project', null), persist: (w = null) => ctx.persistSessions('project', w),
     deleteWorkspace: () => ctx.deleteWorkspace(0, 'w'), popOut: () => ctx.prepareAndPopOut('project'), remove: (n) => ctx.removeColumn(n), open: (id, key = 'project') => { if (!it.states.has(key)) it.states.set(key, newState()); return show(it.states.get(key), id); },
@@ -508,4 +525,87 @@ test('it says when a damaged file was set aside, and does not save that note', a
   await it.persist();
   assert.match(it.toasts[0], /sessions\.corrupt-1\.json/);
   assert.equal('damagedCopy' in it.disk, false);
+});
+
+// Closing the last chat in a popped-out project while its save is failing, then docking it.
+const noSaves = () => Array(50).fill(true);
+async function closedInAPopout(disk, close, failOn) {
+  const pop = app(disk);
+  pop.failOn = failOn || null;
+  await pop.restore();
+  pop.failSaves = noSaves();
+  close.forEach((n) => pop.remove(n));
+  await settle();
+  return pop;
+}
+
+test('a chat closed in a pop-out stays closed when it is docked before that is saved', async () => {
+  const pop = await closedInAPopout(twoChats(), [1, 2]);
+  assert.deepEqual(pop.saved(), ['one', 'two']);
+  const main = app(twoChats());
+  const list = await pop.dockInto(main);
+  assert.deepEqual(list, [{ closedChats: ['one', 'two'] }]);
+  assert.deepEqual(Array.from(main.states.get('project').columns.values()).map((c) => typeof c.sessionId), ['object']); // a new empty chat, as for any project with none
+  assert.deepEqual([main.saved(), main.saved('w')], [[], ['three']]);
+});
+
+test('docking brings back a chat that never opened in the pop-out, and only that one', async () => {
+  const pop = await closedInAPopout(twoChats(), [1], 'two');
+  const main = app(twoChats());
+  await pop.dockInto(main);
+  assert.equal(main.states.get('project').columns.size, 1);
+  assert.deepEqual([main.saved(), main.saved('w')], [['two'], ['three']]);
+});
+
+test('a chat added to the file since is not lost with the closed ones', async () => {
+  const pop = await closedInAPopout(twoChats(), [1, 2]);
+  pop.disk.sessions.push({ sessionId: 'later' });
+  const main = app(twoChats());
+  await pop.dockInto(main);
+  assert.deepEqual([main.saved(), main.saved('w')], [['later'], ['three']]);
+});
+
+test('nothing is lost when the main window cannot read the file either', async () => {
+  const pop = await closedInAPopout(twoChats(), [1], 'two');
+  const main = app(twoChats());
+  main.locked = true;
+  await pop.dockInto(main);
+  assert.deepEqual([main.saved(), main.saved('w')], [['one', 'two'], ['three']]);
+  main.locked = false;
+  await main.restore(); // and coming back to it later still leaves the closed one out
+  assert.deepEqual([main.saved(), main.saved('w')], [['two'], ['three']]);
+});
+
+test('a chat moved into the project before its own have opened does not cost it any', async () => {
+  const pop = await closedInAPopout(twoChats(), [1], 'two');
+  const main = app(twoChats());
+  const list = JSON.parse(JSON.stringify(await (async () => { main.locked = true; return pop.dockInto(main); })()));
+  assert.equal(list.length, 1);
+  main.states.clear();
+  main.locked = false;
+  const n = main.open('moved', 'project::w');
+  main.states.get('project::w').restoreFailed = true;
+  main.col(n).workspaceId = 'w';
+  main.move(n, null);
+  await settle();
+  assert.deepEqual(main.saved().slice().sort(), ['moved', 'one', 'two']);
+  assert.deepEqual(main.saved('w'), ['three']);
+});
+
+test('chats closed and saved as usual leave nothing to hand over that matters', async () => {
+  const pop = app(twoChats());
+  await pop.restore();
+  pop.remove(1); pop.remove(2);
+  await settle();
+  const main = app(twoChats());
+  assert.deepEqual(await pop.dockInto(main), []);
+  assert.deepEqual([main.saved(), main.saved('w')], [[], ['three']]);
+});
+
+test('the older rows format leaves out only the closed chat', async () => {
+  const pop = await closedInAPopout({ version: 2, rows: [{ heightRatio: 1, columns: [{ sessionId: 'one' }, { sessionId: 'two' }] }] }, [1], 'two');
+  pop.disk = { version: 2, rows: [{ heightRatio: 1, columns: [{ sessionId: 'one' }, { sessionId: 'two' }] }] };
+  const main = app(twoChats());
+  await pop.dockInto(main);
+  assert.deepEqual(main.saved(), ['two']);
 });
