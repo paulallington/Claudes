@@ -2889,18 +2889,9 @@ async function collectColumnTransfer(state, projectPath) {
   return list;
 }
 
-window.collectPopoutTransferForClose = async function () {
+window.collectPopoutTransferForClose = function () {
   var state = popoutMode && projectStates.get(popoutProjectKey);
-  if (!state) return [];
-  var list = await collectColumnTransfer(state, popoutProjectKey);
-  // The last chat was closed but the file still has it, so the main window can't go by the file. Any
-  // that never opened here go too; `chats` is null when only the file can say which those are.
-  var unsaved = unsavedChats.get(popoutProjectKey);
-  if (!list.length && !state.restoringLayout && unsaved && unsaved.has(null)) {
-    list.push({ nothingOpen: true, minimizedIndex: -1, chatsUnopened: {
-      except: (state.restoredChats || []).concat(state.closedChats || []), chats: state.restoreFailed ? null : state.unopenedChats || [] } });
-  }
-  return list;
+  return state ? collectColumnTransfer(state, popoutProjectKey) : [];
 };
 
 function applyTransferredColumns(projIdx, transfer) {
@@ -2923,10 +2914,8 @@ function applyTransferredColumns(projIdx, transfer) {
     state.unopenedChats = kept.chatsUnopened.chats || [];
     state.restoredChats = kept.chatsUnopened.except;
   }
-  if (transfer[0].nothingOpen) state.suppressAutoSpawn = true; // the user closed them all
 
   transfer.forEach(function (entry) {
-    if (entry.nothingOpen) return;
     addColumn(entry.cmdArgs || [], null, {
       keepAutomationPage: true, // moving an existing terminal, not a spawn
       projectKey: project.path,
@@ -3369,6 +3358,12 @@ function openAutomationPageById(automationId, opts) {
       return window.AutomationSidebarView.projectPathKey(p.path) === key;
     });
     if (index < 0) return fail();
+    var project = config.projects[index];
+    var state = projectStates.get(stateKey(project.path, project.activeWorkspaceId == null ? null : project.activeWorkspaceId));
+    if (opts && opts.onlyIfOpen && (project.poppedOut || !state || !(state.columns.size || state.suppressAutoSpawn))) {
+      showToast('This automation is in ' + project.name + '. Open that project here to see it.');
+      return false;
+    }
     return openAutomationPage(index, automationId, opts);
   }).catch(fail);
 }
@@ -8605,8 +8600,8 @@ function openChatById(chatId) {
 }
 
 if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
-// The same for --open-automation=<id>. It only opens the page.
-if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id) { openAutomationPageById(id); });
+// The same for --open-automation=<id>. It only opens the page, and never a project that would start chats.
+if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id) { openAutomationPageById(id, { onlyIfOpen: true }); });
 
 // Asked for from outside with --new-chat=<id> (see lib/new-chat.js): a new Claude chat in that project,
 // started as the Spawn button would, with the message typed in and not sent.

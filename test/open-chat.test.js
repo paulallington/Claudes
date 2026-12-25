@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const { parseOpenChat, parseOpenAutomation, findChatColumn } = require('../lib/open-chat');
 
 const ID = '93269c4d-9f15-4a47-ba94-08b76625ae33';
@@ -119,5 +120,23 @@ test('wired up: an automation asked for from outside opens its page in the main 
   const at = main.indexOf("app.on('second-instance'");
   assert.match(main.slice(at, at + 1800), /parseOpenAutomation\(argv\)[\s\S]*mainWindow\.webContents\.send\('automation:open'/);
   assert.match(read('preload.js'), /onOpenAutomation: \(cb\) => ipcRenderer\.on\('automation:open'/);
-  assert.match(read('renderer.js'), /onOpenAutomation\(function \(id\) \{ openAutomationPageById\(id\); \}\)/);
+  assert.match(read('renderer.js'), /openAutomationPageById\(id, \{ onlyIfOpen: true \}\)/);
+});
+
+test('an automation in a project that is not open here says where it is, and starts nothing', async () => {
+  const code = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8').replaceAll('\r\n', '\n'), from = code.indexOf('function openAutomationPageById(');
+  const go = async (project, states) => {
+    const did = [];
+    const ctx = { popoutMode: false, showToast: (m) => did.push(m), config: { projects: [project] }, projectStates: new Map(states), stateKey: (p) => p,
+      openAutomationPage: () => did.push('opened'),
+      window: { AutomationSidebarView: { projectPathKey: (p) => p }, electronAPI: { getAutomations: async () => ({ automations: [{ id: 'auto_1', projectPath: 'p' }] }) } } };
+    vm.runInNewContext(code.slice(from, code.indexOf('\n}', from) + 2), ctx);
+    await ctx.openAutomationPageById('auto_1', { onlyIfOpen: true });
+    return did;
+  };
+  const p = { path: 'p', name: 'Acme' }, live = [['p', { columns: new Map([[1, {}]]) }]], says = ['This automation is in Acme. Open that project here to see it.'];
+  assert.deepEqual(await go(p, live), ['opened']);
+  assert.deepEqual(await go(p, []), says);
+  assert.deepEqual(await go(p, [['p', { columns: new Map() }]]), says);
+  assert.deepEqual(await go({ ...p, poppedOut: true }, live), says);
 });

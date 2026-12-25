@@ -23,6 +23,14 @@ test('a damaged file or a strange answer does no harm', () => {
   assert.equal(addPlanLimits(null, 'claude', { five_hour: { utilization: 'NaN' }, seven_day: { utilization: 250 } }, AT).claude.week.used, 100);
 });
 
+test('only our own fields are carried over, and a late older answer changes nothing', () => {
+  const store = { claude: { at: AT, secret: 1, session: { used: 900, resetsAt: 'soon', secret: 1 }, week: [] } };
+  assert.deepEqual(addPlanLimits(store, 'codex', {}, AT).claude, { at: AT, session: { used: 100, resetsAt: null }, week: null });
+  const newer = addPlanLimits(null, 'claude', claude, AT + 500);
+  assert.deepEqual(addPlanLimits(newer, 'claude', { five_hour: { utilization: 1 } }, AT), newer);
+  assert.equal(addPlanLimits(newer, 'claude', claude, AT - 3600000).claude.at, AT - 3600000); // the clock was put right
+});
+
 test('wired up: written after each fresh answer, for the main subscription only, and never in the way', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(main, /if \(profile\.isPrimary\) savePlanLimits\('claude', data, now\);/);
