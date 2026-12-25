@@ -38,6 +38,12 @@ test('Opus and Sonnet are there however the answer gives them, and once each', (
   assert.deepEqual(say(null), []);
 });
 
+test('a reset time that no clock could show is left out', () => {
+  const say = (resets_at) => addPlanLimits(null, 'claude', { five_hour: { utilization: 1, resets_at } }, AT).claude.session.resetsAt;
+  for (const bad of ['2027-01-15T25:99:00Z', '2027-13-01T10:00:00Z', '2027-01-15T10:00:61Z', '2027-01-15T::::::Z']) assert.equal(say(bad), null, bad);
+  for (const good of ['2027-01-15T10:00:00Z', '2027-01-15T10:00:00.123456+00:00']) assert.equal(say(good), good);
+});
+
 test('a model given twice keeps whichever reset time there is', () => {
   const resets_at = '2027-01-15T10:00:00Z';
   const say = (data) => addPlanLimits(null, 'claude', data, AT).claude.models;
