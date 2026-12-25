@@ -8784,6 +8784,21 @@ ipcMain.handle('findings:resolveRecommended', (event, answers) => {
   }
 });
 
+// Clear many at once: [{ id, seenAt }] exactly as the user was shown them (see FindingsStore.clearFindings).
+ipcMain.handle('findings:clear', (event, shown) => {
+  try {
+    if (!Array.isArray(shown) || shown.length > 1000) return { ok: false, error: 'invalid list' };
+    const { store: updated, ids } = FindingsStore.clearFindings(readFindings(), shown, new Date().toISOString());
+    if (ids.length) {
+      writeFindings(updated);
+      broadcastFindingsUpdated(updated);
+    }
+    return { ok: true, cleared: ids.length };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
 ipcMain.handle('findings:acknowledgeAll', (event, filter) => {
   try {
     const safeFilter = (filter && typeof filter === 'object' && typeof filter.automationId === 'string')

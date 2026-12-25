@@ -492,3 +492,53 @@ test('listFindings can scope to one automation and to open findings (unacknowled
   var openAll = listFindings(store, { openOnly: true }).map(f => f.summary).sort();
   assert.deepEqual(openAll, ['acked, decision pending', 'other automation', 'plain unacked']);
 });
+
+test('done closes a waiting question without an answer, and it comes back only for a different question', () => {
+  const { isOpen, clearFindings } = require('../lib/findings-store');
+  const { promptBlocks } = require('../lib/findings-resolution-injection');
+  const ask = (prompt, options) => [{ automationId: 'a', agentId: 'g', item: { key: 'k', summary: 'Newsletters pile up', decision: { prompt, options: options || [{ id: 'y', label: 'Yes' }, { id: 'n', label: 'No' }] } } }];
+  const first = upsertFindings(null, ask('Shall I archive the newsletters?'), '2026-01-01T00:00:00.000Z').store;
+  const id = first.findings[0].id;
+  const closed = clearFindings(first, [{ id, seenAt: first.findings[0].lastSeenAt }], '2026-01-02T00:00:00.000Z').store;
+  assert.equal(isOpen(closed.findings[0]), false);
+  assert.equal(closed.findings[0].resolution, null);
+  assert.deepEqual(listFindings(closed, { openOnly: true }), []);
+  assert.equal(promptBlocks(closed, 'a', 'g', ['g']).text, '', 'nothing is said to the automation');
+
+  const again = upsertFindings(closed, ask('Shall I archive the newsletters now?'), '2026-01-03T00:00:00.000Z');
+  assert.equal(isOpen(again.store.findings[0]), false);
+  assert.equal(again.newFindings.length, 0);
+  const other = upsertFindings(again.store, ask('Delete the whole mailbox label instead?', [{ id: 'del', label: 'Delete' }]), '2026-01-04T00:00:00.000Z');
+  assert.equal(isOpen(other.store.findings[0]), true);
+  assert.equal('closedAt' in other.store.findings[0], false);
+  assert.equal(other.newFindings.length, 1);
+
+  // Closed ones can be pruned like anything else that is finished with; waiting ones never are.
+  assert.equal(pruneFindings(closed, '2026-06-01T00:00:00.000Z').findings.length, 0);
+  assert.equal(pruneFindings(first, '2026-06-01T00:00:00.000Z').findings.length, 1);
+
+  // Many at once, only as they were shown.
+  assert.deepEqual(clearFindings(first, [{ id, seenAt: 'earlier' }, null, { id: 'nope' }], '2026-01-02T00:00:00.000Z').ids, []);
+  const cleared = clearFindings(first, [{ id, seenAt: first.findings[0].lastSeenAt }], '2026-01-02T00:00:00.000Z');
+  assert.deepEqual([cleared.ids, isOpen(cleared.store.findings[0])], [[id], false]);
+  assert.deepEqual(clearFindings(cleared.store, [{ id, seenAt: first.findings[0].lastSeenAt }], '2026-01-05T00:00:00.000Z').ids, []);
+  const answered = resolveFinding(first, id, { choiceId: 'y' }, '2026-01-02T00:00:00.000Z');
+  assert.deepEqual(clearFindings(answered, [{ id, seenAt: first.findings[0].lastSeenAt }], '2026-01-05T00:00:00.000Z').store, answered);
+  // One already acknowledged can still be closed.
+  const acked = acknowledgeFinding(first, id, '2026-01-02T00:00:00.000Z');
+  assert.equal(isOpen(acked.findings[0]), true);
+  assert.deepEqual(clearFindings(acked, [{ id, seenAt: first.findings[0].lastSeenAt }], '2026-01-05T00:00:00.000Z').ids, [id]);
+  // "All done" still leaves a waiting question alone.
+  assert.equal(isOpen(acknowledgeAll(first, null, '2026-01-02T00:00:00.000Z').findings[0]), true);
+});
+
+test('the sidebar counts open items by the same rule', () => {
+  const { isOpen } = require('../lib/findings-store');
+  const { openItemCount, openItemCounts } = require('../lib/automation-sidebar-view');
+  const d = { options: [] };
+  [{}, { acknowledgedAt: 'x' }, { acknowledgedAt: 'x', decision: d }, { acknowledgedAt: 'x', decision: d, closedAt: 'x' }, { acknowledgedAt: 'x', decision: d, resolution: {} }, { decision: d }].forEach(function (f) {
+    const one = Object.assign({ automationId: 'a' }, f);
+    assert.equal(openItemCount([one], 'a'), isOpen(one) ? 1 : 0, JSON.stringify(f));
+    assert.equal(openItemCounts([one]).a || 0, isOpen(one) ? 1 : 0, JSON.stringify(f));
+  });
+});

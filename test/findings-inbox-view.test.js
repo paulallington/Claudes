@@ -100,3 +100,19 @@ test('resolutionSummaryLabel falls back to the raw choiceId when no option match
   var label = resolutionSummaryLabel(finding, '2026-08-01T00:00:30.000Z');
   assert.equal(label, 'Resolved as: custom (30s ago)');
 });
+
+test('oldItems lists what has not been raised for a week', () => {
+  const { oldItems } = require('../lib/findings-inbox-view');
+  const now = '2026-01-20T00:00:00.000Z';
+  const at = (d) => '2026-01-' + d + 'T00:00:00.000Z';
+  const list = oldItems([
+    { id: 'new', lastSeenAt: at(19) },
+    { id: 'week', lastSeenAt: at(13), summary: 'A', decision: { prompt: 'Which?', options: [] } },
+    { id: 'note', lastSeenAt: at('02'), summary: 'B' },
+    { id: 'undated', lastSeenAt: null, summary: 'C' },
+    null,
+  ], now);
+  assert.deepEqual(list.map((f) => [f.id, f.seenAt, f.summary, f.prompt]), [['week', at(13), 'A', 'Which?'], ['note', at('02'), 'B', '']]);
+  assert.match(list[0].answer, /^Last raised .*7d ago/);
+  assert.deepEqual(oldItems(null, now), []);
+});

@@ -2266,9 +2266,9 @@ function promptForValue(message, value) {
   });
 }
 
-// Every recommended answer on one list, each with a tick to take it off. Resolves with the ones still ticked, or
-// null. Text comes from automations, so textContent only.
-function confirmRecommendedAnswers(answers) {
+// Every recommended answer, or old item, on one list, each with a tick to take it off. Resolves with the ones still
+// ticked, or null. Text comes from automations, so textContent only.
+function confirmFindingList(answers, question, verb) {
   return new Promise(function (resolve) {
     var overlay = document.createElement('div');
     overlay.className = 'snippet-prompt-overlay';
@@ -2276,7 +2276,7 @@ function confirmRecommendedAnswers(answers) {
     dialog.className = 'snippet-prompt-dialog recommended-dialog';
     var label = document.createElement('div');
     label.className = 'snippet-prompt-label';
-    label.textContent = 'Answer these as recommended? The automation acts on them on its next run. Untick any you want to answer yourself.';
+    label.textContent = question;
     var list = document.createElement('div');
     list.className = 'recommended-list';
     var actions = document.createElement('div');
@@ -2308,7 +2308,7 @@ function confirmRecommendedAnswers(answers) {
     });
     function count() {
       var n = boxes.filter(function (b) { return b.checked; }).length;
-      ok.textContent = 'Answer ' + n;
+      ok.textContent = verb + ' ' + n;
       ok.disabled = n === 0;
     }
     count();
@@ -19237,6 +19237,12 @@ function renderAutomationPageNeeds() {
     recommendedBtn.classList.toggle('hidden', recommended === 0);
     recommendedBtn.textContent = 'Do all recommended (' + recommended + ')';
   }
+  var oldBtn = automationPageNode('needs-old');
+  if (oldBtn) {
+    var old = window.FindingsInboxView.oldItems(needs, new Date()).length;
+    oldBtn.classList.toggle('hidden', old < 2);
+    oldBtn.textContent = 'Clear old ones (' + old + ')';
+  }
   var signature = automationPageNeedsSignature(needs);
   if (signature !== paneEl.dataset.signature) {
     var scrollTop = listEl.scrollTop;
@@ -19961,7 +19967,8 @@ function automationPageDisplayName(st) {
     recommendedBtn.addEventListener('click', function () {
       var st = automationPageState;
       if (!st) return;
-      confirmRecommendedAnswers(window.FindingsInboxView.recommendedAnswers(st.needs)).then(function (chosen) {
+      confirmFindingList(window.FindingsInboxView.recommendedAnswers(st.needs),
+        'Answer these as recommended? The automation acts on them on its next run. Untick any you want to answer yourself.', 'Answer').then(function (chosen) {
         if (!chosen || !chosen.length) return;
         return window.electronAPI.findingsResolveRecommended(chosen.map(function (a) { return { id: a.id, choiceId: a.choiceId, seenAt: a.seenAt }; })).then(function (res) {
           if (!res || !res.ok) throw new Error('not saved');
@@ -19970,6 +19977,24 @@ function automationPageDisplayName(st) {
           showToast('Answered ' + res.answered + '. The automation acts on them on its next run.' + (left ? ' ' + left + ' had changed, so they are still here.' : ''), { kind: 'success' });
         });
       }).catch(function () { showToast('Could not record the answers', { kind: 'error' }); });
+    });
+  }
+
+  var oldBtn = automationPageNode('needs-old');
+  if (oldBtn) {
+    oldBtn.addEventListener('click', function () {
+      var st = automationPageState;
+      if (!st) return;
+      confirmFindingList(window.FindingsInboxView.oldItems(st.needs, new Date()),
+        'Clear these? They haven\'t come up for a week or more. Questions close without an answer, and only come back if the automation asks something different. Untick any you want to keep.', 'Clear').then(function (chosen) {
+        if (!chosen || !chosen.length) return;
+        return window.electronAPI.findingsClear(chosen.map(function (a) { return { id: a.id, seenAt: a.seenAt }; })).then(function (res) {
+          if (!res || !res.ok) throw new Error('not saved');
+          refreshFindingSurfaces();
+          var left = chosen.length - res.cleared;
+          showToast('Cleared ' + res.cleared + '.' + (left ? ' ' + left + ' had changed, so they are still here.' : ''), { kind: 'success' });
+        });
+      }).catch(function () { showToast('Could not clear these', { kind: 'error' }); });
     });
   }
 
@@ -22139,7 +22164,7 @@ function buildFindingCard(finding, now, opts) {
   }
 
   actionsEl.appendChild(findingCardButton('findings-inbox-btn-ack', o.ackLabel || 'Acknowledge', function () {
-    findingsInboxAcknowledge(finding.id);
+    findingsInboxDone(finding);
   }));
   actionsEl.appendChild(findingCardButton('findings-inbox-btn-open-convo', view.findingConversationAction(finding).label, function () {
     findingsInboxOpenConversation(finding);
@@ -22243,9 +22268,13 @@ function findingsInboxResolve(finding, choiceId, text) {
   });
 }
 
-function findingsInboxAcknowledge(id) {
-  window.electronAPI.findingsAcknowledge(id).then(function () { refreshFindingSurfaces(); }).catch(function () {
-    if (typeof showToast === 'function') showToast('Could not acknowledge finding', { kind: 'error' });
+// Closes the finding, and its question if it has one: marking it done is the user saying they won't answer.
+function findingsInboxDone(finding) {
+  window.electronAPI.findingsClear([{ id: finding.id, seenAt: finding.lastSeenAt }]).then(function (res) {
+    if (!res || !res.ok) throw new Error('not saved');
+    refreshFindingSurfaces();
+  }).catch(function () {
+    if (typeof showToast === 'function') showToast('Could not mark this done', { kind: 'error' });
   });
 }
 
