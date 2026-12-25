@@ -68,7 +68,8 @@ Detected by scanning `~/.claude/projects/<path-key>/` for `.jsonl` files.
   can't be seen are taken out. A popped-out project gets it in its own window. The message goes to
   pty-server.js as `prefill`, never as an argument: `withPrefill` refuses it on Windows unless Claude is an
   `.exe`, because a batch file goes through cmd.exe, which runs whatever follows an `&`. The answer
-  waits until Claude has started with it.
+  waits until Claude has started with it. The one exception to "never sent": `send: true` with a single line of up to
+  200 characters goes to Claude straight away (as `-- <message>`), for a button that says what it will ask.
 - `desktop-results.json` holds the last 50 results of automations with "Share results with my
   desktop" ticked (`shareResults`, off by default; `lib/desktop-results.js`).
 - `plan-limits.json` holds how much of the Claude and Codex limits is used, and when they reset

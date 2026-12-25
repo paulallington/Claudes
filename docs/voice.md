@@ -85,7 +85,7 @@ Replies may end with a **🔊 (U+1F50A) summary line** — a spoken one-liner (t
 
 On a column's `Stop` hook (`onVoiceHookEvent` in renderer), auto-play runs only if eligible:
 
-- `voiceSettings.enabled` is true, the project is **not muted** (`isProjectVoiceMuted`), and the window is focused (`voiceWindowFocused`).
+- `voiceSettings.enabled` is true, the project is **not muted** and, with "Only the ones I pick", has been picked (`isProjectVoiceMuted`, `lib/voice-projects.js`), and the window is focused (`voiceWindowFocused`).
 - **`mode`** (the "What to speak" setting):
   - `all` → speak every column's reply (ignores focus).
   - `active` (default) / `active+notify` → **only the focused column** speaks.

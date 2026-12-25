@@ -36,6 +36,14 @@ test('nothing but the project and the message is taken from a request', () => {
   assert.deepEqual(Object.keys(readNewChat(ask(PROJECTS[0].path, 'Hello', { args: ['--x'], cwd: 'C:/', model: 'y' }), PROJECTS)), ['project', 'message']);
 });
 
+test('a message is only sent for the user when one short line asks for exactly that', () => {
+  const send = (message, more) => readNewChat(ask(PROJECTS[0].path, message, more), PROJECTS).send;
+  assert.equal(send('What needs me?', { send: true }), true);
+  for (const more of [{}, { send: false }, { send: 'true' }, { send: 1 }]) assert.equal(send('What needs me?', more), undefined);
+  for (const message of ['one\ntwo', 'a'.repeat(201)]) assert.equal(send(message, { send: true }), undefined);
+  for (const message of ['/clear', '!dir']) assert.ok(readNewChat(ask(PROJECTS[0].path, message, { send: true }), PROJECTS).why);
+});
+
 test('a message is refused if it is empty, too long, or a command', () => {
   for (const m of ['', ' \n ', '\u200b', '!del x', '  /clear', '\n\n   !del x', '#note', 'a'.repeat(4001)]) assert.ok(readNewChat(ask(PROJECTS[0].path, m), PROJECTS).why, JSON.stringify(m));
   for (const t of ['', '{', 'null', '7', '{"project":1,"message":"x"}']) assert.ok(readNewChat(t, PROJECTS).why, t);
@@ -62,7 +70,7 @@ async function start(request, setup = {}) {
   try {
     if (request !== null) fs.writeFileSync(path.join(dir, ID + '.json'), request);
     const did = [];
-    const win = (name) => ({ name, isDestroyed: () => false, webContents: { once: (e, f) => { ctx.gone = f; }, removeListener: () => { ctx.gone = null; }, send: (channel, r) => { did.push([name, channel, r.projectPath, r.message]); if (setup.answer !== false) setImmediate(() => ctx.newChatAnswered({ sender: ctx.wins[setup.liar || name].webContents }, { id: r.id, why: setup.answer || null })); } } });
+    const win = (name) => ({ name, isDestroyed: () => false, webContents: { once: (e, f) => { ctx.gone = f; }, removeListener: () => { ctx.gone = null; }, send: (channel, r) => { did.push([name, channel, r.projectPath, r.message].concat(r.send ? ['send'] : [])); if (setup.answer !== false) setImmediate(() => ctx.newChatAnswered({ sender: ctx.wins[setup.liar || name].webContents }, { id: r.id, why: setup.answer || null })); } } });
     const ctx = { path, fs, setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 30)), clearTimeout, Promise, Map, Date, JSON, console, readNewChat, REQUESTS_DIR: dir, readConfig: () => ({ projects: PROJECTS }),
       mainWindow: null, popoutWindows: new Map(), revealWindow: (w) => did.push(['reveal', w.name]), wins: {} };
     ctx.mainWindow = ctx.wins.main = win('main');
@@ -83,6 +91,7 @@ test('a request goes to the main window, is used up, and is answered', async () 
   assert.deepEqual(r.did, [['reveal', 'main'], ['main', 'chat:new', PROJECTS[0].path, 'Hello']]);
   assert.deepEqual(r.left, [ID + '.done.json']);
   assert.deepEqual(r.done, { ok: true });
+  assert.equal((await start(ask(PROJECTS[0].path, 'Hello', { send: true }))).did[1][4], 'send');
 });
 
 test('a popped-out project gets it in its own window, and the main one stays where it is', async () => {
@@ -124,19 +133,20 @@ async function open(setup = {}) {
   const ctx = { config: { activeProjectIndex: setup.at || 0, projects: PROJECTS }, popoutMode: !!setup.popout, popoutProjectKey: setup.popout, activeProjectKey: PROJECTS[setup.at || 0].path, maximizedColumnId: setup.max || null, voiceAttentionColumnId: 4, console: { error() {} },
     setActiveProject: async (i, startup, intent) => { did.push(['switch', i, intent]); if (!setup.stuck) ctx.activeProjectKey = PROJECTS[i].path; if (setup.elsewhere) ctx.config.projects = PROJECTS.map((p) => ({ ...p, activeWorkspaceId: 'w' })); },
     getActiveState: () => (setup.leaves && ctx.left ? { columns: new Map() } : state), toggleMaximizeColumn: (n) => did.push(['unmaximise', n]),
-    spawnFromOptions: async (row, agent, restore, message) => { did.push(['spawn', agent, message]); if (!setup.fails) state.columns.set(8, {}); },
+    spawnFromOptions: async (row, agent, restore, message, sendNow) => { did.push(['spawn', agent, message].concat(sendNow === false ? [] : [sendNow])); if (!setup.fails) state.columns.set(8, {}); },
     prefilled: async (id) => { did.push(['wait', id]); return setup.typed || null; },
     window: { electronAPI: { newChatDone: (r) => answers.push(r) } } };
   vm.runInNewContext(cut(read('renderer.js'), 'async function openNewChat(', '\n}'), ctx);
-  await ctx.openNewChat({ id: ID, projectPath: setup.path || PROJECTS[1].path, message: 'Hello' });
+  await ctx.openNewChat({ id: ID, projectPath: setup.path || PROJECTS[1].path, message: 'Hello', send: setup.send });
   assert.equal(answers.length, 1);
-  assert.equal(ctx.voiceAttentionColumnId, null);
+  assert.equal(ctx.voiceAttentionColumnId, setup.send && !setup.fails ? 8 : null); // the user is waiting to hear that one
   return { did, why: answers[0].why };
 }
 
 test('it switches to the project without a spare chat, then spawns Claude with the message', async () => {
   assert.deepEqual(await open({ max: 9 }), { did: [['switch', 1, 'spawn'], ['unmaximise', 9], ['spawn', 'claude', 'Hello'], ['wait', 8]], why: null });
   assert.deepEqual((await open({ at: 1 })).did, [['spawn', 'claude', 'Hello'], ['wait', 8]]);
+  assert.deepEqual((await open({ at: 1, send: true })).did, [['spawn', 'claude', 'Hello', true], ['wait', 8]]);
   assert.equal((await open({ typed: 'Claude did not start.' })).why, 'Claude did not start.');
   assert.deepEqual((await open({ popout: PROJECTS[1].path, at: 1 })).did, [['spawn', 'claude', 'Hello'], ['wait', 8]]);
 });
@@ -165,11 +175,14 @@ test('Windows never gets the message through a batch file, which would run what 
   const ctx = { process: { platform: 'win32' } };
   const server = read('pty-server.js');
   vm.runInNewContext(cut(server, 'function withPrefill(', '\n}'), ctx);
-  const args = (exe, prefill, cmd) => { const r = ctx.withPrefill(['--x'], prefill, cmd, exe); return r && Array.from(r); };
+  const args = (exe, prefill, cmd, sendNow) => { const r = ctx.withPrefill(['--x'], prefill, cmd, exe, sendNow); return r && Array.from(r); };
   assert.deepEqual(args('C:/bin/claude.EXE', 'R&D'), ['--x', '--prefill=R&D']);
   for (const exe of ['C:/npm/claude.cmd', 'C:/npm/claude.bat', 'C:/npm/claude', 'claude', 'C:/x.exe/claude.cmd', '']) assert.equal(args(exe, 'R&D'), null, exe);
   for (const bad of ['', null, undefined, 7, ['x'], 'a'.repeat(4001)]) assert.equal(args('C:/bin/claude.exe', bad), null);
   assert.equal(args('C:/bin/claude.exe', 'R&D', 'codex'), null);
+  assert.deepEqual(args('C:/bin/claude.exe', '--x R&D', undefined, true), ['--x', '--', '--x R&D']); // sent, and never read as an option
+  for (const not of ['true', 1]) assert.deepEqual(args('C:/bin/claude.exe', 'Hi', undefined, not), ['--x', '--prefill=Hi']);
+  assert.equal(args('C:/npm/claude.cmd', 'R&D', undefined, true), null);
   ctx.process.platform = 'linux';
   assert.deepEqual(args('/usr/bin/claude', 'R&D'), ['--x', '--prefill=R&D']);
   // Said either way, and what's on that screen stays out of the log.

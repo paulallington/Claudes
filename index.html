@@ -671,6 +671,14 @@
               </select>
               <span class="settings-hint">Only the focused column speaks in 'active' modes.</span>
             </div>
+            <div class="settings-field">
+              <label for="setting-voice-projects">Which projects</label>
+              <select id="setting-voice-projects" class="settings-input">
+                <option value="all">Every project, unless I mute it</option>
+                <option value="picked">Only the ones I pick</option>
+              </select>
+              <span class="settings-hint">To pick a project, right-click it in the sidebar and choose "Speak replies aloud". What's spoken is sent to ElevenLabs.</span>
+            </div>
             <label class="settings-toggle"><input type="checkbox" id="setting-voice-focuscatchup"><span>Speak a column's summary when I focus it (if it wasn't already spoken)</span></label>
             <label class="settings-toggle"><input type="checkbox" id="setting-voice-debuglog"><span>Save debug log</span></label>
             <span class="settings-hint">Writes the voice decision pipeline to <code>~/.claudes/voice-debug.log</code> for troubleshooting — off by default; no reply text leaves your machine. <button id="setting-voice-openlog" class="settings-browse-btn" style="padding:2px 8px;">Open log</button></span>
@@ -1691,6 +1699,7 @@
   <script src="./lib/session-target.js"></script>
   <script src="./lib/open-chat.js"></script>
   <script src="./lib/voice-background.js"></script>
+  <script src="./lib/voice-projects.js"></script>
   <script src="./lib/stale-hooks.js"></script>
   <script src="./lib/voice-text.js"></script>
   <script src="./lib/terminal-reply.js"></script>

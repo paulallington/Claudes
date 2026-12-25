@@ -7,6 +7,7 @@ test('normalizeVoiceSettings applies defaults for empty input', () => {
   assert.deepEqual(s, {
     enabled: false,
     mode: 'active',
+    projects: 'all',
     readingMode: 'auto',
     voiceId: '',
     voiceName: '',

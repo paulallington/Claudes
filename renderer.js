@@ -3867,7 +3867,7 @@ function buildProjectItem(project, index) {
     }
     addMenuItem(project.pinned ? 'Unpin' : 'Pin to top', 'toggle-pin');
     addMenuItem(isHidden ? 'Show Project' : 'Hide Project', 'toggle-hide');
-    addMenuItem(config.projects[projIndex].voiceMuted ? 'Unmute voice' : 'Mute voice', 'toggle-voice-mute');
+    addMenuItem(window.VoiceProjects.voiceMenu(project, voiceSettings).label, 'toggle-voice-mute');
     addMenuItem(project.exploreHaiku ? 'Explore: Haiku (on)' : 'Keep Explore on Haiku', 'toggle-explore-haiku');
     if (inGroup) {
       addMenuItem('Remove from "' + groupKey + '" group', 'ungroup');
@@ -4034,7 +4034,8 @@ function buildProjectItem(project, index) {
       } else if (action === 'import-automations') {
         importAutomationsFromFile(config.projects[projIndex].path);
       } else if (action === 'toggle-voice-mute') {
-        config.projects[projIndex].voiceMuted = !config.projects[projIndex].voiceMuted;
+        var voiceField = window.VoiceProjects.voiceMenu(config.projects[projIndex], voiceSettings).field;
+        config.projects[projIndex][voiceField] = !config.projects[projIndex][voiceField];
         saveConfig();
       }
       menu.style.display = 'none';
@@ -6415,6 +6416,7 @@ function addColumn(args, targetRow, opts) {
       : window.McpProject.appendProjectMcpArgs(sendMsg.args, mcpRes);
 
     vlog('spawn', { colId: id, cwd: cwd, cmd: sendMsg.cmd || 'claude', args: sendMsg.args });
+    if (opts.sendNow && !cmd) sendMsg.sendNow = true;
     // Text to put in the message box, for the user to read and send. Only this once: it isn't kept or logged.
     if (opts.prefill && !cmd) sendMsg.prefill = opts.prefill;
     gatedWsSend(sendMsg);
@@ -8769,7 +8771,7 @@ if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOp
 if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id) { openAutomationPageById(id, { onlyIfOpen: true }); });
 
 // Asked for from outside with --new-chat=<id> (see lib/new-chat.js): a new Claude chat in that project,
-// started as the Spawn button would, with the message typed in and not sent.
+// started as the Spawn button would, with the message typed in, and sent only if the request may.
 var prefillsAsked = new Map();
 // What went wrong, or null once Claude has started in this column with the message in its box.
 function prefilled(id) {
@@ -8811,8 +8813,9 @@ async function openNewChat(request) {
       } else {
         var before = Array.from(state.columns.keys());
         if (maximizedColumnId != null) toggleMaximizeColumn(maximizedColumnId);
-        await spawnFromOptions(null, 'claude', null, request.message);
+        await spawnFromOptions(null, 'claude', null, request.message, request.send === true);
         var added = Array.from(state.columns.keys()).filter(function (id) { return before.indexOf(id) === -1; });
+        if (added.length && request.send === true) voiceAttentionColumnId = added[added.length - 1]; // its answer is what they're waiting to hear
         why = added.length ? await prefilled(added[added.length - 1]) : 'The chat could not be started.';
       }
     }
@@ -13745,11 +13748,12 @@ function updateVoiceToggleUI() {
 
 // True when the project owning `projectKey` has its voice muted. Only gates
 // auto-play + focus catch-up — manual per-column buttons ignore this.
+// Muted, or not one of the picked ones (see lib/voice-projects.js).
 function isProjectVoiceMuted(projectKey) {
   try {
     var p = config && config.projects && config.projects.find(function (x) { return x.path === projectKey; });
-    return !!(p && p.voiceMuted);
-  } catch (e) { return false; }
+    return window.VoiceProjects.projectIsQuiet(p, voiceSettings);
+  } catch (e) { return true; }
 }
 
 // When the window regains focus, replay the currently-focused column's unspoken
@@ -14023,7 +14027,7 @@ async function spawnProjectDefault() {
 // `makeRow` is a lazy row-creation callback rather than an already-created
 // row so that an aborted spawn (project switched mid worktree-resolve)
 // doesn't leave a stray empty row behind.
-async function spawnFromOptions(makeRow, explicitAgent, restore, message) {
+async function spawnFromOptions(makeRow, explicitAgent, restore, message, sendNow) {
   var project = restore ? restore.project : config.projects[config.activeProjectIndex];
   if (!project || (!restore && project.path !== activeProjectKey)) return;
   var state = getActiveState();
@@ -14070,6 +14074,7 @@ async function spawnFromOptions(makeRow, explicitAgent, restore, message) {
   // though buildSpawnArgs skips --model for that case (see below).
   if (optModel.value) extra.model = optModel.value;
   if (message) extra.prefill = message;
+  if (message && sendNow) extra.sendNow = true;
   var args = buildSpawnArgs(resolved);
   var targetRow = makeRow ? makeRow() : null;
   addColumn(args.length > 0 ? args : null, targetRow, spawnOpts(extra));
@@ -16001,6 +16006,7 @@ function loadVoiceSettings() {
     v = v || {};
     enabledEl.checked = !!v.enabled;
     if (modeEl) modeEl.value = v.mode || 'active';
+    var projEl = document.getElementById('setting-voice-projects'); if (projEl) projEl.value = v.projects || 'all';
     if (modelEl) modelEl.value = v.modelId || 'eleven_flash_v2_5';
     if (readingModeEl) readingModeEl.value = v.readingMode || 'auto';
     if (maxEl) maxEl.value = (v.maxChars != null ? v.maxChars : 600);
@@ -16097,6 +16103,7 @@ function saveVoiceSettings() {
   var opt = voiceEl && voiceEl.options[voiceEl.selectedIndex];
   var payload = {
     mode: modeEl ? modeEl.value : 'active',
+    projects: (document.getElementById('setting-voice-projects') || {}).value || 'all',
     voiceId: opt ? opt.value : '',
     voiceName: opt ? opt.textContent : '',
     modelId: modelEl ? modelEl.value : 'eleven_flash_v2_5',
@@ -16193,6 +16200,8 @@ function saveVoiceSettings() {
 
   var focusCatchUpEl = document.getElementById('setting-voice-focuscatchup');
   if (focusCatchUpEl) focusCatchUpEl.addEventListener('change', saveVoiceSettings);
+  var projectsEl = document.getElementById('setting-voice-projects');
+  if (projectsEl) projectsEl.addEventListener('change', saveVoiceSettings);
 
   var debugLogEl = document.getElementById('setting-voice-debuglog');
   if (debugLogEl) debugLogEl.addEventListener('change', saveVoiceSettings);

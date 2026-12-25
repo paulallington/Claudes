@@ -383,13 +383,13 @@ function findClaude() {
 }
 
 let CLAUDE_PATH = findClaude();
-// A message for Claude Code's box, for the user to read and send (--new-chat). Returns null if this
+// A message for Claude Code's box, for the user to read and send (--new-chat), or already sent. Returns null if this
 // Claude can't be given one: on Windows a batch file goes through cmd.exe, which would run
 // whatever follows an & in the message, so only a real program gets it.
-function withPrefill(args, prefill, cmd, exe) {
+function withPrefill(args, prefill, cmd, exe, sendNow) {
   if (cmd || typeof prefill !== 'string' || !prefill || prefill.length > 4000) return null;
   if (process.platform === 'win32' && !/\.exe$/i.test(exe)) return null;
-  return args.concat('--prefill=' + prefill);
+  return args.concat(sendNow === true ? ['--', prefill] : '--prefill=' + prefill);
 }
 
 function claudePath() {
@@ -627,7 +627,7 @@ function handleConnection(ws, req) {
 
     switch (msg.type) {
       case 'create': {
-        const { id, cols, rows, cwd, args, cmd, env, spawnTicket, prefill } = msg;
+        const { id, cols, rows, cwd, args, cmd, env, spawnTicket, prefill, sendNow } = msg;
 
         // Window-local id counters can collide across windows. Replacing a live
         // pty would cross-wire write/kill into another window's session, so refuse.
@@ -714,7 +714,7 @@ function handleConnection(ws, req) {
           spawnCmd = process.execPath;
           spawnArgs = [entrypoint, ...spawnArgs];
         }
-        const prefilled = prefill ? withPrefill(argList, prefill, cmd, spawnCmd) : null;
+        const prefilled = prefill ? withPrefill(argList, prefill, cmd, spawnCmd, sendNow) : null;
         if (prefilled) spawnArgs = prefilled;
         try {
           p = pty.spawn(spawnCmd, spawnArgs, ptyOpts);

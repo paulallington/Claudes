@@ -6722,7 +6722,7 @@ ipcMain.handle('voice:setSettings', (event, incoming) => {
   // keys the renderer actually sent. Prevents partial saves (e.g. Apply
   // personality) from resetting enabled/mode/readingMode/etc. to defaults.
   const merged = Object.assign({}, normalizeVoiceSettings(existing));
-  ['enabled','mode','voiceId','voiceName','modelId','readingMode','maxChars','focusCatchUp','debugLog','personality','personalityPreset','stability','style','speed','similarityBoost','speakerBoost']
+  ['enabled','mode','projects','voiceId','voiceName','modelId','readingMode','maxChars','focusCatchUp','debugLog','personality','personalityPreset','stability','style','speed','similarityBoost','speakerBoost']
     .forEach((k) => { if (Object.prototype.hasOwnProperty.call(inc, k)) merged[k] = inc[k]; });
   const next = normalizeVoiceSettings(merged);
   // API key: set when a non-empty string is sent, clear on explicit clearApiKey, else preserve.
@@ -11004,7 +11004,7 @@ async function startNewChat(id) {
           contents.once('destroyed', closed);
           newChatsAsked.set(id, { sender: contents, answer });
           revealWindow(win);
-          contents.send('chat:new', { id, projectPath: asked.project.path, message: asked.message });
+          contents.send('chat:new', { id, projectPath: asked.project.path, message: asked.message, send: asked.send === true });
         });
       }
     }
