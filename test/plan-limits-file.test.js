@@ -18,6 +18,16 @@ test('Claude and Codex are kept side by side, and either can be missing a window
   assert.equal(both.claude.at, AT);
 });
 
+test('a model with a weekly limit of its own, such as Fable, is kept beside the general one', () => {
+  const fable = { kind: 'weekly_scoped', percent: 60, percent_precise: 61.4, resets_at: '2027-01-15T10:00:00Z', scope: { model: { display_name: 'Fable' } }, secret: 1 };
+  const got = addPlanLimits(null, 'claude', { ...claude, limits: [fable, { kind: 'weekly_all', percent: 80 }] }, AT);
+  assert.deepEqual(got.claude.models, [{ name: 'Fable', used: 61, resetsAt: '2027-01-15T10:00:00Z' }]);
+  assert.deepEqual(addPlanLimits(got, 'codex', {}, AT).claude, got.claude);
+  const odd = { claude: { at: AT, models: ['x', null, { name: 5, used: 1 }, { name: 'Fable', used: 'x' }, { name: 'Fable', used: 7, secret: 1 }] } };
+  assert.deepEqual(addPlanLimits(odd, 'codex', {}, AT).claude.models, [{ name: 'Fable', used: 7, resetsAt: null }]);
+  assert.deepEqual(addPlanLimits({ claude: { at: AT, models: 'x' } }, 'codex', {}, AT).claude, { at: AT, session: null, week: null });
+});
+
 test('a damaged file or a strange answer does no harm', () => {
   for (const store of [undefined, 'x', [], { claude: 'x', other: 1 }]) assert.deepEqual(Object.keys(addPlanLimits(store, 'codex', {}, AT)), ['version', 'codex']);
   assert.equal(addPlanLimits(null, 'claude', { five_hour: { utilization: 'NaN' }, seven_day: { utilization: 250 } }, AT).claude.week.used, 100);
