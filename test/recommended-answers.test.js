@@ -174,12 +174,18 @@ test('a different question with the same choices is asked again; the same one re
   s = store.markResolutionsDelivered(s, [s.findings[0].id], T(2));
   assert.equal(store.upsertFindings(s, [yesNo('Archive these 14 newsletters now?')], T(3)).newFindings.length, 0);
   assert.equal(store.upsertFindings(s, [yesNo('Filing failed. Delete the label and start over?')], T(3)).newFindings.length, 1);
+  // Asked in the summary alone.
+  const bare = (summary) => ({ automationId: 'a', agentId: 'g', item: { key: 'b', summary, decision: { options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] } } });
+  let b = start(bare('Archive the newsletters?'));
+  b = store.markResolutionsDelivered(store.resolveFinding(b, b.findings[0].id, { choiceId: 'yes' }, T(1)), [b.findings[0].id], T(2));
+  assert.equal(store.upsertFindings(b, [bare('Archive the 3 newsletters?')], T(3)).newFindings.length, 0);
+  assert.equal(store.upsertFindings(b, [bare('Delete attachments permanently?')], T(3)).newFindings.length, 1);
 });
 
 test('one answer counts only for the question that was on the card', () => {
   const s = start(ask('q'));
   const f = s.findings[0];
-  const can = (st, choice, asked) => store.canAnswer(st, f.id, choice, asked);
+  const can = (st, choice, asked) => store.canAnswer(st, f.id, choice, asked && { summary: f.summary, decision: asked });
   assert.equal(can(s, { choiceId: 'file' }, f.decision), true);
   assert.equal(can(s, { choiceId: 'file' }, JSON.parse(JSON.stringify(f.decision))), true);
   assert.equal(can(s, { choiceId: 'burn' }, f.decision), false, 'not one of its options');
@@ -188,27 +194,42 @@ test('one answer counts only for the question that was on the card', () => {
   assert.equal(can(s, { choiceId: 'file' }, Object.assign({}, f.decision, { prompt: 'Something else?' })), false, 'replaced since');
   assert.equal(can(s, { choiceId: 'file' }, undefined), false);
   assert.equal(can(store.resolveFinding(s, f.id, { choiceId: 'leave' }, T(1)), { choiceId: 'file' }, f.decision), false, 'already answered');
-  assert.equal(store.canAnswer(s, 'nope', { choiceId: 'file' }, f.decision), false);
+  assert.equal(store.canAnswer(s, 'nope', { choiceId: 'file' }, f), false);
   // A recommendation arriving meanwhile is not a different question.
   assert.equal(can(store.applyRecommendations(s, 'a', 'g', { q: 'file' }), { choiceId: 'file' }, f.decision), true);
+  // With no question of its own, the summary is the question; with one, a reworded summary changes nothing.
+  const bare = (summary, prompt) => start({ automationId: 'a', agentId: 'g', item: { key: 'k', summary, decision: { prompt, options: [{ id: 'yes' }] } } });
+  const old = bare('Archive newsletters?').findings[0];
+  const now = bare('Delete attachments?');
+  assert.equal(store.canAnswer(now, now.findings[0].id, { choiceId: 'yes' }, old), false);
+  const later = bare('About 14 now', 'Archive them?');
+  assert.equal(store.canAnswer(later, later.findings[0].id, { choiceId: 'yes' }, bare('About 12', 'Archive them?').findings[0]), true);
 });
 
-test('both blocks together keep the whole prompt inside a Windows command line', () => {
-  let s = start(...Array.from({ length: 200 }, (_, i) => ask('answered-"quoted"-' + i)));
-  s = { version: 1, findings: s.findings.map((f) => Object.assign({}, f, { resolution: { choiceId: 'file', text: 'say "yes"', resolvedAt: T(1), deliveredAt: null } })) };
-  s = store.upsertFindings(s, Array.from({ length: 60 }, (_, i) => ask('open-' + i)), T(1)).store;
-  for (const size of [100, 15000, 19000, 25000, 27900, 40000]) {
-    const own = 'p'.repeat(size);
-    const b = inject.promptBlocks(s, 'a', 'g', ['g'], own);
-    if (size < 28000) assert.ok(inject.onCommandLine(own + b.text) <= 29000, size + ' gave ' + inject.onCommandLine(own + b.text));
-    else assert.deepEqual(b, { text: '', answerIds: [], questionIds: [] });
-    assert.equal((b.text.match(/^answered-.*: file/gm) || []).length, b.answerIds.length);
-    assert.equal((b.text.match(/^open-\d+: /gm) || []).length, b.questionIds.length);
+test('however long the answers are, every run hands some over', () => {
+  const with_ = (texts) => ({ version: 1, findings: start(...texts.map((_, i) => ask('q' + i))).findings.map((f, i) => Object.assign({}, f, { resolution: { choiceId: null, text: texts[i], resolvedAt: T(1), deliveredAt: null } })) });
+  for (const length of [1, 3990, 4000]) for (const quotes of [0, 1490, 1491, 1492, 1493, 1494, 1495, 1496, 4000]) {
+    let s = with_(['"'.repeat(Math.min(quotes, length)) + 'x'.repeat(Math.max(0, length - quotes)), 'short', 'x'.repeat(4000)]);
+    for (let run = 0; run < 3; run++) {
+      const b = inject.promptBlocks(s, 'a', 'g', ['g']);
+      if (!s.findings.some((f) => !f.resolution.deliveredAt)) break;
+      assert.ok(b.answerIds.length > 0, length + ' with ' + quotes + ' quotes, run ' + run);
+      assert.equal((b.text.match(/^q\d: /gm) || []).length, b.answerIds.length);
+      s = store.markResolutionsDelivered(s, b.answerIds, T(2));
+    }
+    assert.ok(s.findings.every((f) => f.resolution.deliveredAt));
   }
-  const quotes = { version: 1, findings: s.findings.map((f, i) => i ? f : Object.assign({}, f, { resolution: { choiceId: null, text: '"'.repeat(4000), resolvedAt: T(1), deliveredAt: null } })) };
-  const alone = inject.promptBlocks({ version: 1, findings: [quotes.findings[0]] }, 'a', 'g', ['g'], 'p'.repeat(5000));
-  assert.deepEqual([alone.answerIds.length, inject.onCommandLine(alone.text) < 24000], [1, true], 'a long one full of quotes still goes, on its own');
-  assert.ok(inject.promptBlocks(s, 'a', 'g', ['g'], 'p').questionIds.length > 0, 'a full set of answers still leaves room for questions');
+});
+
+test('a prompt too long for a Windows command line goes in another way', () => {
+  assert.equal(inject.tooLongForCommandLine('p'.repeat(20000)), false);
+  assert.equal(inject.tooLongForCommandLine('p'.repeat(28001)), true);
+  assert.equal(inject.tooLongForCommandLine('"'.repeat(15000)), true, 'quotes take up more once escaped');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const spawn = main.slice(main.indexOf('function spawnHeadlessClaude('), main.indexOf('let streamBuffer', main.indexOf('function spawnHeadlessClaude(')));
+  assert.match(spawn, /const byStdin = tooLongForCommandLine\(prompt\)/);
+  assert.match(spawn, /byStdin \? \['--print'\] : \['--print', prompt\]/);
+  assert.match(spawn, /child\.stdin\.on\('error'[\s\S]*child\.stdin\.end\(prompt\)/);
 });
 
 test('answers are claimed while a run starts, and go back if it never does', () => {
@@ -270,4 +291,12 @@ test('main.js reads recommendations from every kind of result', () => {
   assert.equal(ctx.parseAgentResult('plain text').recommendations, null);
   assert.equal((main.match(/recommendations: j\.recommendations \|\| null/g) || []).length, 1, 'the sentinel file');
   assert.equal((main.match(/recommendations: o\.parsed\.recommendations \|\| null/g) || []).length, 1, 'and on through finalizeAgentRun');
+});
+
+test('an answer that is too long is never cut short without saying so', () => {
+  for (const file of ['renderer.js', 'findings-sticky.js']) {
+    const text = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    assert.doesNotMatch(text.slice(text.indexOf("'Type an answer…'"), text.indexOf("'Type an answer…'") + 900), /maxLength/);
+    assert.match(text, /setCustomValidity\(/);
+  }
 });

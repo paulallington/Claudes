@@ -113,17 +113,20 @@
       var input = document.createElement('input');
       input.type = 'text';
       input.placeholder = 'Type an answer…';
-      input.maxLength = 4000;
       var submitBtn = document.createElement('button');
       submitBtn.type = 'button';
       submitBtn.textContent = 'Send';
       var submit = function () {
         var text = input.value.trim();
         if (!text) return;
+        input.setCustomValidity(text.length > 4000 ? "That's too long to pass on whole. Keep it under 4,000 characters." : '');
+        if (!input.reportValidity()) return;
         resolve(finding, null, text);
       };
       submitBtn.addEventListener('click', submit);
       input.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+      input.addEventListener('input', function () { input.setCustomValidity(''); });
+      input.addEventListener('blur', function () { setTimeout(redrawWhenNobodyIsTyping, 300); }); // after any click it came from
       freeTextEl.appendChild(input);
       freeTextEl.appendChild(submitBtn);
       wrap.appendChild(freeTextEl);
@@ -136,9 +139,17 @@
     // Not removed optimistically like acknowledge(): answering also
     // acknowledges it, so it goes when the list is next loaded. If the
     // question had been replaced meanwhile, the new one appears instead.
-    window.electronAPI.findingsResolve(finding.id, { choiceId: choiceId, text: text, asked: finding.decision }).then(function () {
+    window.electronAPI.findingsResolve(finding.id, { choiceId: choiceId, text: text, asked: { summary: finding.summary, decision: finding.decision } }).then(function () {
       loadFindings();
     }).catch(function () { /* reconciled by next push */ });
+  }
+
+  // Runs report all the time: the list isn't redrawn under somebody typing an answer, but once they have finished.
+  var redrawWaiting = false;
+  function redrawWhenNobodyIsTyping() {
+    if (!redrawWaiting || Array.from(document.querySelectorAll('.fs-decision-freetext input')).some(function (i) { return i.value.trim(); })) return;
+    redrawWaiting = false;
+    loadFindings();
   }
 
   function render() {
@@ -206,9 +217,8 @@
     });
 
     window.electronAPI.onFindingsUpdated(function () {
-      // Don't redraw the list under somebody typing an answer.
-      if (Array.from(document.querySelectorAll('.fs-decision-freetext input')).some(function (i) { return i.value.trim(); })) return;
-      loadFindings();
+      redrawWaiting = true;
+      redrawWhenNobodyIsTyping();
     });
 
     loadFindings();

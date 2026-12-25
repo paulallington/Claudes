@@ -22211,17 +22211,20 @@ function renderFindingDecision(finding, now) {
     var input = document.createElement('input');
     input.type = 'text';
     input.placeholder = 'Type an answer…';
-    input.maxLength = 4000;
     var submitBtn = document.createElement('button');
     submitBtn.type = 'button';
     submitBtn.textContent = 'Send';
     var submit = function () {
       var text = input.value.trim();
       if (!text) return;
+      input.setCustomValidity(text.length > 4000 ? "That's too long to pass on whole. Keep it under 4,000 characters." : '');
+      if (!input.reportValidity()) return;
       findingsInboxResolve(finding, null, text);
     };
     submitBtn.addEventListener('click', submit);
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    input.addEventListener('input', function () { input.setCustomValidity(''); });
+    input.addEventListener('blur', function () { setTimeout(redrawWhenNobodyIsTyping, 300); }); // after any click it came from
     freeTextEl.appendChild(input);
     freeTextEl.appendChild(submitBtn);
     wrap.appendChild(freeTextEl);
@@ -22231,7 +22234,7 @@ function renderFindingDecision(finding, now) {
 }
 
 function findingsInboxResolve(finding, choiceId, text) {
-  window.electronAPI.findingsResolve(finding.id, { choiceId: choiceId, text: text, asked: finding.decision }).then(function (res) {
+  window.electronAPI.findingsResolve(finding.id, { choiceId: choiceId, text: text, asked: { summary: finding.summary, decision: finding.decision } }).then(function (res) {
     if (res && res.changed) showToast('That question has changed or been answered since. Nothing was recorded.', { kind: 'error' });
     else if (!res || !res.ok) throw new Error('not recorded');
     refreshFindingSurfaces();
@@ -22360,11 +22363,19 @@ if (findingsStickyBtn) {
   });
 }
 
+// Runs report all the time: the cards aren't redrawn under somebody typing an answer, but once they have finished.
+var findingsRedrawWaiting = false;
+function redrawWhenNobodyIsTyping() {
+  if (!findingsRedrawWaiting || Array.from(document.querySelectorAll('.findings-inbox-decision-freetext input')).some(function (i) { return i.value.trim(); })) return;
+  findingsRedrawWaiting = false;
+  loadAutomationPageNeeds();
+}
+
 if (window.electronAPI && window.electronAPI.onFindingsUpdated) {
   window.electronAPI.onFindingsUpdated(function () {
-    // Runs report all the time: don't redraw the cards under somebody typing an answer.
-    if (Array.from(document.querySelectorAll('.findings-inbox-decision-freetext input')).some(function (i) { return i.value.trim(); })) refreshSidebarAutomations();
-    else refreshFindingSurfaces();
+    refreshSidebarAutomations();
+    findingsRedrawWaiting = true;
+    redrawWhenNobodyIsTyping();
   });
 }
 

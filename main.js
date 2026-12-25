@@ -71,7 +71,7 @@ const { checkAttachmentPath, checkAttachmentOpenPath, checkAttachmentContainment
 const FindingsStore = require('./lib/findings-store');
 const AutomationSidebarView = require('./lib/automation-sidebar-view');
 const { isFresh: statIsFresh } = require('./lib/stat-cache');
-const { promptBlocks, claimAnswers } = require('./lib/findings-resolution-injection');
+const { promptBlocks, claimAnswers, tooLongForCommandLine } = require('./lib/findings-resolution-injection');
 const https = require('https');
 
 // GUI launches don't inherit the user's shell PATH, so tools installed to
@@ -8751,7 +8751,7 @@ ipcMain.handle('findings:acknowledge',(event, id) => {
   }
 });
 
-// `asked` is the question as it was on the card: an answer to one that has been replaced or answered since is refused.
+// `asked` is the finding as it was on the card: an answer to one that has been replaced or answered since is refused.
 ipcMain.handle('findings:resolve', (event, { id, choiceId, text, asked } = {}) => {
   try {
     if (typeof id !== 'string' || !id) return { ok: false, error: 'invalid id' };
@@ -9338,7 +9338,8 @@ function preRunPull(clonePath) {
  */
 function spawnHeadlessClaude(prompt, cwd, opts) {
   opts = opts || {};
-  const args = ['--print', prompt, '--output-format', 'stream-json', '--verbose'];
+  const byStdin = tooLongForCommandLine(prompt);
+  const args = (byStdin ? ['--print'] : ['--print', prompt]).concat('--output-format', 'stream-json', '--verbose');
   if (opts.skipPermissions) args.push('--dangerously-skip-permissions');
   if (opts.bare) args.push('--bare');
   if (opts.model) args.push('--model', opts.model);
@@ -9384,9 +9385,13 @@ function spawnHeadlessClaude(prompt, cwd, opts) {
 
   const child = spawn(getClaudePath(), args, {
     cwd: cwd,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [byStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     env: opts.env ? Object.assign({}, process.env, opts.env) : Object.assign({}, process.env)
   });
+  if (byStdin) {
+    child.stdin.on('error', () => { /* it went before reading it all: 'close' or 'error' says so */ });
+    child.stdin.end(prompt);
+  }
 
   let streamBuffer = '';
   child.stdout.on('data', (chunk) => {
@@ -10262,7 +10267,7 @@ async function runAgent(automationId, agentId, opts) {
   let answersCollected = () => {};
   try {
     const pending = { version: 1, findings: readFindings().findings.filter(f => !answersClaimed.has(f.id)) };
-    const { text, answerIds, questionIds } = promptBlocks(pending, automationId, agentId, automation.agents.map(ag => ag.id), fullPrompt);
+    const { text, answerIds, questionIds } = promptBlocks(pending, automationId, agentId, automation.agents.map(ag => ag.id));
     if (text) {
       fullPrompt += text;
       answersCollected = claimAnswers(answersClaimed, answerIds, () => {
