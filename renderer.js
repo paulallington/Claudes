@@ -2319,7 +2319,7 @@ function confirmRecommendedAnswers(answers) {
     dialog.appendChild(actions);
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
-    setTimeout(function () { ok.focus(); }, 0);
+    setTimeout(function () { cancel.focus(); }, 0); // not on Answer: a second Enter would accept a list nobody has read
     function done(v) {
       document.removeEventListener('keydown', onKey);
       if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
@@ -19963,7 +19963,7 @@ function automationPageDisplayName(st) {
       if (!st) return;
       confirmRecommendedAnswers(window.FindingsInboxView.recommendedAnswers(st.needs)).then(function (chosen) {
         if (!chosen || !chosen.length) return;
-        return window.electronAPI.findingsResolveRecommended(chosen.map(function (a) { return { id: a.id, choiceId: a.choiceId }; })).then(function (res) {
+        return window.electronAPI.findingsResolveRecommended(chosen.map(function (a) { return { id: a.id, choiceId: a.choiceId, seenAt: a.seenAt }; })).then(function (res) {
           if (!res || !res.ok) throw new Error('not saved');
           refreshFindingSurfaces();
           var left = chosen.length - res.answered;
@@ -20068,7 +20068,7 @@ function bindMcpConnectorRefresh(rootEl, projectPath, rerender) {
     btn.addEventListener('click', function (e) {
       e.preventDefault(); // it sits in the tick box's label
       promptForValue('What do you want to call this connector? Leave it empty for its usual name.', btn.getAttribute('data-label')).then(function (name) {
-        if (name === null) return;
+        if (name === null || name === btn.getAttribute('data-label')) return;
         return window.electronAPI.renameMcpConnector(btn.getAttribute('data-server'), name).then(function (res) {
           if (!res || !res.ok) throw new Error('not saved');
           rerender();

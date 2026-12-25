@@ -335,8 +335,8 @@ test('applyMcpScope: a respawn re-scoping an already-stamped allowlist replaces 
 test('connector labels: no prefix, no account code, and the name you gave it wins', () => {
   const names = ['claude.ai Gmail', 'claude.ai Google Calendar', 'claude.ai Gmail 5d52f168', 'claude.ai Gmail 00aa11bb', 'claude.ai Slack', 'claude.ai Room 12345678x', 'claude.ai Notes deadbeef'];
   assert.deepEqual(connectorLabels(names), {
-    'claude.ai Gmail': 'Gmail', 'claude.ai Google Calendar': 'Google Calendar', 'claude.ai Gmail 5d52f168': 'Gmail (account 2)',
-    'claude.ai Gmail 00aa11bb': 'Gmail (account 3)', 'claude.ai Slack': 'Slack', 'claude.ai Room 12345678x': 'Room 12345678x', 'claude.ai Notes deadbeef': 'Notes (account 1)'
+    'claude.ai Gmail': 'Gmail', 'claude.ai Google Calendar': 'Google Calendar', 'claude.ai Gmail 5d52f168': 'Gmail (account 3)',
+    'claude.ai Gmail 00aa11bb': 'Gmail (account 2)', 'claude.ai Slack': 'Slack', 'claude.ai Room 12345678x': 'Room 12345678x', 'claude.ai Notes deadbeef': 'Notes (account 1)'
   });
   const mine = connectorLabels(names, { 'claude.ai Gmail 5d52f168': 'Gmail (personal)', 'claude.ai Slack': '  ', 'claude.ai Gone': 'x', 'claude.ai Gmail': 7 });
   assert.equal(mine['claude.ai Gmail 5d52f168'], 'Gmail (personal)');
@@ -344,6 +344,8 @@ test('connector labels: no prefix, no account code, and the name you gave it win
   assert.equal(mine['claude.ai Gmail'], 'Gmail');
   assert.equal('claude.ai Gone' in mine, false);
   assert.deepEqual(connectorLabels(null, null), {});
+  assert.deepEqual(connectorLabels(names.slice().reverse()), connectorLabels(names), 'whatever order they are listed in');
+  assert.equal(connectorLabels(['claude.ai Report 20261225'])['claude.ai Report 20261225'], 'Report 20261225', 'a date is not an account');
   assert.equal(connectorLabels(['claude.ai __proto__'])['claude.ai __proto__'], '__proto__');
 });
 
