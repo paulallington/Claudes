@@ -95,6 +95,22 @@ test('Pop Out waits for concurrent Codex preparations including a failed one', {
   assert.equal((await transfer).length, 2);
 });
 
+test('a hand off to Codex says so when its project moved away before Codex started', async () => {
+  const start = renderer.indexOf('async function handoffColumnToCodex(');
+  for (const [started, kind] of [[undefined, 'error'], [{ managed: true }, 'success']]) {
+    const told = [];
+    const ctx = {
+      allColumns: new Map([[1, { sessionId: 'one', projectKey: 'project', workspaceId: null }]]), optCodexApproval: null, optCodexModel: null, optCodexEffort: null, optCodexTier: null,
+      showToast: (message, how) => told.push(how.kind), spawnCodexColumn: async () => started,
+      window: { CodexSpawn, electronAPI: { readColumnTranscript: async () => ({ ok: true, content: '' }), writeFile: async () => ({ success: true }) },
+        CodexHandoff: { extractTurns: () => [1], extractActivity() {}, buildHandoffDoc: () => '', handoffFileName: () => 'h.md', buildHandoffPrompt: () => '' } }
+    };
+    vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+    await ctx.handoffColumnToCodex(1);
+    assert.deepEqual(told, [kind]);
+  }
+});
+
 test('only a validated retry ID prevents PTY reattachment', async () => {
   const start = renderer.indexOf('  scheduleAttach(async function');
   const attach = renderer.slice(start, renderer.indexOf('  terminal.onData(', start));
@@ -208,7 +224,7 @@ test('docking does not take over a column already maximised in the receiving win
   const project = 'D:/project';
   const maximised = [];
   const ctx = {
-    projectStates: new Map(), maximizedColumnId: 99, activeProjectKey: null,
+    maximizedColumnId: 99, activeProjectKey: null,
     window: { CodexSpawn }, config: { projects: [{ path: project }] }, popoutMode: false,
     getOrCreateProjectState() { return { columns: new Map() }; }, addColumn() {},
     setActiveProject() {}, persistSessions() {}, minimizeColumn() {},
@@ -234,7 +250,7 @@ test('a project whose saved chats did not all open says so to the window it move
     const list = await ctx.collectColumnTransfer({ columns: new Map([[1, { cmd: 'claude' }]]), ...flags }, project);
     order.push('moved');
     const there = { columns: new Map() };
-    const other = { projectStates: new Map(), maximizedColumnId: null, activeProjectKey: null, popoutMode: false, window: { CodexSpawn },
+    const other = { maximizedColumnId: null, activeProjectKey: null, popoutMode: false, window: { CodexSpawn },
       config: { projects: [{ path: project }] }, getOrCreateProjectState: () => there, addColumn() {}, setActiveProject() {},
       persistSessions() { order.push('there ' + !!there.restoreFailed); }, allColumns: { has: () => false }, minimizeColumn() {}, toggleMaximizeColumn() {} };
     vm.runInNewContext(cut('function applyTransferredColumns(', 'function disposeColumnLocalOnly('), other);

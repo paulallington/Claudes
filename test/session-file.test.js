@@ -130,13 +130,13 @@ function app(disk) {
     rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a, applyLayoutRatios() {},
     showToast: (m) => it.toasts.push(m), console: { error: (...a) => it.errors.push(a), warn() {} },
     window: { SessionTarget: { resolveSessionLookupCwd: () => 'project' }, RowLayout: require('../lib/row-layout'), SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
-      popOutProject: async () => { it.poppedOut = true; }, popoutSetTransfer: async (p, list) => { it.handed = JSON.parse(JSON.stringify(list)); }, sessionExists: async (p, id) => { it.asked.push(id); await it.held[id]; return true; },
+      popOutProject: async () => { it.poppedOut = true; }, popoutSetTransfer: async (p, list) => { it.handed = JSON.parse(JSON.stringify(list)); }, sessionExists: async (p, id) => { it.asked.push(id); await it.held[id]; if (it.gone === 'unknown') throw locked(); return it.gone !== id; },
       loadSessions: async () => { if (it.locked) throw locked(); const seen = JSON.parse(JSON.stringify(it.disk)); if (it.slowRead) { it.slowRead = false; await new Promise((r) => setTimeout(r, 3)); } return seen; },
       saveSessions: async (p, blob) => { if (it.failSaves && it.failSaves.shift()) throw locked(); it.saves++; it.disk = JSON.parse(JSON.stringify(blob)); }
     } }
   };
   ctx.ensureCodexCatalog = async () => {}; ctx.codexRestoreModels = () => []; ctx.window.CodexSpawn = { buildCodexRestore: () => ({ opts: {} }), codexColumnIntent: () => ({ kind: 'codex', codexModel: 'new' }) };
-  ctx.spawnCodexColumn = async () => { if (it.stuck) await it.stuck; show(it.states.get('project'), null); };
+  ctx.spawnCodexColumn = async () => { if (it.stuck) await it.stuck; show(it.states.get('project'), null); return {}; };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
   vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\nfunction disposeColumnLocalOnly(') + cut('function handleProjectPoppedIn(', '\nfunction saveConfig(')
     + cut('function removeRowIfEmpty(', '\n}') + '\n}\n'
@@ -191,7 +191,7 @@ function receiver(disk) {
     toggleMaximizeColumn(id) { ctx.maximizedColumnId = ctx.maximizedColumnId === id ? null : id; it.toggles = (it.toggles || 0) + 1; },
     getOrCreateProjectState(key) { if (!it.states.has(key)) it.states.set(key, { rows: [], columns: new Map(), minimized: [], containerEl: null, focusedColumnId: null }); return it.states.get(key); },
     getActiveState: () => it.states.get('project'), setFocusedColumn(id) { it.states.get('project').focusedColumnId = id; it.focused.push(id); },
-    addColumn(args, row, opts) { if (row) it.rowsPicked = true; attach(it.becomes && it.becomes[args] ? it.becomes[args] : opts.reattachPtyId != null ? opts.sessionId : args, row); const s = it.states.get('project'); s.focusedColumnId = ctx.globalColumnId = Array.from(s.columns.keys()).pop(); },
+    addColumn(args, row, opts) { if (row) it.rowsPicked = true; attach(opts.reattachPtyId != null ? opts.sessionId : args, row); const s = it.states.get('project'); s.focusedColumnId = ctx.globalColumnId = Array.from(s.columns.keys()).pop(); },
   });
   it.attach = async (list) => { it.applyTransferred(0, JSON.parse(JSON.stringify(list))); await settle(); };
   it.shown = () => Array.from(it.states.get('project').columns.values()).map((c) => c.sessionId);
@@ -281,14 +281,119 @@ test('chats closed, or opened another way, while the missing ones open are not o
   assert.deepEqual([to.shown(), to.saved().sort()], [['three', 'slow'], ['slow', 'three']]);
 });
 
-test('a missing chat that starts again under another id, or never had one, is not kept twice', async () => {
+test('a missing Codex chat that never had an id is not kept twice', async () => {
   const to = receiver(three());
-  to.becomes = { slow: 'fresh' }; // its conversation was gone, so Claude started a new one
-  const codex = { kind: 'codex', codexModel: 'm' };
-  await to.attach([{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: ['one', 'three'], chats: [{ sessionId: 'slow' }, codex] } }]);
-  assert.deepEqual(to.saved().slice(0, 2), ['one', 'fresh']);
+  to.ctx.spawnCodexColumn = async () => { to.open(null); return { managed: false }; };
+  await to.attach([{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: ['one', 'three'], chats: [{ kind: 'codex', codexModel: 'm' }] } }]);
   assert.equal(to.states.get('project').unopenedChats.length, 0);
-  assert.equal(to.states.get('project').columns.size, 3);
+  assert.equal(to.states.get('project').columns.size, 2);
+});
+
+for (const gone of ['slow', 'unknown']) {
+  test('a missing chat whose conversation ' + (gone === 'slow' ? 'is not there' : 'cannot be looked up') + ' stays saved, and no new one opens in its place', async () => {
+    const to = receiver(three());
+    to.gone = gone;
+    const chats = [{ sessionId: 'slow', title: 'Slow' }, { sessionId: 'three', minimized: true }];
+    await to.attach([{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: ['one'], chats } }]);
+    assert.deepEqual(to.shown(), gone === 'slow' ? ['one', 'three'] : ['one']);
+    assert.deepEqual(to.saved().sort(), ['one', 'slow', 'three']);
+    assert.equal(to.disk.sessions.find((s) => s.sessionId === 'slow').title, 'Slow');
+    assert.deepEqual(to.minimised, gone === 'slow' ? ['three'] : undefined);
+    await to.persist();
+    assert.deepEqual(to.saved().sort(), ['one', 'slow', 'three']);
+  });
+}
+
+test('an ordinary restore still starts afresh when a conversation is gone', async () => {
+  const it = app(three());
+  it.gone = 'slow';
+  await it.restore();
+  assert.equal(it.states.get('project').columns.size, 3);
+});
+
+test('chats worked out only by a later save, the file being locked at first, are opened after it, once', async () => {
+  const to = receiver(three());
+  to.locked = true;
+  await to.attach([{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: [], chats: null } }]);
+  assert.deepEqual([to.shown(), to.saves, to.later.length], [['one'], 0, 1]);
+  to.locked = false;
+  to.failOn = 'three';
+  to.later.pop()(); // the save's own second go
+  await settle();
+  assert.deepEqual([to.shown(), to.saved()], [['one', 'slow'], ['one', 'slow', 'three']]);
+  to.failOn = null;
+  await to.persist();
+  await settle();
+  assert.deepEqual([to.shown(), to.saved()], [['one', 'slow'], ['one', 'slow', 'three']]);
+});
+
+// The real Codex start, with `prepared()` letting the bridge answer.
+function withCodex(it) {
+  const { ctx } = it, add = ctx.addColumn, start = renderer.indexOf('async function spawnCodexColumn(');
+  ctx.globalColumnId = 0; ctx.codexRestoreModels = () => null;
+  ctx.window.CodexSpawn = require('../lib/codex-spawn');
+  ctx.window.electronAPI.codexPrepareThread = () => new Promise((r) => { it.prepared = async () => { r({ ok: false }); await settle(); }; });
+  ctx.addColumn = (args, row, opts) => {
+    if (opts.cmd !== 'codex') return add(args, row, opts);
+    add(null, row, opts);
+    const col = ctx.allColumns.get(ctx.globalColumnId = Array.from(ctx.allColumns.keys()).pop());
+    Object.assign(col, { cmd: 'codex', cmdArgs: opts.persistedCmdArgs, codexThreadId: opts.codexRetryThreadId || null });
+  };
+  vm.runInNewContext(renderer.slice(start, renderer.indexOf('\n}', start) + 2), ctx);
+  return it;
+}
+const THREAD = '019c2d4e-1111-7222-8333-444455556666';
+
+for (const minimized of [false, true]) {
+  const chat = { kind: 'codex', codexPreset: 'auto', codexThreadId: THREAD, ...(minimized && { minimized }) };
+  const what = minimized ? 'a minimised Codex chat' : 'a Codex chat';
+  const hand = [{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: ['one'], chats: [chat] } }, { ptyId: 2, sessionId: 'other' }];
+
+  test('the focus stays on a column picked while ' + what + ' was getting ready', async () => {
+    const to = withCodex(receiver(three())), state = () => to.states.get('project');
+    await to.attach(hand);
+    assert.equal(state().focusedColumnId, 2);
+    state().focusedColumnId = 1; // clicked meanwhile
+    await to.prepared();
+    assert.deepEqual([state().columns.size, state().focusedColumnId], [3, 1]);
+  });
+
+  test(what + ' opened another way while it was getting ready is not opened again', async () => {
+    const to = withCodex(receiver(three())), state = to.states;
+    await to.attach(hand);
+    Object.assign(to.col(to.open(null)), { cmd: 'codex', codexThreadId: THREAD });
+    await to.prepared();
+    assert.equal(state.get('project').columns.size, 3);
+    assert.equal(to.minimised, undefined);
+  });
+
+  test(what + ' still getting ready when its project left and came back adds nothing to it', async () => {
+    const it = withCodex(app({ version: 2, sessions: [chat], workspaces: {} }));
+    const restoring = it.restore();
+    await settle();
+    it.states.set('project', { rows: [], columns: new Map(), minimized: [], containerEl: null });
+    await it.prepared();
+    await restoring;
+    assert.equal(it.states.get('project').columns.size, 0);
+    assert.equal(it.saves, 0);
+  });
+}
+
+test('a chat is not moved to a workspace while its own project is still opening chats', async () => {
+  const it = app(twoChats());
+  let letGo;
+  it.held.two = new Promise((r) => { letGo = r; });
+  const restoring = it.restore();
+  await settle();
+  it.move(1, 'w');
+  await settle();
+  letGo();
+  await restoring;
+  await settle();
+  assert.deepEqual([it.saved(), it.saved('w')], [['one', 'two'], ['three']]);
+  it.move(1, 'w'); // and it can be once they're open
+  await settle();
+  assert.deepEqual([it.saved(), it.saved('w')], [['two'], ['one', 'three']]);
 });
 
 test('missing chats that open beside a maximised one stay behind it, and minimised ones go to the dock', async () => {

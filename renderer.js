@@ -2976,11 +2976,9 @@ function applyTransferredColumns(projIdx, transfer) {
   if (maximizedEntry && allColumns.has(maximizedEntry.ptyId) && maximizedColumnId == null) {
     toggleMaximizeColumn(maximizedEntry.ptyId);
   }
-  // The save works out which chats are missing. Those get one more go, beside the ones that came across.
-  Promise.resolve(persistSessions(project.path, null)).then(function () {
-    if (projectStates.get(project.path) !== state || state.restoringLayout || state.restoreFailed) return;
-    if (state.unopenedChats && state.unopenedChats.length) return restoreSessions(project.path, null, true, true);
-  });
+  // The save works out which chats are missing, and they get one more go once it has.
+  state.retryUnopened = true;
+  persistSessions(project.path, null);
 }
 
 function disposeColumnLocalOnly(id) {
@@ -4355,6 +4353,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
   if (!state || state.restoringLayout || state.restorePromise) return state && state.restorePromise;
   // Guard writes from the first disk read until the complete slice is ready.
   state.restoringLayout = true;
+  state.retryUnopened = false;
   state.closedChats = [];
   state.reopened = [];
   state.savedHere = retry ? state.unopenedChats : null;
@@ -4411,6 +4410,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
           exists = await window.electronAPI.sessionExists(window.SessionTarget.resolveSessionLookupCwd(e, projectPath), e.sessionId, e.profileId || null);
         } catch (_) { exists = false; }
       }
+      if (retry && !exists) return null; // a new chat here would take the saved one's place, so leave it saved
       if (e.sessionId && !exists) {
         console.warn("Column '" + (e.title || e.sessionId) + "' session " + e.sessionId + " no longer exists; restoring fresh.");
       }
@@ -4588,7 +4588,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
       for (var k = 0; k < entries.length; k++) {
         var e = entries[k];
         if (notWanted(e.saved)) continue;
-        var focused = state.focusedColumnId;
+        var focused = null;
         var targetRow = rowsByIdx[e.rowIdx];
         if (!targetRow && !retry) {
           while (state.rows.length <= e.rowIdx) {
@@ -4624,11 +4624,13 @@ function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
         }
         if (moved()) return;
         if (codexSpec) {
-          await spawnCodexColumn(rowOpts.cwd || projectPath, targetRow, codexSpec, {
+          var opened = await spawnCodexColumn(rowOpts.cwd || projectPath, targetRow, codexSpec, {
             threadId: codexSpec.opts.codexThreadId,
-            columnOpts: rowOpts
+            columnOpts: rowOpts,
+            ready: function () { focused = state.focusedColumnId; return !notWanted(e.saved); }
           });
           if (moved()) return;
+          if (retry && !opened) continue;
           state.reopened.push(e.saved);
           retried(e.saved, focused);
           continue;
@@ -4647,7 +4649,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
         // local server's URL injected.
         var built = await buildResumeForEntry(e, rowOpts);
         if (moved()) return;
-        if (notWanted(e.saved)) continue;
+        if (!built || notWanted(e.saved)) continue;
         focused = state.focusedColumnId;
         addColumn(built.resumeArgs, targetRow, built.resumeRowOpts);
         retried(e.saved, focused);
@@ -4666,7 +4668,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
       for (var me = 0; me < minimizedEntries.length; me++) {
         var ment = minimizedEntries[me];
         if (notWanted(ment.saved)) continue;
-        var focusedBefore = state.focusedColumnId;
+        var focusedBefore = null;
         var minRowOpts = { projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true };
         if (ment.title) minRowOpts.title = ment.title;
         if (ment.model) minRowOpts.model = ment.model;
@@ -4687,16 +4689,18 @@ function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
         }
         if (moved()) return;
         if (minCodexSpec) {
-          await spawnCodexColumn(minRowOpts.cwd || projectPath, null, minCodexSpec, {
+          var minOpened = await spawnCodexColumn(minRowOpts.cwd || projectPath, null, minCodexSpec, {
             threadId: minCodexSpec.opts.codexThreadId,
-            columnOpts: minRowOpts
+            columnOpts: minRowOpts,
+            ready: function () { focusedBefore = state.focusedColumnId; return !notWanted(ment.saved); }
           });
           if (moved()) return; // or it would minimise a column of some other project
+          if (retry && !minOpened) continue;
           state.reopened.push(ment.saved);
         } else {
           var mBuilt = await buildResumeForEntry(ment, minRowOpts);
           if (moved()) return;
-          if (notWanted(ment.saved)) continue;
+          if (!mBuilt || notWanted(ment.saved)) continue;
           focusedBefore = state.focusedColumnId;
           addColumn(mBuilt.resumeArgs, null, mBuilt.resumeRowOpts);
         }
@@ -7791,6 +7795,7 @@ function saveWaitingChats(projectKey) {
   }).then(function (saved) {
     if (saved) {
       written.forEach(function (w) { if (waiting.get(w[0]) === w[1]) waiting.delete(w[0]); }); // unless a newer one is waiting
+      written.forEach(function (w) { if (w[0] === null) retryUnopened(projectKey, w[1].state); });
       return true;
     }
     if (!waiting.again) {
@@ -7804,6 +7809,13 @@ function saveWaitingChats(projectKey) {
     }
     return false;
   });
+}
+
+// Chats that weren't open yet when their project came to this window open now, beside the ones that were.
+function retryUnopened(projectKey, state) {
+  if (!state.retryUnopened || state.restoreFailed || projectStates.get(projectKey) !== state) return;
+  state.retryUnopened = false;
+  if (state.unopenedChats && state.unopenedChats.length) restoreSessions(projectKey, null, true, true);
 }
 
 // The saved chats as they'll be once everything waiting is written.
@@ -8075,7 +8087,7 @@ function migrateColumnToWorkspace(colId, targetWsId) {
 
   var srcState = projectStates.get(stateKey(col.projectKey, sourceWsId));
   var srcRow = srcState ? findRowForColumn(srcState, colId) : null;
-  if (!srcState || !srcRow) return;
+  if (!srcState || !srcRow || srcState.restoringLayout) return; // it couldn't be saved as gone from here
 
   var neverOpened = !projectStates.has(stateKey(col.projectKey, targetWsId));
   var targetState = getOrCreateProjectState(stateKey(col.projectKey, targetWsId));
@@ -9104,7 +9116,10 @@ async function spawnCodexColumn(cwd, targetRow, semanticSpec, options) {
       });
     } catch (e) { prepared = null; }
     finally { state.pendingCodexSpawns--; }
+    // The project went to another window meanwhile. If it's back, that's with its own columns.
+    if (columnOpts.projectKey && projectStates.get(stateKey(columnOpts.projectKey, columnOpts.workspaceId)) !== state) return;
   }
+  if (options.ready && !options.ready()) return; // nothing waits between here and the column being added
   var managedArgs = prepared && prepared.ok && /^[0-9a-f]{64}$/i.test(prepared.spawnTicket || '')
     ? window.CodexSpawn.buildCodexRemoteAttach(semanticArgs, prepared, options.prompt)
     : null;
@@ -9321,10 +9336,14 @@ async function handoffColumnToCodex(id) {
     effort: optCodexEffort ? optCodexEffort.value : '',
     tier: optCodexTier ? optCodexTier.value : ''
   });
-  await spawnCodexColumn(cwd, null, spec, {
+  var started = await spawnCodexColumn(cwd, null, spec, {
     columnOpts: { projectKey: col.projectKey, workspaceId: col.workspaceId },
     prompt: window.CodexHandoff.buildHandoffPrompt(relPath)
   });
+  if (!started) {
+    showToast('Hand off to Codex stopped: the project moved to another window. Try again from there.', { kind: 'error' });
+    return;
+  }
   showToast('Handed off to a new Codex column (' + turns.length + ' turn(s))', { kind: 'success' });
 }
 
