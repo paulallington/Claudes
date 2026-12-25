@@ -510,7 +510,7 @@ test('done closes a waiting question without an answer, and it comes back only f
   assert.equal(again.newFindings.length, 0);
   const other = upsertFindings(again.store, ask('Delete the whole mailbox label instead?', [{ id: 'del', label: 'Delete' }]), '2026-01-04T00:00:00.000Z');
   assert.equal(isOpen(other.store.findings[0]), true);
-  assert.equal('closedAt' in other.store.findings[0], false);
+  assert.equal('closedAt' in other.store.findings[0].decision, false);
   assert.equal(other.newFindings.length, 1);
 
   // Closed ones can be pruned like anything else that is finished with; waiting ones never are.
@@ -532,11 +532,48 @@ test('done closes a waiting question without an answer, and it comes back only f
   assert.equal(isOpen(acknowledgeAll(first, null, '2026-01-02T00:00:00.000Z').findings[0]), true);
 });
 
+test('a closed question neither hides a different one nor comes back by itself', () => {
+  const { isOpen, isWaiting, clearFindings } = require('../lib/findings-store');
+  const ask = (key, summary, prompt, options) => ({ automationId: 'a', agentId: 'g', item: { key, summary, decision: { prompt, options: options || [{ id: 'y', label: 'Yes' }, { id: 'n', label: 'No' }] } } });
+  const close = (store, id, at) => clearFindings(store, [{ id, seenAt: store.findings.find(f => f.id === id).lastSeenAt }], at).store;
+
+  // Its wording came from the summary, which a report without a question then changes.
+  let store = upsertFindings(null, [ask('k', 'Shall I archive the newsletters')], '2026-01-01T00:00:00.000Z').store;
+  store = close(store, store.findings[0].id, '2026-01-02T00:00:00.000Z');
+  store = upsertFindings(store, [{ automationId: 'a', agentId: 'g', item: { key: 'k', summary: 'Delete that whole mailbox label instead' } }], '2026-01-03T00:00:00.000Z').store;
+  assert.equal(isOpen(store.findings[0]), false);
+  store = upsertFindings(store, [ask('k', 'Delete that whole mailbox label instead')], '2026-01-04T00:00:00.000Z').store;
+  assert.equal(isOpen(store.findings[0]), true);
+
+  // An older version replaces an unanswered question whole and keeps everything else it doesn't know about.
+  store = close(store, store.findings[0].id, '2026-01-05T00:00:00.000Z');
+  store.findings[0] = Object.assign({}, store.findings[0], { decision: { prompt: 'Something new', options: [], freeText: true, recommended: null } });
+  assert.equal(isWaiting(JSON.parse(JSON.stringify(store)).findings[0]), true);
+
+  // Too many waiting questions never push out one just closed, or the next run would ask it again.
+  const many = Array.from({ length: 6 }, (_, i) => ask('k' + i, 'Item ' + i, 'Question ' + i + '?'));
+  let full = upsertFindings(null, many, '2026-01-01T00:00:00.000Z').store;
+  full = close(full, full.findings[0].id, '2026-01-02T00:00:00.000Z');
+  for (const day of ['03', '04']) {
+    const at = '2026-01-' + day + 'T00:00:00.000Z';
+    full = pruneFindings(upsertFindings(full, many, at).store, at, { perAutomation: 5, global: 5 });
+    assert.deepEqual([full.findings.length, full.findings.filter(isOpen).length], [6, 5]);
+  }
+  assert.equal(pruneFindings(full, '2026-01-20T00:00:00.000Z', { perAutomation: 5 }).findings.length, 5, 'but one no longer asked can go');
+
+  // One that comes back gets a fresh chance of a recommendation.
+  store = upsertFindings(null, [ask('k', 'Newsletters', 'Archive them?')], '2026-01-01T00:00:00.000Z').store;
+  store.findings[0].decision.timesAsked = 2;
+  store = close(store, store.findings[0].id, '2026-01-02T00:00:00.000Z');
+  store = upsertFindings(store, [ask('k', 'Newsletters', 'Archive them?', [{ id: 'all', label: 'All' }])], '2026-01-03T00:00:00.000Z').store;
+  assert.deepEqual([isOpen(store.findings[0]), store.findings[0].decision.timesAsked], [true, undefined]);
+});
+
 test('the sidebar counts open items by the same rule', () => {
   const { isOpen } = require('../lib/findings-store');
   const { openItemCount, openItemCounts } = require('../lib/automation-sidebar-view');
   const d = { options: [] };
-  [{}, { acknowledgedAt: 'x' }, { acknowledgedAt: 'x', decision: d }, { acknowledgedAt: 'x', decision: d, closedAt: 'x' }, { acknowledgedAt: 'x', decision: d, resolution: {} }, { decision: d }].forEach(function (f) {
+  [{}, { acknowledgedAt: 'x' }, { acknowledgedAt: 'x', decision: d }, { acknowledgedAt: 'x', decision: { options: [], closedAt: 'x' } }, { acknowledgedAt: 'x', decision: d, resolution: {} }, { decision: d }].forEach(function (f) {
     const one = Object.assign({ automationId: 'a' }, f);
     assert.equal(openItemCount([one], 'a'), isOpen(one) ? 1 : 0, JSON.stringify(f));
     assert.equal(openItemCounts([one]).a || 0, isOpen(one) ? 1 : 0, JSON.stringify(f));

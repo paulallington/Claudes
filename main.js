@@ -8772,7 +8772,7 @@ ipcMain.handle('findings:resolve', (event, { id, choiceId, text, asked } = {}) =
 // answered, changed or reported again since is left alone (see FindingsStore.resolveRecommended).
 ipcMain.handle('findings:resolveRecommended', (event, answers) => {
   try {
-    if (!Array.isArray(answers) || answers.length > 1000) return { ok: false, error: 'invalid answers' };
+    if (!Array.isArray(answers) || answers.length > 20000) return { ok: false, error: 'invalid answers' };
     const { store: updated, ids } = FindingsStore.resolveRecommended(readFindings(), answers, new Date().toISOString());
     if (ids.length) {
       writeFindings(updated);
@@ -8787,7 +8787,7 @@ ipcMain.handle('findings:resolveRecommended', (event, answers) => {
 // Clear many at once: [{ id, seenAt }] exactly as the user was shown them (see FindingsStore.clearFindings).
 ipcMain.handle('findings:clear', (event, shown) => {
   try {
-    if (!Array.isArray(shown) || shown.length > 1000) return { ok: false, error: 'invalid list' };
+    if (!Array.isArray(shown) || shown.length > 20000) return { ok: false, error: 'invalid list' };
     const { store: updated, ids } = FindingsStore.clearFindings(readFindings(), shown, new Date().toISOString());
     if (ids.length) {
       writeFindings(updated);
