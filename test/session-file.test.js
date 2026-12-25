@@ -125,11 +125,11 @@ function app(disk) {
     projectsNeedingAttention: new Set(), setActiveWorkspace() {}, saveConfig() {}, renderProjectList() {},
     Date: { now: () => 0 }, Array, disposeColumnLocalOnly() {}, activeProjectKey: null, popoutMode: false, popoutProjectKey: 'project',
     config: { projects: [{ path: 'project', workspaces: [{ id: 'w' }] }] }, buildSpawnArgs: () => [],
-    addColumn(args) { if (it.beforeAdd) it.beforeAdd(args); if (args && args === it.failOn) throw new Error('no terminal'); show(it.states.get('project'), args); },
-    addRowToProject(s) { const row = { columnIds: [], el: { getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; },
-    rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a, applyLayoutRatios() {}, removeRowIfEmpty() {},
+    addColumn(args, row) { if (it.beforeAdd) it.beforeAdd(args); if (args && args === it.failOn) throw new Error('no terminal'); if (row && !it.states.get('project').rows.includes(row)) return; show(it.states.get('project'), args); },
+    addRowToProject(s) { const row = { columnIds: [], el: { remove() {}, style: {}, getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; },
+    rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a, applyLayoutRatios() {},
     showToast: (m) => it.toasts.push(m), console: { error: (...a) => it.errors.push(a), warn() {} },
-    window: { SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
+    window: { RowLayout: require('../lib/row-layout'), SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
       popOutProject: async () => { it.poppedOut = true; }, popoutSetTransfer: async () => {},
       loadSessions: async () => { if (it.locked) throw locked(); const seen = JSON.parse(JSON.stringify(it.disk)); if (it.slowRead) { it.slowRead = false; await new Promise((r) => setTimeout(r, 3)); } return seen; },
       saveSessions: async (p, blob) => { if (it.failSaves && it.failSaves.shift()) throw locked(); it.saves++; it.disk = JSON.parse(JSON.stringify(blob)); }
@@ -139,11 +139,12 @@ function app(disk) {
   ctx.spawnCodexColumn = async () => { if (it.stuck) await it.stuck; show(it.states.get('project'), null); };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
   vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\nfunction applyTransferredColumns(') + cut('function handleProjectPoppedIn(', '\nfunction saveConfig(')
+    + cut('function removeRowIfEmpty(', '\n}') + '\n}\n'
     + cut('function migrateColumnToWorkspace(', '\nfunction ') + cut('function findRowForColumn(', '\n}') + '\n}', ctx);
   it.move = (n, w) => {
     Object.assign(ctx, { popoutMode: false, refitAll() {}, setupResizeHandle() {}, document: { createElement: () => ({ dataset: {} }) },
       getOrCreateProjectState: (key) => { if (!it.states.has(key)) it.states.set(key, newState()); return it.states.get(key); } });
-    ctx.addRowToProject = (s) => { const row = { columnIds: [], el: { appendChild() {}, getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; };
+    ctx.addRowToProject = (s) => { const row = { columnIds: [], el: { appendChild() {}, remove() {}, style: {}, getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; };
     it.states.forEach((s) => s.rows.forEach((r) => { r.el.appendChild = () => {}; }));
     ctx.allColumns.get(n).element.classList = { add() {}, remove() {}, contains: () => false };
     ctx.migrateColumnToWorkspace(n, w);
@@ -631,4 +632,29 @@ test('chats closed in a pop-out say nothing about a project whose workspace is t
   main.viewing = null;
   await main.restore();
   assert.deepEqual([main.saved(), main.saved('w')], [['one', 'two'], ['three']]);
+});
+
+test('a pop-out hands over only the chats closed in it, not ones the main window had closed', async () => {
+  const pop = await closedInAPopout(twoChats(), [2]);
+  pop.states.get('project').restoredChats.push('one'); // what came across with the columns
+  pop.states.get('project').columns.clear();
+  const main = app(twoChats());
+  assert.deepEqual(await pop.dockInto(main), [{ closedChats: ['two'] }]);
+  assert.deepEqual(main.saved(), ['one']);
+});
+
+test('closing the only chat on screen while the next one is opening does not lose the next', async () => {
+  const it = app(twoChats());
+  it.beforeAdd = (args) => { if (args === 'two') it.remove(1); };
+  await it.restore();
+  assert.deepEqual(Array.from(it.states.get('project').columns.values()).map((c) => c.sessionId), ['two']);
+  assert.deepEqual(it.saved(), ['two']);
+});
+
+test('a row left empty by closing its chat during a restore is gone once that ends', async () => {
+  const it = app({ version: 2, sessions: [{ sessionId: 'one', rowIdx: 0 }, { sessionId: 'two', rowIdx: 1 }], workspaces: {} });
+  it.beforeAdd = (args) => { if (args === 'two') { it.remove(1); throw new Error('no terminal'); } };
+  await it.restore();
+  assert.equal(it.states.get('project').rows.length, 0);
+  assert.deepEqual(it.saved(), ['two']);
 });

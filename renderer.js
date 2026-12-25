@@ -2462,8 +2462,10 @@ function addRowToProject(state) {
   return row;
 }
 
-function removeRowIfEmpty(state, row) {
+function removeRowIfEmpty(state, row, restored) {
   if (row.columnIds.length > 0) return;
+  // The next saved chat may be about to open in it. The restore tidies up when it's done.
+  if (state.restoringLayout && !restored) return;
 
   var idx = state.rows.indexOf(row);
   if (idx === -1) return;
@@ -2897,8 +2899,7 @@ window.collectPopoutTransferForClose = async function () {
   // Every chat was closed, but the file may still have them. Only the ids of the ones that were closed
   // go across, never that nothing is open: the main window can't then lose a chat nobody closed.
   var unsaved = unsavedChats.get(popoutProjectKey);
-  var closed = state.closedChats || [];
-  if (unsaved && unsaved.has(null)) closed = closed.concat(state.restoredChats || []);
+  var closed = state.restoringLayout || (unsaved && unsaved.has(null)) ? state.closedHere || [] : [];
   return closed.length ? [{ closedChats: closed }] : [];
 };
 
@@ -4612,7 +4613,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
       }
 
       for (var rr = state.rows.length - 1; rr >= 0; rr--) {
-        removeRowIfEmpty(state, state.rows[rr]);
+        removeRowIfEmpty(state, state.rows[rr], true);
       }
 
       applyLayoutRatios(state, entries, rowHeightByIdx, rowsByIdx);
@@ -4683,6 +4684,7 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   }).finally(function () {
     state.restoringLayout = false;
     state.restorePromise = null;
+    (state.rows || []).slice().forEach(function (row) { removeRowIfEmpty(state, row); });
   });
   return state.restorePromise;
 }
@@ -7825,6 +7827,7 @@ function chatIsLeaving(state, col) {
   var id = savedChatId(col);
   if (!id) return;
   if (state.restoringLayout) state.closedChats = (state.closedChats || []).concat(id);
+  state.closedHere = (state.closedHere || []).concat(id); // by this window, unlike restoredChats, which can come from another
   state.restoredChats = (state.restoredChats || []).concat(id);
   state.unopenedChats = (state.unopenedChats || []).filter(function (entry) { return savedChatId(entry) !== id; });
 }
