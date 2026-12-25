@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseOpenChat, findChatColumn } = require('../lib/open-chat');
+const { parseOpenChat, parseOpenAutomation, findChatColumn } = require('../lib/open-chat');
 
 const ID = '93269c4d-9f15-4a47-ba94-08b76625ae33';
 
@@ -104,4 +104,20 @@ test('wired up: second launch reveals the window, every window is asked, and the
   assert.match(read('preload.js'), /onOpenChat: \(cb\) => ipcRenderer\.on\('chat:open'/);
   assert.match(read('renderer.js'), /onOpenChat\(openChatById\)/);
   assert.match(read('index.html'), /lib\/open-chat\.js/);
+});
+
+test('reads the automation id from a second launch, and only a plain one', () => {
+  assert.equal(parseOpenAutomation(['C:\\Claudes.exe', '--open-automation=auto_mw9clmff_ob9uf']), 'auto_mw9clmff_ob9uf');
+  assert.equal(parseOpenAutomation(['--open-chat=' + ID]), null);
+  for (const bad of ['', '../../x', 'short', 'auto_1"><img>', 'a'.repeat(65)]) assert.equal(parseOpenAutomation(['--open-automation=' + bad]), null, bad);
+  assert.equal(parseOpenChat(['--open-automation=auto_mw9clmff_ob9uf']), null);
+});
+
+test('wired up: an automation asked for from outside opens its page in the main window', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const main = read('main.js');
+  const at = main.indexOf("app.on('second-instance'");
+  assert.match(main.slice(at, at + 1800), /parseOpenAutomation\(argv\)[\s\S]*mainWindow\.webContents\.send\('automation:open'/);
+  assert.match(read('preload.js'), /onOpenAutomation: \(cb\) => ipcRenderer\.on\('automation:open'/);
+  assert.match(read('renderer.js'), /onOpenAutomation\(function \(id\) \{ openAutomationPageById\(id\); \}\)/);
 });

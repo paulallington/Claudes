@@ -1,0 +1,31 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { addPlanLimits } = require('../lib/plan-limits-file');
+
+const AT = 1_800_000_000_000;
+const claude = { five_hour: { utilization: 41.6, resets_at: '2027-01-15T10:00:00Z' }, seven_day: { utilization: 80, resets_at: null }, seven_day_opus: { utilization: 5 }, account: 'SECRET' };
+
+test('keeps how much is used and when it starts again, and nothing else', () => {
+  assert.deepEqual(addPlanLimits(null, 'claude', claude, AT), { version: 1, claude: { at: AT,
+    session: { used: 42, resetsAt: '2027-01-15T10:00:00Z' }, week: { used: 80, resetsAt: null } } });
+});
+
+test('Claude and Codex are kept side by side, and either can be missing a window', () => {
+  const both = addPlanLimits(addPlanLimits(null, 'claude', claude, AT), 'codex', { five_hour: null, seven_day: { utilization: 7, resets_at: 'x'.repeat(99) } }, AT + 5);
+  assert.deepEqual(both.codex, { at: AT + 5, session: null, week: { used: 7, resetsAt: null } });
+  assert.equal(both.claude.at, AT);
+});
+
+test('a damaged file or a strange answer does no harm', () => {
+  for (const store of [undefined, 'x', [], { claude: 'x', other: 1 }]) assert.deepEqual(Object.keys(addPlanLimits(store, 'codex', {}, AT)), ['version', 'codex']);
+  assert.equal(addPlanLimits(null, 'claude', { five_hour: { utilization: 'NaN' }, seven_day: { utilization: 250 } }, AT).claude.week.used, 100);
+});
+
+test('wired up: written after each fresh answer, for the main subscription only, and never in the way', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(main, /if \(profile\.isPrimary\) savePlanLimits\('claude', data, now\);/);
+  assert.match(main, /savePlanLimits\('codex', data, now\);/);
+  assert.match(main, /function savePlanLimits\([\s\S]{0,120}try \{/);
+});

@@ -24,9 +24,10 @@ const http = require('http');
 const { resolveWorktreeCandidates, pathIsDirectory } = require('./lib/path-utils');
 const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
-const { parseOpenChat } = require('./lib/open-chat');
+const { parseOpenChat, parseOpenAutomation } = require('./lib/open-chat');
 const { parseNewChat, readNewChat } = require('./lib/new-chat');
 const { addDesktopResult } = require('./lib/desktop-results');
+const { addPlanLimits } = require('./lib/plan-limits-file');
 const { readSessionsFile } = require('./lib/session-file');
 const { isAppPageUrl } = require('./lib/app-navigation');
 const { planPtyServerRestart, WINDOW_MS: PTY_RESTART_WINDOW_MS } = require('./lib/pty-restart-policy');
@@ -4709,6 +4710,14 @@ const PLAN_USAGE_CACHE_MS = 30_000;
 const planUsageCache = new Map();     // id -> { data, fetchedAt }
 const planUsageRetryAt = new Map();   // id -> ms timestamp
 
+// For other programs on this PC (see lib/plan-limits-file.js). Never stops the bars from updating.
+const PLAN_LIMITS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'plan-limits.json' : 'plan-limits-dev.json');
+function savePlanLimits(which, data, at) {
+  try {
+    atomicWriteJson(PLAN_LIMITS_FILE, addPlanLimits(readJsonWithRecovery(PLAN_LIMITS_FILE).data, which, data, at));
+  } catch (err) { console.error('[plan-limits]', err && err.message); }
+}
+
 ipcMain.handle('usage:getPlanLimits', async (_event, force, profileId) => {
   const profile = resolveProfileFor({ columnProfileId: profileId });
   const pid = profile.id;
@@ -4801,6 +4810,7 @@ ipcMain.handle('usage:getPlanLimits', async (_event, force, profileId) => {
     const data = await res.json();
     planUsageCache.set(pid, { data, fetchedAt: now });
     planUsageRetryAt.set(pid, 0);
+    if (profile.isPrimary) savePlanLimits('claude', data, now);
     return { ok: true, data, fetchedAt: now, cached: false, profileId: pid };
   } catch (e) {
     return { ok: false, error: 'fetch-failed', profileId: pid, message: e.message };
@@ -4875,6 +4885,7 @@ ipcMain.handle('usage:getCodexLimits', async (_event, force) => {
       return { ok: false, error: 'no-usage', message: 'No rate-limit data in the latest Codex session yet.' };
     }
     codexUsageCache = { data, fetchedAt: now };
+    savePlanLimits('codex', data, now);
     return { ok: true, data, fetchedAt: now, cached: false };
   } catch (e) {
     return { ok: false, error: 'read-failed', message: e.message };
@@ -10943,6 +10954,9 @@ if (!gotLock) {
       if (chatId) {
         BrowserWindow.getAllWindows().forEach((w) => { try { w.webContents.send('chat:open', chatId); } catch { /* closing */ } });
       }
+      // --open-automation=<id>: its page, which only the main window has.
+      const automationId = parseOpenAutomation(argv);
+      if (automationId && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('automation:open', automationId);
       if (mainWindow) {
         revealWindow(mainWindow);
       }
