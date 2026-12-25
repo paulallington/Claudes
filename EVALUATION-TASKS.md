@@ -258,3 +258,12 @@ _Residual security exposure across all parked items is defense-in-depth — it r
   exists in `renderer.js` for exactly this reason — used by the new Subscriptions panel and profile
   delete flow — but roughly 9 other `alert()` call sites elsewhere in `renderer.js` still use the
   blocking form and remain to be migrated.
+
+---
+
+# Saved chats (2026-12-25), from an independent review
+
+- [ ] **A chat still reopening when its project is popped out stays unopened.** If a restore takes longer than the
+  20-second hand-over limit, the chat is kept in `sessions.json` and carried as `unopenedChats`, but neither window tries it
+  again while another chat is open (`setActiveWorkspace` and the pop-out path skip `restoreSessions`). Nothing is lost: it
+  opens on the next restart. **Fix:** retry `unopenedChats` once the transferred columns are attached.
