@@ -44,6 +44,7 @@ const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice
 const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
 const { tagBackgroundEvent } = require('./lib/voice-background');
+const { projectIsQuiet } = require('./lib/voice-projects');
 const { resolveProjectMcpSpawn, matchesProjectScope } = require('./lib/mcp-project');
 const { parseMcpListOutput, buildMcpAllowlist, mergeSettingsKey, isConnectorName, connectorLabels, cleanConnectorLabel } = require('./lib/mcp-connectors');
 const WebSocket = require('ws');
@@ -592,6 +593,11 @@ function preserveManagedSettings(cfg) {
       for (const project of cfg.projects || []) {
         const saved = project && projects.get(project.path);
         if (saved && Array.isArray(saved.layouts)) project.layouts = saved.layouts;
+        // Only voice:setProject changes these, so a window with an old copy can't turn a project's voice back on.
+        for (const field of project ? ['voiceOn', 'voiceMuted'] : []) {
+          if (saved && saved[field] !== undefined) project[field] = saved[field];
+          else delete project[field];
+        }
       }
     }
   } catch (e) {}
@@ -6751,6 +6757,20 @@ async function voiceFetch(url, options) {
   }
 }
 
+// Turn a project's voice on or off (see lib/voice-projects.js): saved at once, and every window is told.
+ipcMain.handle('voice:setProject', (event, change) => {
+  const { path: projectPath, field, on } = change || {};
+  if (field !== 'voiceOn' && field !== 'voiceMuted') return { ok: false };
+  flushPendingConfig();
+  const cfg = readConfig();
+  const project = cfg.projects.find((p) => p.path === projectPath);
+  if (!project) return { ok: false };
+  project[field] = on === true;
+  writeConfig(cfg);
+  BrowserWindow.getAllWindows().forEach((w) => { try { w.webContents.send('voice:projectChanged', { path: projectPath, field, on: on === true }); } catch { /* closing */ } });
+  return { ok: true };
+});
+
 ipcMain.handle('voice:listVoices', async (event, opts) => {
   try {
     const cfg = readConfig();
@@ -6783,7 +6803,9 @@ ipcMain.handle('voice:listVoices', async (event, opts) => {
 
 // Synthesize the given text to MP3 via the ElevenLabs proxy. Resolves the API
 // key from the override or the encrypted store; the key never leaves main.
-async function synthesizeVoiceText({ text, voiceId, modelId, apiKeyOverride, auto, previousText, nextText }) {
+// `speakFor` is the project whose reply is being spoken without the user asking: checked here, against what's saved, just
+// before anything is sent.
+async function synthesizeVoiceText({ text, voiceId, modelId, apiKeyOverride, auto, speakFor, previousText, nextText }) {
   // Bound the text before the paid ElevenLabs call: reject non-string/empty and
   // clamp to the voice-settings max-chars ceiling (5000) so a huge payload can't
   // run up cost or stall the request.
@@ -6791,6 +6813,10 @@ async function synthesizeVoiceText({ text, voiceId, modelId, apiKeyOverride, aut
   if (!text.trim()) return { ok: false, error: 'no_text' };
   const cfg = readConfig();
   if (auto && !(cfg.voice && cfg.voice.enabled)) return { ok: false, error: 'voice_disabled' };
+  if (speakFor !== undefined) {
+    const project = cfg.projects.find((p) => p.path === speakFor);
+    if (!project || projectIsQuiet(project, cfg.voice)) return { ok: false, error: 'project_quiet' };
+  }
   const apiKey = (typeof apiKeyOverride === 'string' && apiKeyOverride.length > 0)
     ? apiKeyOverride
     : decryptToken(cfg.voice && cfg.voice.apiKey || {});
@@ -6826,7 +6852,7 @@ async function synthesizeVoiceText({ text, voiceId, modelId, apiKeyOverride, aut
 ipcMain.handle('voice:synthesize', async (event, args) => {
   try {
     const a = args || {};
-    return await synthesizeVoiceText({ text: a.text, voiceId: a.voiceId, modelId: a.modelId, apiKeyOverride: a.apiKeyOverride, auto: a.auto, previousText: a.previousText, nextText: a.nextText });
+    return await synthesizeVoiceText({ text: a.text, voiceId: a.voiceId, modelId: a.modelId, apiKeyOverride: a.apiKeyOverride, auto: a.auto, speakFor: a.speakFor, previousText: a.previousText, nextText: a.nextText });
   } catch (err) {
     return { ok: false, error: String(err) };
   }
@@ -6846,7 +6872,7 @@ ipcMain.handle('voice:synthesizeFromTranscript', async (event, args) => {
     }
     const text = extractSpeakableText(content, { maxChars: a.maxChars || 600, readingMode: a.readingMode });
     if (!text) return { ok: false, error: 'no_text' };
-    const r = await synthesizeVoiceText({ text, voiceId: a.voiceId, modelId: a.modelId, apiKeyOverride: a.apiKeyOverride });
+    const r = await synthesizeVoiceText({ text, voiceId: a.voiceId, modelId: a.modelId, apiKeyOverride: a.apiKeyOverride, speakFor: a.speakFor });
     if (r && r.ok) r.uuid = lastAssistantUuid(content);
     return r;
   } catch (err) {
@@ -6869,7 +6895,7 @@ ipcMain.handle('voice:synthesizeColumn', async (event, args) => {
     }
     const text = extractSpeakableText(content, { maxChars: a.maxChars || 600, readingMode: a.readingMode });
     if (!text) return { ok: false, error: 'no_text', diag: buildVoiceDiag(a, { resolvedPath: thePath, contentLen: content.length, textLen: 0 }) };
-    const r = await synthesizeVoiceText({ text, voiceId: a.voiceId, modelId: a.modelId, apiKeyOverride: a.apiKeyOverride });
+    const r = await synthesizeVoiceText({ text, voiceId: a.voiceId, modelId: a.modelId, apiKeyOverride: a.apiKeyOverride, speakFor: a.speakFor });
     if (r && r.ok) r.uuid = lastAssistantUuid(content);
     r.diag = buildVoiceDiag(a, { resolvedPath: thePath, contentLen: content.length, textLen: text.length });
     return r;
@@ -7020,7 +7046,7 @@ ipcMain.handle('voice:synthesizeFreshFromColumn', async (event, args) => {
     if (!fresh) return { ok: false, error: 'no_fresh', diag: buildVoiceDiag(a, { resolvedPath: thePath, contentLen: content.length }) };
     const text = extractSpeakableText(content, { maxChars: a.maxChars || 600, readingMode: a.readingMode });
     if (!text) return { ok: false, error: 'no_text', diag: buildVoiceDiag(a, { resolvedPath: thePath, contentLen: content.length, textLen: 0 }) };
-    const r = await synthesizeVoiceText({ text, voiceId: a.voiceId, modelId: a.modelId, apiKeyOverride: a.apiKeyOverride });
+    const r = await synthesizeVoiceText({ text, voiceId: a.voiceId, modelId: a.modelId, apiKeyOverride: a.apiKeyOverride, speakFor: a.speakFor });
     if (r && r.ok) r.uuid = uuid;
     r.diag = buildVoiceDiag(a, { resolvedPath: thePath, contentLen: content.length, textLen: text.length });
     return r;

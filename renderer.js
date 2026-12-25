@@ -4035,8 +4035,7 @@ function buildProjectItem(project, index) {
         importAutomationsFromFile(config.projects[projIndex].path);
       } else if (action === 'toggle-voice-mute') {
         var voiceField = window.VoiceProjects.voiceMenu(config.projects[projIndex], voiceSettings).field;
-        config.projects[projIndex][voiceField] = !config.projects[projIndex][voiceField];
-        saveConfig();
+        window.electronAPI.setProjectVoice({ path: config.projects[projIndex].path, field: voiceField, on: !config.projects[projIndex][voiceField] });
       }
       menu.style.display = 'none';
     };
@@ -6457,7 +6456,7 @@ function addColumn(args, targetRow, opts) {
         if (c.voiceUnspoken && voiceSettings && voiceSettings.enabled && voiceSettings.focusCatchUp !== false && voiceWindowFocused && !isProjectVoiceMuted(c.projectKey)) {
           c.voiceUnspoken = false;
           vlog('catchup typing', { colId: id });
-          playColumnReply(id, voiceSettings.readingMode || 'auto');
+          playColumnReply(id, voiceSettings.readingMode || 'auto', true);
         }
       } catch (e) {}
       // Stop attention flash when the user types — clearly they're responding
@@ -8500,7 +8499,7 @@ function setFocusedColumn(id, opts) {
         && fcol && fcol.voiceUnspoken && voiceSettings && voiceSettings.enabled && voiceSettings.focusCatchUp !== false && !isProjectVoiceMuted(fcol.projectKey)) {
       fcol.voiceUnspoken = false;
       vlog('catchup focus', { colId: id });
-      playColumnReply(id, voiceSettings.readingMode || 'auto');
+      playColumnReply(id, voiceSettings.readingMode || 'auto', true);
     }
   } catch (e) {}
 }
@@ -13459,7 +13458,7 @@ async function streamSpeakText(col, spokenText, colId) {
   var myGen = ++voiceStreamGen;                 // supersede any prior stream
   // Pass the adjacent chunks so ElevenLabs has prosody context across the
   // separate per-sentence calls (undefined at the ends is fine — skipped).
-  var synthOne = function (t, prevText, nextText) { return window.electronAPI.synthesizeVoice({ text: t, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, auto: true, previousText: prevText, nextText: nextText }); };
+  var synthOne = function (t, prevText, nextText) { return window.electronAPI.synthesizeVoice({ text: t, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, auto: true, speakFor: col.projectKey, previousText: prevText, nextText: nextText }); };
   var nextP = synthOne(sentences[0], undefined, sentences[1]); // prefetch first
   for (var i = 0; i < sentences.length; i++) {
     if (myGen !== voiceStreamGen) return;         // superseded -> stop
@@ -13498,7 +13497,7 @@ async function streamSpeakColumn(col, readingMode, baselineUuid, colId) {
   var myGen = ++voiceStreamGen;                 // supersede any prior stream
   // Pass the adjacent chunks so ElevenLabs has prosody context across the
   // separate per-sentence calls (undefined at the ends is fine — skipped).
-  var synthOne = function (t, prevText, nextText) { return window.electronAPI.synthesizeVoice({ text: t, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, auto: true, previousText: prevText, nextText: nextText }); };
+  var synthOne = function (t, prevText, nextText) { return window.electronAPI.synthesizeVoice({ text: t, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, auto: true, speakFor: col.projectKey, previousText: prevText, nextText: nextText }); };
   var nextP = synthOne(sres.sentences[0], undefined, sres.sentences[1]); // prefetch first
   for (var i = 0; i < sres.sentences.length; i++) {
     if (myGen !== voiceStreamGen) return;         // superseded -> stop
@@ -13523,7 +13522,8 @@ async function streamSpeakColumn(col, readingMode, baselineUuid, colId) {
 // the column's latest reply — `full` reads it verbatim, `summary` condenses it.
 // Allowed regardless of the voice enable toggle (explicit user action); it only
 // needs a configured voiceId.
-async function playColumnReply(colId, readingMode) {
+// `onItsOwn` is a catch-up nobody pressed a button for, so the project has to allow it.
+async function playColumnReply(colId, readingMode, onItsOwn) {
   var srcKey = colId + ':' + readingMode;
   // If audio is already playing for THIS column, treat the press as a control,
   // never a re-synth:
@@ -13570,7 +13570,8 @@ async function playColumnReply(colId, readingMode) {
         return;
       }
       try {
-        var tresult = await window.electronAPI.synthesizeVoice({ text: spokenTerm, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, auto: true });
+        var tresult = await window.electronAPI.synthesizeVoice({ text: spokenTerm, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, auto: true, speakFor: onItsOwn ? col.projectKey : undefined });
+        if (onItsOwn && isProjectVoiceMuted(col.projectKey)) return;
         vlog('manual synth (terminal)', { ok: tresult && tresult.ok, error: tresult && tresult.error, status: tresult && tresult.status, hasB64: !!(tresult && tresult.base64) });
         if (tresult && tresult.ok) {
           col.voiceCache[srcKey] = { text: spokenTerm, result: tresult };
@@ -13595,8 +13596,9 @@ async function playColumnReply(colId, readingMode) {
     var result = await window.electronAPI.synthesizeVoiceColumn({
       projectKey: col.projectKey, cwd: col.cwd || col.projectKey, sessionId: col.sessionId, transcriptPath: col.voiceTranscriptPath || '',
       readingMode: readingMode, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, maxChars: voiceSettings.maxChars,
-      profileId: col.profileId || null
+      profileId: col.profileId || null, speakFor: onItsOwn ? col.projectKey : undefined
     });
+    if (onItsOwn && isProjectVoiceMuted(col.projectKey)) return;
     vlog('manual synth', { ok: result && result.ok, error: result && result.error, status: result && result.status, hasB64: !!(result && result.base64), diag: result && result.diag });
     if (result && result.ok) { col.voiceUnspoken = false; playVoiceAudio(result, undefined, undefined, srcKey, colId); refreshVoiceButtonStates(); if (result.uuid) col.lastSpokenUuid = result.uuid; }
   } catch (e) {}
@@ -13774,7 +13776,7 @@ function onVoiceWindowRefocus() {
     if (fcol && fcol.voiceUnspoken && voiceSettings.focusCatchUp !== false && !isProjectVoiceMuted(fcol.projectKey)) {
       fcol.voiceUnspoken = false;
       vlog('catchup window-refocus', { colId: foundId });
-      playColumnReply(foundId, voiceSettings.readingMode || 'auto');
+      playColumnReply(foundId, voiceSettings.readingMode || 'auto', true);
     }
   } catch (e) {}
 }
@@ -13895,9 +13897,9 @@ if (window.electronAPI && window.electronAPI.onVoiceHookEvent) {
         var msg = (event.message || '').trim();
         if (!msg) return;
         result = await window.electronAPI.synthesizeVoice({
-          text: msg, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, auto: true,
+          text: msg, voiceId: voiceSettings.voiceId, modelId: voiceSettings.modelId, auto: true, speakFor: col.projectKey,
         });
-        if (result && result.ok) playVoiceAudio(result);
+        if (result && result.ok && !isProjectVoiceMuted(col.projectKey)) playVoiceAudio(result);
       } else {
         if (event.transcript_path && sidMatchesColumn) col.voiceTranscriptPath = event.transcript_path;
         // Real-time win: try reading the reply straight off the column's screen
@@ -13953,11 +13955,22 @@ if (window.electronAPI && window.electronAPI.onVoiceHookEvent) {
   window.__refreshVoiceSettings().then(updateVoiceToggleUI);
 }
 
+// A project's voice was turned on or off, here or in another window. Off stops whatever is speaking or queued.
+if (window.electronAPI && window.electronAPI.onVoiceProjectChanged) {
+  window.electronAPI.onVoiceProjectChanged(function (change) {
+    var project = config.projects.find(function (p) { return p.path === change.path; });
+    if (project) project[change.field] = change.on;
+    if (isProjectVoiceMuted(change.path)) stopAllVoice();
+  });
+}
+
 // Any window saving voice settings broadcasts `voice:settingsChanged`; every
 // window re-reads its cache so popouts don't keep stale mode/voice/enabled.
 if (window.electronAPI && window.electronAPI.onVoiceSettingsChanged) {
   window.electronAPI.onVoiceSettingsChanged(async function () {
+    var projectsWere = voiceSettings && voiceSettings.projects;
     if (window.__refreshVoiceSettings) await window.__refreshVoiceSettings();
+    if (voiceSettings && voiceSettings.projects !== projectsWere) stopAllVoice(); // whatever is speaking or queued may not be allowed now
     updateVoiceToggleUI();
     var enChk = document.getElementById('setting-voice-enabled');
     if (enChk && voiceSettings) enChk.checked = !!voiceSettings.enabled;

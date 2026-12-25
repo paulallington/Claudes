@@ -199,6 +199,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   reportRendererLag: (snap) => ipcRenderer.send('perf:rendererLag', snap),
   revealVoiceLog: () => ipcRenderer.invoke('voice:revealLog'),
   onVoiceHookEvent: (cb) => ipcRenderer.on('voice:hookEvent', (e, ev) => cb(ev)),
+  setProjectVoice: (o) => ipcRenderer.invoke('voice:setProject', o),
+  onVoiceProjectChanged: (cb) => ipcRenderer.on('voice:projectChanged', (_e, c) => cb(c)),
   onVoiceSettingsChanged: (cb) => ipcRenderer.on('voice:settingsChanged', () => cb()),
   readMcp: (projectPath) => ipcRenderer.invoke('mcp:read', projectPath),
   writeMcp: (projectPath, mcpServers) => ipcRenderer.invoke('mcp:write', projectPath, mcpServers),

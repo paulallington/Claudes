@@ -40,7 +40,8 @@ test('a message is only sent for the user when one short line asks for exactly t
   const send = (message, more) => readNewChat(ask(PROJECTS[0].path, message, more), PROJECTS).send;
   assert.equal(send('What needs me?', { send: true }), true);
   for (const more of [{}, { send: false }, { send: 'true' }, { send: 1 }]) assert.equal(send('What needs me?', more), undefined);
-  for (const message of ['one\ntwo', 'a'.repeat(201)]) assert.equal(send(message, { send: true }), undefined);
+  // The words as they came, not as they are after tidying up.
+  for (const message of ['one\ntwo', 'one\u2028two', 'a'.repeat(201), 'a'.repeat(190) + ' '.repeat(12) + 'b', 'Hi\u200b', 'Hi \n']) assert.equal(send(message, { send: true }), undefined);
   for (const message of ['/clear', '!dir']) assert.ok(readNewChat(ask(PROJECTS[0].path, message, { send: true }), PROJECTS).why);
 });
 
