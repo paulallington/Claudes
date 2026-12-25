@@ -300,3 +300,37 @@ test('an answer that is too long is never cut short without saying so', () => {
     assert.match(text, /setCustomValidity\(/);
   }
 });
+
+test('shared choices never make two different questions look the same', () => {
+  const q = (prompt, labels, summary) => ({ automationId: 'a', agentId: 'g', item: { key: 'k', summary: summary || 's', decision: { prompt, options: labels.map((label, i) => ({ id: String(i), label })) } } });
+  const again = (first, next) => {
+    let s = start(first);
+    s = store.markResolutionsDelivered(store.resolveFinding(s, s.findings[0].id, { choiceId: '0' }, T(1)), [s.findings[0].id], T(2));
+    return store.upsertFindings(s, [next], T(3)).newFindings.length;
+  };
+  const long = ['Yes, go ahead and do it now please', 'No, leave it exactly as it is'];
+  assert.equal(again(q('Send invoice?', long), q('Delete backup?', long)), 1);
+  assert.equal(again(q('Send the invoice?', long), q('Send the invoice now?', ['Yes, go ahead', 'No, leave it'])), 0);
+  assert.equal(again(q('Which one?', ['Delete', 'Keep']), q('Which one?', ['Publish', 'Hold'])), 1, 'the same words, but the choices mean something else');
+  assert.equal(again(q('   ', long, 'Archive newsletters?'), q('   ', long, 'Delete backups?')), 1);
+});
+
+test('a blank question is no question: the summary is what was asked', () => {
+  const blank = (summary) => start({ automationId: 'a', agentId: 'g', item: { key: 'k', summary, decision: { prompt: '   ', options: [{ id: 'yes' }] } } });
+  const now = blank('Delete backups?');
+  const id = now.findings[0].id;
+  assert.equal(store.canAnswer(now, id, { choiceId: 'yes' }, blank('Archive newsletters?').findings[0]), false);
+  assert.equal(store.canAnswer(now, id, { choiceId: 'yes' }, now.findings[0]), true);
+  assert.match(inject.buildOpenQuestionsBlock(now, 'a', 'g'), /^k: Delete backups\? Options: yes$/m);
+});
+
+test('cards are left alone while somebody is in an answer box', () => {
+  const box = (value) => ({ value });
+  const doc = (boxes, active, focused = true) => ({ querySelectorAll: () => boxes, activeElement: active, hasFocus: () => focused });
+  const empty = box(''), half = box('half an');
+  assert.equal(view.somebodyTyping(doc([empty], null), 'x'), false);
+  assert.equal(view.somebodyTyping(doc([empty, half], null), 'x'), true, 'something typed');
+  assert.equal(view.somebodyTyping(doc([empty], empty), 'x'), true, 'about to type');
+  assert.equal(view.somebodyTyping(doc([empty], empty, false), 'x'), false, 'but not when they have gone to another window');
+  for (const file of ['renderer.js', 'findings-sticky.js']) assert.match(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), /RedrawWaiting = false;|redrawWaiting = false;/);
+});

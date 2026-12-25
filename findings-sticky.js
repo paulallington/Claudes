@@ -147,7 +147,7 @@
   // Runs report all the time: the list isn't redrawn under somebody typing an answer, but once they have finished.
   var redrawWaiting = false;
   function redrawWhenNobodyIsTyping() {
-    if (!redrawWaiting || Array.from(document.querySelectorAll('.fs-decision-freetext input')).some(function (i) { return i.value.trim(); })) return;
+    if (!redrawWaiting || window.FindingsInboxView.somebodyTyping(document, '.fs-decision-freetext input')) return;
     redrawWaiting = false;
     loadFindings();
   }

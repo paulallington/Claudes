@@ -22366,7 +22366,7 @@ if (findingsStickyBtn) {
 // Runs report all the time: the cards aren't redrawn under somebody typing an answer, but once they have finished.
 var findingsRedrawWaiting = false;
 function redrawWhenNobodyIsTyping() {
-  if (!findingsRedrawWaiting || Array.from(document.querySelectorAll('.findings-inbox-decision-freetext input')).some(function (i) { return i.value.trim(); })) return;
+  if (!findingsRedrawWaiting || window.FindingsInboxView.somebodyTyping(document, '.findings-inbox-decision-freetext input')) return;
   findingsRedrawWaiting = false;
   loadAutomationPageNeeds();
 }
