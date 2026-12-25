@@ -263,7 +263,8 @@ _Residual security exposure across all parked items is defense-in-depth — it r
 
 # Saved chats (2026-12-25), from an independent review
 
-- [ ] **A chat still reopening when its project is popped out stays unopened.** If a restore takes longer than the
+- [x] **A chat still reopening when its project is popped out stays unopened.** If a restore takes longer than the
   20-second hand-over limit, the chat is kept in `sessions.json` and carried as `unopenedChats`, but neither window tries it
   again while another chat is open (`setActiveWorkspace` and the pop-out path skip `restoreSessions`). Nothing is lost: it
-  opens on the next restart. **Fix:** retry `unopenedChats` once the transferred columns are attached.
+  opens on the next restart. **Fix:** retry `unopenedChats` once the transferred columns are attached. Done 2026-12-25: they get one
+  more go, and the window handed over from stops opening them.

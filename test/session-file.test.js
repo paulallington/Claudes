@@ -107,7 +107,7 @@ test('main.js passes a failed read on, and lets a project added a moment ago loa
 
 // The real restoring and saving code from renderer.js, with an object standing in for the disk.
 function app(disk) {
-  const it = { disk, saves: 0, toasts: [], errors: [], locked: false, failOn: null, states: new Map(), later: [] };
+  const it = { disk, saves: 0, toasts: [], errors: [], locked: false, failOn: null, states: new Map(), later: [], asked: [], clock: 0, held: {} };
   const newState = () => ({ rows: [], columns: new Map(), minimized: [], containerEl: null });
   it.states.set('project', newState());
   let nextId = 0;
@@ -118,19 +118,19 @@ function app(disk) {
     return nextId;
   };
   const ctx = {
-    Map, Promise, isFinite, setTimeout: (fn) => it.later.push(fn), projectStates: it.states, stateKey: (p, w) => (w == null ? p : p + '::' + w), persistChain: new Map(), unsavedChats: new Map(), allColumns: new Map(),
+    Map, Promise, isFinite, setTimeout: (fn, ms) => (it.hurry && ms === 50 ? (it.clock += 5000, setImmediate(fn)) : it.later.push(fn)), projectStates: it.states, stateKey: (p, w) => (w == null ? p : p + '::' + w), persistChain: new Map(), unsavedChats: new Map(), allColumns: new Map(),
     // what the real removeColumn touches besides the saved chats
     diffSlotIndex: new Map(), activityTimers: new Map(), pendingEchoAt: {}, codexWatchCounts: new Map(), maximizedColumnId: null, lastFocusedColumnId: null, outputBatcher: null, clearTimeout,
     ...Object.fromEntries(['dismissCodexBadgeDetailsForColumn', 'stopSessionSync', 'stopContextMeterPoll', 'wsSend', 'releaseWebglForColumn', 'setFocusedColumn', 'refitAll', 'saveColumnCounts', 'updateProjectBadges', 'updateSidebarActivity'].map((f) => [f, () => {}])),
     projectsNeedingAttention: new Set(), setActiveWorkspace() {}, saveConfig() {}, renderProjectList() {},
-    Date: { now: () => 0 }, Array, disposeColumnLocalOnly() {}, activeProjectKey: null, popoutMode: false, popoutProjectKey: 'project',
+    Date: { now: () => it.clock }, Array, disposeColumnLocalOnly() {}, activeProjectKey: null, popoutMode: false, popoutProjectKey: 'project',
     config: { projects: [{ path: 'project', workspaces: [{ id: 'w' }] }] }, buildSpawnArgs: () => [],
     addColumn(args, row) { if (it.beforeAdd) it.beforeAdd(args); if (args && args === it.failOn) throw new Error('no terminal'); if (row && !it.states.get('project').rows.includes(row)) return; show(it.states.get('project'), args); },
     addRowToProject(s) { const row = { columnIds: [], el: { remove() {}, style: {}, getBoundingClientRect: () => ({ height: 1 }) } }; s.rows.push(row); return row; },
     rewriteArgsForEndpoint: (a) => a, reconcileModelArgForRespawn: (a) => a, applyLayoutRatios() {},
     showToast: (m) => it.toasts.push(m), console: { error: (...a) => it.errors.push(a), warn() {} },
-    window: { RowLayout: require('../lib/row-layout'), SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
-      popOutProject: async () => { it.poppedOut = true; }, popoutSetTransfer: async () => {},
+    window: { SessionTarget: { resolveSessionLookupCwd: () => 'project' }, RowLayout: require('../lib/row-layout'), SpawnSession: { ...require('../lib/spawn-session'), planResumeArgs: (o) => o.sessionId }, electronAPI: {
+      popOutProject: async () => { it.poppedOut = true; }, popoutSetTransfer: async (p, list) => { it.handed = JSON.parse(JSON.stringify(list)); }, sessionExists: async (p, id) => { it.asked.push(id); await it.held[id]; return true; },
       loadSessions: async () => { if (it.locked) throw locked(); const seen = JSON.parse(JSON.stringify(it.disk)); if (it.slowRead) { it.slowRead = false; await new Promise((r) => setTimeout(r, 3)); } return seen; },
       saveSessions: async (p, blob) => { if (it.failSaves && it.failSaves.shift()) throw locked(); it.saves++; it.disk = JSON.parse(JSON.stringify(blob)); }
     } }
@@ -138,7 +138,7 @@ function app(disk) {
   ctx.ensureCodexCatalog = async () => {}; ctx.codexRestoreModels = () => []; ctx.window.CodexSpawn = { buildCodexRestore: () => ({ opts: {} }), codexColumnIntent: () => ({ kind: 'codex', codexModel: 'new' }) };
   ctx.spawnCodexColumn = async () => { if (it.stuck) await it.stuck; show(it.states.get('project'), null); };
   const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
-  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\nfunction applyTransferredColumns(') + cut('function handleProjectPoppedIn(', '\nfunction saveConfig(')
+  vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\nfunction disposeColumnLocalOnly(') + cut('function handleProjectPoppedIn(', '\nfunction saveConfig(')
     + cut('function removeRowIfEmpty(', '\n}') + '\n}\n'
     + cut('function migrateColumnToWorkspace(', '\nfunction ') + cut('function findRowForColumn(', '\n}') + '\n}', ctx);
   it.move = (n, w) => {
@@ -167,6 +167,10 @@ function app(disk) {
     await settle();
     await it.opening;
   };
+  it.ctx = ctx;
+  it.applyTransferred = ctx.applyTransferredColumns;
+  it.maximised = () => ctx.maximizedColumnId;
+  it.closePopout = async () => { ctx.popoutMode = true; return JSON.parse(JSON.stringify(await ctx.window.collectPopoutTransferForClose())); };
   return Object.assign(it, {
     restore: () => ctx.restoreSessions('project', null), persist: (w = null) => ctx.persistSessions('project', w),
     deleteWorkspace: () => ctx.deleteWorkspace(0, 'w'), popOut: () => ctx.prepareAndPopOut('project'), remove: (n) => ctx.removeColumn(n), open: (id, key = 'project') => { if (!it.states.has(key)) it.states.set(key, newState()); return show(it.states.get(key), id); },
@@ -174,6 +178,128 @@ function app(disk) {
     saved: (w) => (w ? it.disk.workspaces[w] : it.disk).sessions.map((s) => s.sessionId || s)
   });
 }
+
+// Two windows with the real code between them: what one hands over, the other attaches and saves.
+function receiver(disk) {
+  const it = app(disk);
+  const { ctx } = it;
+  it.states.clear();
+  it.focused = [];
+  const attach = ctx.addColumn;
+  Object.assign(ctx, {
+    globalColumnId: 0, minimizeColumn(id) { it.minimised = (it.minimised || []).concat(ctx.allColumns.get(id).sessionId); }, activatePopoutProject() {}, setActiveProject() {},
+    toggleMaximizeColumn(id) { ctx.maximizedColumnId = ctx.maximizedColumnId === id ? null : id; it.toggles = (it.toggles || 0) + 1; },
+    getOrCreateProjectState(key) { if (!it.states.has(key)) it.states.set(key, { rows: [], columns: new Map(), minimized: [], containerEl: null, focusedColumnId: null }); return it.states.get(key); },
+    getActiveState: () => it.states.get('project'), setFocusedColumn(id) { it.states.get('project').focusedColumnId = id; it.focused.push(id); },
+    addColumn(args, row, opts) { if (row) it.rowsPicked = true; attach(it.becomes && it.becomes[args] ? it.becomes[args] : opts.reattachPtyId != null ? opts.sessionId : args, row); const s = it.states.get('project'); s.focusedColumnId = ctx.globalColumnId = Array.from(s.columns.keys()).pop(); },
+  });
+  it.attach = async (list) => { it.applyTransferred(0, JSON.parse(JSON.stringify(list))); await settle(); };
+  it.shown = () => Array.from(it.states.get('project').columns.values()).map((c) => c.sessionId);
+  return it;
+}
+const three = () => ({ version: 2, sessions: [{ sessionId: 'one', rowIdx: 0, widthRatio: 0.5 }, { sessionId: 'slow', rowIdx: 0, widthRatio: 0.5 }, { sessionId: 'three', rowIdx: 1 }], workspaces: {} });
+// Moved while 'slow' is still being looked up. `letGo` finishes that lookup afterwards.
+async function movedHalfWay() {
+  const from = app(three());
+  let letGo;
+  from.held.slow = new Promise((r) => { letGo = r; });
+  from.hurry = true;
+  const restoring = from.restore();
+  await settle();
+  return { from, restoring, letGo };
+}
+
+test('chats still opening when a project moves to its own window open there, once, beside the others', async () => {
+  const { from, restoring, letGo } = await movedHalfWay();
+  await from.popOut();
+  assert.deepEqual(from.handed.map((e) => e.sessionId), ['one']);
+  const to = receiver(from.disk);
+  await to.attach(from.handed);
+  assert.deepEqual(to.shown(), ['one', 'slow', 'three']);
+  assert.deepEqual([to.states.get('project').rows.length, to.rowsPicked], [1, undefined]); // the one already there kept its row, and no empty ones were added
+  assert.equal(to.states.get('project').focusedColumnId, 1); // and the focus
+  assert.deepEqual(to.saved(), ['one', 'slow', 'three']);
+  assert.equal(to.states.get('project').unopenedChats.length, 0);
+  // The project is back here and open again by the time the old lookup answers: it adds nothing to it.
+  from.states.set('project', { rows: [], columns: new Map(), minimized: [], containerEl: null });
+  letGo(true);
+  await restoring;
+  await settle();
+  assert.equal(from.states.get('project').columns.size, 0);
+  assert.equal(from.asked.indexOf('three'), -1);
+  assert.equal(from.toasts.length, 0);
+});
+
+test('a half opened pop-out that is docked opens and saves nothing more, and the main window opens the rest', async () => {
+  const { from, restoring, letGo } = await movedHalfWay();
+  const list = await from.closePopout();
+  const saves = from.saves;
+  letGo(true);
+  await restoring;
+  await from.persist();
+  await settle();
+  assert.deepEqual([from.asked.indexOf('three'), from.saves], [-1, saves]);
+  const to = receiver(from.disk);
+  await to.attach(list);
+  assert.deepEqual([to.shown(), to.saved()], [['one', 'slow', 'three'], ['one', 'slow', 'three']]);
+});
+
+test('a missing chat that fails again stays saved, and is not tried over and over', async () => {
+  const { from } = await movedHalfWay();
+  await from.popOut();
+  const to = receiver(from.disk);
+  to.failOn = 'three';
+  await to.attach(from.handed);
+  assert.deepEqual([to.shown(), to.saved(), to.toasts.length], [['one', 'slow'], ['one', 'slow', 'three'], 1]);
+  to.failOn = null;
+  await to.persist();
+  await settle();
+  assert.deepEqual([to.shown(), to.saved()], [['one', 'slow'], ['one', 'slow', 'three']]);
+  assert.equal(to.states.get('project').restoringLayout, false);
+});
+
+test('chats the other window could not name are worked out by the first save, then opened', async () => {
+  const to = receiver(three());
+  await to.attach([{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: ['three'], chats: null } }]);
+  assert.deepEqual([to.shown(), to.saved()], [['one', 'slow'], ['one', 'slow']]); // 'three' was closed over there
+  const stuck = receiver(three());
+  stuck.failSaves = [true];
+  await stuck.attach([{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: [], chats: null } }]);
+  assert.equal(stuck.disk.sessions.length, 3);
+});
+
+test('chats closed, or opened another way, while the missing ones open are not opened again', async () => {
+  const to = receiver(three());
+  let letGo;
+  to.held.slow = new Promise((r) => { letGo = r; });
+  await to.attach([{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: ['one'], chats: [{ sessionId: 'slow' }, { sessionId: 'three' }] } }]);
+  assert.deepEqual(to.disk.sessions.map((s) => s.sessionId), ['one', 'slow', 'three']);
+  to.open('three'); // from Recent sessions
+  to.remove(1);
+  letGo(true);
+  await settle();
+  assert.deepEqual([to.shown(), to.saved().sort()], [['three', 'slow'], ['slow', 'three']]);
+});
+
+test('a missing chat that starts again under another id, or never had one, is not kept twice', async () => {
+  const to = receiver(three());
+  to.becomes = { slow: 'fresh' }; // its conversation was gone, so Claude started a new one
+  const codex = { kind: 'codex', codexModel: 'm' };
+  await to.attach([{ ptyId: 1, sessionId: 'one', chatsUnopened: { except: ['one', 'three'], chats: [{ sessionId: 'slow' }, codex] } }]);
+  assert.deepEqual(to.saved().slice(0, 2), ['one', 'fresh']);
+  assert.equal(to.states.get('project').unopenedChats.length, 0);
+  assert.equal(to.states.get('project').columns.size, 3);
+});
+
+test('missing chats that open beside a maximised one stay behind it, and minimised ones go to the dock', async () => {
+  const to = receiver(three());
+  await to.attach([{ ptyId: 1, sessionId: 'one', maximized: true, chatsUnopened: { except: ['one'], chats: [{ sessionId: 'slow' }, { sessionId: 'three', minimized: true }] } }]);
+  assert.deepEqual(to.shown(), ['one', 'slow', 'three']);
+  assert.deepEqual(to.minimised, ['three']);
+  assert.equal(to.maximised(), 1);
+  assert.equal(to.toggles, 5); // once to start with, then off and on for each
+});
+
 const twoChats = () => ({ version: 2, sessions: [{ sessionId: 'one' }, { sessionId: 'two' }], workspaces: { w: { sessions: [{ sessionId: 'three' }] } } });
 
 test('chats that could not be loaded stay in the file beside new ones', async () => {

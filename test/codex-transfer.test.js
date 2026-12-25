@@ -208,7 +208,7 @@ test('docking does not take over a column already maximised in the receiving win
   const project = 'D:/project';
   const maximised = [];
   const ctx = {
-    maximizedColumnId: 99, activeProjectKey: null,
+    projectStates: new Map(), maximizedColumnId: 99, activeProjectKey: null,
     window: { CodexSpawn }, config: { projects: [{ path: project }] }, popoutMode: false,
     getOrCreateProjectState() { return { columns: new Map() }; }, addColumn() {},
     setActiveProject() {}, persistSessions() {}, minimizeColumn() {},
@@ -234,7 +234,7 @@ test('a project whose saved chats did not all open says so to the window it move
     const list = await ctx.collectColumnTransfer({ columns: new Map([[1, { cmd: 'claude' }]]), ...flags }, project);
     order.push('moved');
     const there = { columns: new Map() };
-    const other = { maximizedColumnId: null, activeProjectKey: null, popoutMode: false, window: { CodexSpawn },
+    const other = { projectStates: new Map(), maximizedColumnId: null, activeProjectKey: null, popoutMode: false, window: { CodexSpawn },
       config: { projects: [{ path: project }] }, getOrCreateProjectState: () => there, addColumn() {}, setActiveProject() {},
       persistSessions() { order.push('there ' + !!there.restoreFailed); }, allColumns: { has: () => false }, minimizeColumn() {}, toggleMaximizeColumn() {} };
     vm.runInNewContext(cut('function applyTransferredColumns(', 'function disposeColumnLocalOnly('), other);

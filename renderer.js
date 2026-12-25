@@ -2895,6 +2895,8 @@ window.collectPopoutTransferForClose = async function () {
   var state = popoutMode && projectStates.get(popoutProjectKey);
   if (!state) return [];
   var list = await collectColumnTransfer(state, popoutProjectKey);
+  // This window is closing and the other one has it all now, so nothing more opens or saves here.
+  projectStates.delete(popoutProjectKey);
   if (list.length) return list;
   // Every chat was closed, but the file may still have them. Only the ids of the ones that were closed
   // go across, never that nothing is open: the main window can't then lose a chat nobody closed.
@@ -2974,7 +2976,11 @@ function applyTransferredColumns(projIdx, transfer) {
   if (maximizedEntry && allColumns.has(maximizedEntry.ptyId) && maximizedColumnId == null) {
     toggleMaximizeColumn(maximizedEntry.ptyId);
   }
-  persistSessions(project.path, null);
+  // The save works out which chats are missing. Those get one more go, beside the ones that came across.
+  Promise.resolve(persistSessions(project.path, null)).then(function () {
+    if (projectStates.get(project.path) !== state || state.restoringLayout || state.restoreFailed) return;
+    if (state.unopenedChats && state.unopenedChats.length) return restoreSessions(project.path, null, true, true);
+  });
 }
 
 function disposeColumnLocalOnly(id) {
@@ -4342,7 +4348,8 @@ function activatePopoutProject(index) {
   loadHeadlessRunsForActiveProject();
 }
 
-function restoreSessions(projectPath, workspaceId, skipDefault) {
+// `retry`: open only state.unopenedChats, beside the columns already here, whose layout stays as it is.
+function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
   var key = stateKey(projectPath, workspaceId);
   var state = projectStates.get(key);
   if (!state || state.restoringLayout || state.restorePromise) return state && state.restorePromise;
@@ -4350,18 +4357,43 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
   state.restoringLayout = true;
   state.closedChats = [];
   state.reopened = [];
-  state.savedHere = null;
+  state.savedHere = retry ? state.unopenedChats : null;
   var savedHere = null; // what should be open here, once it's known
+  // The project can move to another window at any wait below, and that window opens the rest.
+  var moved = function () { return projectStates.get(key) !== state; };
+  // Closed, or opened some other way, since the retry began.
+  var notWanted = function (entry) {
+    return retry && (state.unopenedChats.indexOf(entry) === -1 || Array.from(state.columns.values()).some(function (col) {
+      return savedChatId(entry) && savedChatId(col) === savedChatId(entry);
+    }));
+  };
+  // A retried chat has opened. It mustn't take the focus from the chat being typed in, or show beside a maximised one.
+  var retried = function (entry, focused) {
+    if (!retry) return;
+    state.unopenedChats = state.savedHere = state.unopenedChats.filter(function (one) { return one !== entry; });
+    if (savedChatId(entry)) state.restoredChats = (state.restoredChats || []).concat(savedChatId(entry));
+    if (maximizedColumnId != null && state.columns.has(maximizedColumnId)) {
+      var maximised = maximizedColumnId;
+      toggleMaximizeColumn(maximised);
+      toggleMaximizeColumn(maximised);
+    }
+    if (focused == null || state.focusedColumnId === focused || !state.columns.has(focused)) return;
+    if (state === getActiveState()) setFocusedColumn(focused);
+    else rememberFocusedColumn(state, focused);
+  };
   var closed = workspaceId == null && closedInPopout && closedInPopout.path === projectPath ? closedInPopout.ids : null;
-  state.restorePromise = readSavedChatsInTurn(projectPath).then(async function (blob) {
-    blob = withoutClosedChats(closed, blob);
-    var here = workspaceId == null ? blob : blob && blob.workspaces && blob.workspaces[workspaceId];
-    savedHere = here ? (workspaceId == null && Array.isArray(here.rows) ? legacyRowChats(here.rows) : here.sessions) : [];
-    state.savedHere = savedHere; // for a window this moves to before it's all open
-    state.restoreFailed = false;
-    state.restoredChats = [];
-    state.unopenedChats = [];
-    if (projectStates.get(key) !== state) return;
+  var reading = retry ? Promise.resolve({ version: 2, sessions: state.unopenedChats.slice() }) : readSavedChatsInTurn(projectPath);
+  state.restorePromise = reading.then(async function (blob) {
+    if (!retry) {
+      blob = withoutClosedChats(closed, blob);
+      var here = workspaceId == null ? blob : blob && blob.workspaces && blob.workspaces[workspaceId];
+      savedHere = here ? (workspaceId == null && Array.isArray(here.rows) ? legacyRowChats(here.rows) : here.sessions) : [];
+      state.savedHere = savedHere; // for a window this moves to before it's all open
+      state.restoreFailed = false;
+      state.restoredChats = [];
+      state.unopenedChats = [];
+    }
+    if (moved()) return;
     var spawnArgs = buildSpawnArgs();
 
     // Build endpoint-aware resume args + row opts for a saved entry. Shared by
@@ -4555,8 +4587,10 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
       var rowsByIdx = {};
       for (var k = 0; k < entries.length; k++) {
         var e = entries[k];
+        if (notWanted(e.saved)) continue;
+        var focused = state.focusedColumnId;
         var targetRow = rowsByIdx[e.rowIdx];
-        if (!targetRow) {
+        if (!targetRow && !retry) {
           while (state.rows.length <= e.rowIdx) {
             var newRow = addRowToProject(state);
             rowsByIdx[state.rows.length - 1] = newRow;
@@ -4588,12 +4622,15 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
           await ensureCodexCatalog();
           codexSpec = window.CodexSpawn.buildCodexRestore(e, rowOpts.cwd || projectPath, codexRestoreModels(e.codexModel));
         }
+        if (moved()) return;
         if (codexSpec) {
           await spawnCodexColumn(rowOpts.cwd || projectPath, targetRow, codexSpec, {
             threadId: codexSpec.opts.codexThreadId,
             columnOpts: rowOpts
           });
+          if (moved()) return;
           state.reopened.push(e.saved);
+          retried(e.saved, focused);
           continue;
         }
         // A legacy entry carrying a raw cmd/cmdArgs is the exact shape of the
@@ -4609,14 +4646,18 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
         // currentEndpointEnv — otherwise a cloud column would silently get a
         // local server's URL injected.
         var built = await buildResumeForEntry(e, rowOpts);
+        if (moved()) return;
+        if (notWanted(e.saved)) continue;
+        focused = state.focusedColumnId;
         addColumn(built.resumeArgs, targetRow, built.resumeRowOpts);
+        retried(e.saved, focused);
       }
 
       for (var rr = state.rows.length - 1; rr >= 0; rr--) {
         removeRowIfEmpty(state, state.rows[rr], true);
       }
 
-      applyLayoutRatios(state, entries, rowHeightByIdx, rowsByIdx);
+      if (!retry) applyLayoutRatios(state, entries, rowHeightByIdx, rowsByIdx);
 
       // Restore minimised columns live-but-minimised. Spawn each as a normal
       // resume (so its pty runs), then immediately minimise it into the dock.
@@ -4624,6 +4665,8 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
       // restore lands the chip in a new bottom row when re-restored.
       for (var me = 0; me < minimizedEntries.length; me++) {
         var ment = minimizedEntries[me];
+        if (notWanted(ment.saved)) continue;
+        var focusedBefore = state.focusedColumnId;
         var minRowOpts = { projectKey: projectPath, workspaceId: workspaceId, keepAutomationPage: true };
         if (ment.title) minRowOpts.title = ment.title;
         if (ment.model) minRowOpts.model = ment.model;
@@ -4642,14 +4685,19 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
           await ensureCodexCatalog();
           minCodexSpec = window.CodexSpawn.buildCodexRestore(ment, minRowOpts.cwd || projectPath, codexRestoreModels(ment.codexModel));
         }
+        if (moved()) return;
         if (minCodexSpec) {
           await spawnCodexColumn(minRowOpts.cwd || projectPath, null, minCodexSpec, {
             threadId: minCodexSpec.opts.codexThreadId,
             columnOpts: minRowOpts
           });
+          if (moved()) return; // or it would minimise a column of some other project
           state.reopened.push(ment.saved);
         } else {
           var mBuilt = await buildResumeForEntry(ment, minRowOpts);
+          if (moved()) return;
+          if (notWanted(ment.saved)) continue;
+          focusedBefore = state.focusedColumnId;
           addColumn(mBuilt.resumeArgs, null, mBuilt.resumeRowOpts);
         }
         // addColumn assigns id = allocateColumnId() and registers it synchronously.
@@ -4657,16 +4705,24 @@ function restoreSessions(projectPath, workspaceId, skipDefault) {
         minimizeColumn(newId);
         var mc = allColumns.get(newId);
         if (mc) mc.minimizeOrigin = null;
+        retried(ment.saved, focusedBefore);
       }
     }
+    if (moved()) return;
     state.restoringLayout = false;
     if (typeof window.__renderStickyNotesForActiveProject === 'function') {
       window.__renderStickyNotesForActiveProject();
     }
-    if (projectStates.get(key) === state) await persistSessions(projectPath, workspaceId);
+    await persistSessions(projectPath, workspaceId);
   }).catch(function (error) {
     console.error('Could not restore workspace sessions', error);
-    if (!state.restoringLayout) return; // everything was back before it went wrong
+    if (!state.restoringLayout || moved()) return; // everything was back before it went wrong, or is the other window's now
+    if (retry) { // state.unopenedChats still has the ones that didn't open, and they stay saved
+      state.restoringLayout = false;
+      persistSessions(projectPath, workspaceId);
+      showToast("Some of this project's saved chats couldn't be reopened. They're still saved: restart Claudes to try again.", { kind: 'error', duration: 15000 });
+      return;
+    }
     // Some of what was saved isn't on screen, so the next save must keep it (see persistSessions).
     var goneBefore = state.restoreFailed ? state.restoredChats || [] : []; // still set if this read failed too
     state.restoreFailed = true;
