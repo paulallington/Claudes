@@ -412,6 +412,19 @@ html[data-style="modern"] .modal-dialog {
   box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45), 0 4px 14px rgba(0, 0, 0, 0.2);
 }
 
+/* The small pop-ups: a name to type, a list to agree to */
+html[data-style="modern"] .snippet-prompt-dialog {
+  background: var(--m-elevated);
+  border: 1px solid var(--m-card-border);
+  border-radius: var(--m-radius);
+  box-shadow: var(--m-menu-shadow);
+}
+html[data-style="modern"] .snippet-prompt-ok,
+html[data-style="modern"] .snippet-prompt-cancel { border-radius: var(--m-radius-sm); }
+html[data-style="modern"] .snippet-prompt-ok { background: #c15f3c; border-color: #c15f3c; }
+html[data-style="modern"] .snippet-prompt-ok:hover { background: #ad5232; }
+html[data-style="modern"] .snippet-prompt-cancel:hover { border-color: var(--accent); }
+
 html[data-style="modern"] .modal-header {
   padding: 14px 18px;
   border-bottom-color: var(--border-subtle);

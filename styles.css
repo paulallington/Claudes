@@ -1727,8 +1727,9 @@ html[data-platform="darwin"] #toolbar {
   padding-right: 8px;
 }
 .automation-page-needs-all { padding: 1px 8px; font-size: 10px; }
-.automation-page-needs-recommended { flex-shrink: 0; margin: 0 8px 6px; padding: 5px 8px; font-size: 11px; border-color: var(--accent); color: var(--text-primary); }
+.automation-detail-run-all.automation-page-needs-recommended { flex-shrink: 0; margin: 0 8px 6px; padding: 5px 8px; font-size: 11px; border-color: var(--accent); color: var(--text-primary); }
 .recommended-dialog { width: 560px; max-width: 90vw; }
+.recommended-row input { accent-color: var(--accent); }
 .recommended-list { max-height: 55vh; overflow-y: auto; margin: 10px 0; }
 .recommended-row {
   display: flex;
