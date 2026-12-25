@@ -160,7 +160,7 @@ function app(disk) {
   };
   it.takeIn = async (list) => {
     ctx.window.electronAPI.popoutTakeTransfer = async () => (list.length ? list : null);
-    ctx.setActiveProject = () => { if (!it.states.has('project')) it.states.set('project', newState()); it.opening = ctx.restoreSessions('project', null); };
+    ctx.setActiveProject = () => { if (!it.states.has('project')) it.states.set('project', newState()); it.opening = it.viewing ? null : ctx.restoreSessions('project', null); };
     ctx.applyTransferredColumns = () => { it.tookColumns = true; };
     ctx.handleProjectPoppedIn('project');
     await settle();
@@ -572,8 +572,8 @@ test('nothing is lost when the main window cannot read the file either', async (
   await pop.dockInto(main);
   assert.deepEqual([main.saved(), main.saved('w')], [['one', 'two'], ['three']]);
   main.locked = false;
-  await main.restore(); // and coming back to it later still leaves the closed one out
-  assert.deepEqual([main.saved(), main.saved('w')], [['two'], ['three']]);
+  await main.restore(); // coming back later goes by the file: the closed one may return, and nothing is left out
+  assert.deepEqual([main.saved(), main.saved('w')], [['one', 'two'], ['three']]);
 });
 
 test('a chat moved into the project before its own have opened does not cost it any', async () => {
@@ -608,4 +608,27 @@ test('the older rows format leaves out only the closed chat', async () => {
   const main = app(twoChats());
   await pop.dockInto(main);
   assert.deepEqual(main.saved(), ['two']);
+});
+
+test('a chat closed in one pop-out and reopened in the next is not left out by the first', async () => {
+  const pop = await closedInAPopout(twoChats(), [1], 'two');
+  const main = app(twoChats());
+  main.locked = true;
+  await pop.dockInto(main); // the main window can't read the file, so it opens nothing
+  main.locked = false;
+  main.states.clear(); // popped out again, where both chats open and are saved
+  main.disk = twoChats();
+  main.states.set('project', { rows: [], columns: new Map(), minimized: [], containerEl: null });
+  await main.restore(); // and the main window goes to that project
+  assert.deepEqual(main.saved(), ['one', 'two']);
+});
+
+test('chats closed in a pop-out say nothing about a project whose workspace is the one in view', async () => {
+  const pop = await closedInAPopout(twoChats(), [1, 2]);
+  const main = app(twoChats());
+  main.viewing = 'w';
+  await pop.dockInto(main);
+  main.viewing = null;
+  await main.restore();
+  assert.deepEqual([main.saved(), main.saved('w')], [['one', 'two'], ['three']]);
 });

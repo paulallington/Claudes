@@ -12,7 +12,7 @@ const threadId = '019fb86e-d6c5-7202-bf7c-258981429c4a';
 const loadSavedChats = (() => {
   const text = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
   const take = (name) => { const start = text.indexOf('function ' + name + '('); return text.slice(start, text.indexOf('\n}', start) + 2); };
-  return 'var closedInPopout = new Map();' + take('withoutClosedChats') + take('loadSavedChats') + take('readSavedChatsInTurn') + take('withUnsavedChats') + take('inTurn') + take('savedChatId') + take('legacyRowChats');
+  return 'var closedInPopout = null;' + take('withoutClosedChats') + take('loadSavedChats') + take('readSavedChatsInTurn') + take('withUnsavedChats') + take('inTurn') + take('savedChatId') + take('legacyRowChats');
 })();
 
 test('a queued project save preserves newer layout changes and deletions by project path', () => {
