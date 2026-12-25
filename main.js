@@ -45,7 +45,7 @@ const { atomicWriteJson, readJsonWithRecovery } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
 const { tagBackgroundEvent } = require('./lib/voice-background');
 const { resolveProjectMcpSpawn, matchesProjectScope } = require('./lib/mcp-project');
-const { parseMcpListOutput, buildMcpAllowlist, mergeSettingsKey } = require('./lib/mcp-connectors');
+const { parseMcpListOutput, buildMcpAllowlist, mergeSettingsKey, isConnectorName, connectorLabels, cleanConnectorLabel } = require('./lib/mcp-connectors');
 const WebSocket = require('ws');
 const {
   buildInteractiveArgs,
@@ -71,7 +71,7 @@ const { checkAttachmentPath, checkAttachmentOpenPath, checkAttachmentContainment
 const FindingsStore = require('./lib/findings-store');
 const AutomationSidebarView = require('./lib/automation-sidebar-view');
 const { isFresh: statIsFresh } = require('./lib/stat-cache');
-const { buildResolutionsBlock, pendingResolutionIds } = require('./lib/findings-resolution-injection');
+const { buildResolutionsBlock, pendingResolutionIds, buildOpenQuestionsBlock, openQuestionIds } = require('./lib/findings-resolution-injection');
 const https = require('https');
 
 // GUI launches don't inherit the user's shell PATH, so tools installed to
@@ -7108,7 +7108,8 @@ ipcMain.handle('automations:getForProject', (event, projectPath) => {
 // any settings file; the only way to enumerate them is `claude mcp list`, which
 // health-checks every server (~40s). So the result is cached per profile
 // (each subscription has its own account/connectors) and refreshed in the
-// background. Cache shape: { byProfile: { [profileId]: { fetchedAt, connectors: [{name,url}] } } }
+// background. Cache shape: { byProfile: { [profileId]: { fetchedAt, connectors: [{name,url}] } },
+// labels: { [name]: what the user calls it } }
 const CONNECTOR_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const CONNECTOR_REFRESH_TIMEOUT_MS = 120000;
 const CONNECTOR_AUTO_RETRY_MS = 5 * 60 * 1000;
@@ -7235,11 +7236,12 @@ ipcMain.handle('automations:discoverMcpServers', (event, projectPath) => {
   let connectors = { fetchedAt: null, refreshing: false };
   try {
     const profile = profileForProjectPath(projectPath);
-    const entry = readConnectorCache().byProfile[profile.id];
+    const cache = readConnectorCache();
+    const entry = cache.byProfile[profile.id];
     if (entry && Array.isArray(entry.connectors)) {
-      entry.connectors.forEach((c) => {
-        if (c && c.name) servers.push({ name: c.name, scope: 'claude.ai' });
-      });
+      const names = entry.connectors.filter((c) => c && c.name).map((c) => c.name);
+      const labels = connectorLabels(names, cache.labels);
+      names.forEach((name) => servers.push({ name, scope: 'claude.ai', label: labels[name] }));
     }
     const fetchedAt = entry && entry.fetchedAt ? entry.fetchedAt : null;
     const age = fetchedAt ? Date.now() - Date.parse(fetchedAt) : Infinity;
@@ -7259,6 +7261,24 @@ ipcMain.handle('automations:discoverMcpServers', (event, projectPath) => {
 });
 
 // Force a connector refresh for a project's profile and wait for it.
+// What the user calls a connector. Only the label on screen: its real name is still what's saved and matched.
+// An empty label goes back to claude.ai's.
+ipcMain.handle('mcp:renameConnector', (event, name, label) => {
+  try {
+    if (!isConnectorName(name) || name.length > 200) return { ok: false, error: 'invalid connector' };
+    const cache = readConnectorCache();
+    const labels = new Map(Object.entries(cache.labels && typeof cache.labels === 'object' ? cache.labels : {}));
+    const clean = cleanConnectorLabel(label);
+    if (clean) labels.set(name, clean); else labels.delete(name);
+    cache.labels = Object.fromEntries(labels);
+    ensureConfigDir();
+    atomicWriteJson(MCP_CONNECTORS_FILE, cache);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
 ipcMain.handle('mcp:refreshConnectors', (event, projectPath) => {
   return refreshClaudeAiConnectors(profileForProjectPath(projectPath));
 });
@@ -8379,13 +8399,17 @@ const managerLiveOutputBuffers = new Map(); // automationId -> string[] chunks
 //   inbox/sticky window instead of just acknowledging. `key` is REQUIRED
 //   whenever `decision` is present (findings-store.js drops a keyless
 //   decision rather than risk orphaning the answer on a reworded summary).
+//   `recommended` (optional) is the id of the option the agent would pick; the
+//   user can accept all of those at once, so the prompt keeps it to safe ones.
+// - `recommendations` (optional, beside attentionItems): { key: optionId } for
+//   questions from earlier runs, listed by buildOpenQuestionsBlock.
 // - Resolutions from a *previous* run are injected above this suffix (see
 //   lib/findings-resolution-injection.js, called from runAgent) as:
 //     --- RESOLUTIONS SINCE YOUR LAST RUN ---
 //     key: choiceId — "free text answer"
 //     --- END RESOLUTIONS ---
 //   Only present when this automation has resolved decisions to report.
-const AGENT_PROMPT_SUFFIX = '\n\nEnd your response with a JSON block wrapped in :::loop-result markers like this:\n:::loop-result\n{"summary": "Brief one-line summary", "attentionItems": [{"summary": "Short description", "detail": "Full context", "key": "optional-stable-slug", "decision": {"prompt": "How should I handle this?", "options": [{"id": "chase", "label": "Chase them", "hint": "optional detail"}], "freeText": true}}]}\n:::loop-result\nIf there are no issues, use an empty attentionItems array. Include "key" on an attentionItem when the same underlying condition may recur across runs (e.g. "cert-expiry-api.example.com"), so it tracks as one finding instead of duplicates. Add "decision" (optional) when you want the user to choose between options rather than just acknowledge — "key" is REQUIRED whenever "decision" is present. If a "--- RESOLUTIONS SINCE YOUR LAST RUN ---" block appears above, it lists answers the user already gave to decisions you asked in a previous run.';
+const AGENT_PROMPT_SUFFIX = '\n\nEnd your response with a JSON block wrapped in :::loop-result markers like this:\n:::loop-result\n{"summary": "Brief one-line summary", "attentionItems": [{"summary": "Short description", "detail": "Full context", "key": "optional-stable-slug", "decision": {"prompt": "How should I handle this?", "options": [{"id": "chase", "label": "Chase them", "hint": "optional detail"}], "freeText": true}}]}\n:::loop-result\nIf there are no issues, use an empty attentionItems array. Include "key" on an attentionItem when the same underlying condition may recur across runs (e.g. "cert-expiry-api.example.com"), so it tracks as one finding instead of duplicates. Add "decision" (optional) when you want the user to choose between options rather than just acknowledge — "key" is REQUIRED whenever "decision" is present. In a decision, set "recommended" to the id of the option you would choose, so the user can accept your recommendations together. Leave "recommended" out when you are unsure, or when that option would spend money, send or publish anything, permanently delete anything, change security or access, or be hard to undo. If a "--- RESOLUTIONS SINCE YOUR LAST RUN ---" block appears above, it lists answers the user already gave to decisions you asked in a previous run.';
 
 const MANAGER_PROMPT_TEMPLATE = `You are the Automation Manager for "{name}".
 
@@ -8741,6 +8765,22 @@ ipcMain.handle('findings:resolve', (event, { id, choiceId, text } = {}) => {
   }
 });
 
+// Accept many recommendations at once: [{ id, choiceId }] exactly as the user was shown them. Any that has been
+// answered or changed since is left alone (see FindingsStore.resolveRecommended).
+ipcMain.handle('findings:resolveRecommended', (event, answers) => {
+  try {
+    if (!Array.isArray(answers) || answers.length > 1000) return { ok: false, error: 'invalid answers' };
+    const { store: updated, ids } = FindingsStore.resolveRecommended(readFindings(), answers, new Date().toISOString());
+    if (ids.length) {
+      writeFindings(updated);
+      broadcastFindingsUpdated(updated);
+    }
+    return { ok: true, answered: ids.length };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
 ipcMain.handle('findings:acknowledgeAll', (event, filter) => {
   try {
     const safeFilter = (filter && typeof filter === 'object' && typeof filter.automationId === 'string')
@@ -9061,7 +9101,7 @@ ipcMain.handle('codexwatch:closeStream', (event, opts) => {
 });
 
 function parseAgentResult(output) {
-  const result = { summary: '', attentionItems: [] };
+  const result = { summary: '', attentionItems: [], recommendations: null };
   // Try structured :::loop-result block first
   const match = output.match(/:::loop-result\s*\n([\s\S]*?)\n\s*:::loop-result/);
   if (match) {
@@ -9069,6 +9109,7 @@ function parseAgentResult(output) {
       const parsed = JSON.parse(match[1]);
       result.summary = parsed.summary || '';
       result.attentionItems = parsed.attentionItems || [];
+      result.recommendations = parsed.recommendations || null;
       return result;
     } catch { /* fall through to heuristic */ }
   }
@@ -9650,7 +9691,7 @@ function finalizeAgentRun(automationId, agentId, key, o) {
   const runStatus = o.status || 'completed';
   const displayOutput = o.output || '';
   let parsed = o.parsed && typeof o.parsed === 'object'
-    ? { summary: o.parsed.summary || '', attentionItems: o.parsed.attentionItems || [] }
+    ? { summary: o.parsed.summary || '', attentionItems: o.parsed.attentionItems || [], recommendations: o.parsed.recommendations || null }
     : parseAgentResult(displayOutput);
 
   try {
@@ -9736,6 +9777,11 @@ function finalizeAgentRun(automationId, agentId, key, o) {
               }
             }
           }
+        }
+        if (parsed.recommendations) {
+          const recommended = FindingsStore.applyRecommendations(readFindings(), automationId, agentId, parsed.recommendations);
+          writeFindings(recommended);
+          broadcastFindingsUpdated(recommended);
         }
       } catch (findingsErr) { console.error('[findings] write hook failed:', findingsErr && findingsErr.message); }
     }
@@ -9942,7 +9988,7 @@ function spawnInteractiveScheduled(prompt, cwd, opts) {
           let parsed;
           try {
             const j = JSON.parse(content);
-            parsed = { summary: j.summary || '', attentionItems: j.attentionItems || [] };
+            parsed = { summary: j.summary || '', attentionItems: j.attentionItems || [], recommendations: j.recommendations || null };
           } catch { parsed = parseAgentResult(content); }
           finish({ status: 'completed', output: capTail(denoiseInteractive(buffer), 8000), parsed });
           return;
@@ -10111,6 +10157,12 @@ async function runAgent(automationId, agentId, opts) {
       fullPrompt += resolutionsBlock;
       const deliveredIds = pendingResolutionIds(findingsForRun, automationId);
       writeFindings(FindingsStore.markResolutionsDelivered(findingsForRun, deliveredIds, new Date().toISOString()));
+    }
+    const withQuestions = readFindings();
+    const questionIds = openQuestionIds(withQuestions, automationId, agentId);
+    if (questionIds.length) {
+      fullPrompt += buildOpenQuestionsBlock(withQuestions, automationId, agentId);
+      writeFindings(FindingsStore.markQuestionsAsked(withQuestions, questionIds));
     }
   } catch (err) {
     console.error('[automations] failed to build resolutions block:', err);

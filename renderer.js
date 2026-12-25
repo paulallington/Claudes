@@ -2220,7 +2220,7 @@ function runSnippetExpansion(colId, snip, triggerLen, trailing) {
 
 // Inline async prompt: returns Promise<string|null>. null = cancelled.
 // Replacement for window.prompt() which Electron disables.
-function promptForValue(message) {
+function promptForValue(message, value) {
   return new Promise(function (resolve) {
     var overlay = document.createElement('div');
     overlay.className = 'snippet-prompt-overlay';
@@ -2232,6 +2232,7 @@ function promptForValue(message) {
     var input = document.createElement('input');
     input.type = 'text';
     input.className = 'snippet-prompt-input';
+    input.value = value || '';
     var actions = document.createElement('div');
     actions.className = 'snippet-prompt-actions';
     var cancel = document.createElement('button');
@@ -2247,7 +2248,7 @@ function promptForValue(message) {
     dialog.appendChild(actions);
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
-    setTimeout(function () { input.focus(); }, 0);
+    setTimeout(function () { input.focus(); input.select(); }, 0);
 
     function done(value) {
       if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
@@ -2262,6 +2263,73 @@ function promptForValue(message) {
     overlay.addEventListener('click', function (e) {
       if (e.target === overlay) done(null);
     });
+  });
+}
+
+// Every recommended answer on one list, each with a tick to take it off. Resolves with the ones still ticked, or
+// null. Text comes from automations, so textContent only.
+function confirmRecommendedAnswers(answers) {
+  return new Promise(function (resolve) {
+    var overlay = document.createElement('div');
+    overlay.className = 'snippet-prompt-overlay';
+    var dialog = document.createElement('div');
+    dialog.className = 'snippet-prompt-dialog recommended-dialog';
+    var label = document.createElement('div');
+    label.className = 'snippet-prompt-label';
+    label.textContent = 'Answer these as recommended? The automation acts on them on its next run. Untick any you want to answer yourself.';
+    var list = document.createElement('div');
+    list.className = 'recommended-list';
+    var actions = document.createElement('div');
+    actions.className = 'snippet-prompt-actions';
+    var cancel = document.createElement('button');
+    cancel.className = 'snippet-prompt-cancel';
+    cancel.textContent = 'Cancel';
+    var ok = document.createElement('button');
+    ok.className = 'snippet-prompt-ok';
+    var boxes = answers.map(function (a) {
+      var row = document.createElement('label');
+      row.className = 'recommended-row';
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = true;
+      box.addEventListener('change', count);
+      var words = document.createElement('div');
+      [['recommended-row-summary', a.summary], ['recommended-row-prompt', a.prompt], ['recommended-row-answer', a.answer]].forEach(function (line) {
+        if (!line[1]) return;
+        var el = document.createElement('div');
+        el.className = line[0];
+        el.textContent = line[1];
+        words.appendChild(el);
+      });
+      row.appendChild(box);
+      row.appendChild(words);
+      list.appendChild(row);
+      return box;
+    });
+    function count() {
+      var n = boxes.filter(function (b) { return b.checked; }).length;
+      ok.textContent = 'Answer ' + n;
+      ok.disabled = n === 0;
+    }
+    count();
+    actions.appendChild(cancel);
+    actions.appendChild(ok);
+    dialog.appendChild(label);
+    dialog.appendChild(list);
+    dialog.appendChild(actions);
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+    setTimeout(function () { ok.focus(); }, 0);
+    function done(v) {
+      document.removeEventListener('keydown', onKey);
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      resolve(v);
+    }
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); done(null); } }
+    ok.addEventListener('click', function () { done(answers.filter(function (a, i) { return boxes[i].checked; })); });
+    cancel.addEventListener('click', function () { done(null); });
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) done(null); });
+    document.addEventListener('keydown', onKey);
   });
 }
 
@@ -19140,7 +19208,7 @@ function loadAutomationPageNeeds() {
 function automationPageNeedsSignature(needs) {
   return needs.map(function (f) {
     return [f.id, f.acknowledgedAt || '', f.occurrences || 0, f.lastSeenAt || '',
-      f.resolution ? f.resolution.resolvedAt : ''].join(':');
+      f.resolution ? f.resolution.resolvedAt : '', f.decision && f.decision.recommended != null ? f.decision.recommended : ''].join(':');
   }).join('|');
 }
 
@@ -19162,6 +19230,12 @@ function renderAutomationPageNeeds() {
   var allBtn = automationPageNode('needs-all');
   if (allBtn) {
     allBtn.classList.toggle('hidden', !(needs.length >= 2 && needs.some(function (f) { return !f.acknowledgedAt; })));
+  }
+  var recommendedBtn = automationPageNode('needs-recommended');
+  if (recommendedBtn) {
+    var recommended = window.FindingsInboxView.recommendedAnswers(needs).length;
+    recommendedBtn.classList.toggle('hidden', recommended === 0);
+    recommendedBtn.textContent = 'Do all recommended (' + recommended + ')';
   }
   var signature = automationPageNeedsSignature(needs);
   if (signature !== paneEl.dataset.signature) {
@@ -19882,6 +19956,23 @@ function automationPageDisplayName(st) {
     applyAutomationPageWrap(on);
   });
 
+  var recommendedBtn = automationPageNode('needs-recommended');
+  if (recommendedBtn) {
+    recommendedBtn.addEventListener('click', function () {
+      var st = automationPageState;
+      if (!st) return;
+      confirmRecommendedAnswers(window.FindingsInboxView.recommendedAnswers(st.needs)).then(function (chosen) {
+        if (!chosen || !chosen.length) return;
+        return window.electronAPI.findingsResolveRecommended(chosen.map(function (a) { return { id: a.id, choiceId: a.choiceId }; })).then(function (res) {
+          if (!res || !res.ok) throw new Error('not saved');
+          refreshFindingSurfaces();
+          var left = chosen.length - res.answered;
+          showToast('Answered ' + res.answered + '. The automation acts on them on its next run.' + (left ? ' ' + left + ' had changed, so they are still here.' : ''), { kind: 'success' });
+        });
+      }).catch(function () { showToast('Could not record the answers', { kind: 'error' }); });
+    });
+  }
+
   var allDoneBtn = automationPageNode('needs-all');
   if (allDoneBtn) {
     allDoneBtn.addEventListener('click', function () {
@@ -19949,11 +20040,11 @@ function mcpConnectorGroupHtml(connectorServers, info, cbClass, isChecked) {
   var body = '';
   if (connectorServers.length > 0) {
     body = connectorServers.map(function (s) {
-      var label = window.McpConnectors && s.name.indexOf(window.McpConnectors.CONNECTOR_PREFIX) === 0
-        ? s.name.slice(window.McpConnectors.CONNECTOR_PREFIX.length) : s.name;
-      return '<label class="automation-permission-option">' +
+      var label = s.label || s.name;
+      return '<label class="automation-permission-option mcp-connector-option" title="' + escapeHtml(s.name) + '">' +
         '<input type="checkbox" class="' + cbClass + '" data-server="' + escapeHtml(s.name) + '"' + (isChecked(s.name) ? ' checked' : '') + '>' +
         '<span>' + escapeHtml(label) + '</span>' +
+        '<button type="button" class="mcp-connector-rename" data-server="' + escapeHtml(s.name) + '" data-label="' + escapeHtml(label) + '" title="Rename" aria-label="Rename ' + escapeHtml(label) + '">✎</button>' +
       '</label>';
     }).join('');
   } else if (!(info && info.refreshing)) {
@@ -19969,10 +20060,22 @@ function mcpConnectorGroupHtml(connectorServers, info, cbClass, isChecked) {
   '</div>';
 }
 
-// Wire every Refresh button under rootEl: force a `claude mcp list` fetch for the
+// Wire the rename pencils, and every Refresh button, under rootEl. Refresh: force a `claude mcp list` fetch for the
 // project's subscription (~40s), then let the picker re-discover and re-render.
 function bindMcpConnectorRefresh(rootEl, projectPath, rerender) {
   if (!rootEl) return;
+  rootEl.querySelectorAll('.mcp-connector-rename').forEach(function (btn) {
+    btn.addEventListener('click', function (e) {
+      e.preventDefault(); // it sits in the tick box's label
+      promptForValue('What do you want to call this connector? Leave it empty for its usual name.', btn.getAttribute('data-label')).then(function (name) {
+        if (name === null) return;
+        return window.electronAPI.renameMcpConnector(btn.getAttribute('data-server'), name).then(function (res) {
+          if (!res || !res.ok) throw new Error('not saved');
+          rerender();
+        });
+      }).catch(function () { showToast('Could not rename the connector', { kind: 'error' }); });
+    });
+  });
   rootEl.querySelectorAll('.mcp-connector-refresh').forEach(function (btn) {
     btn.addEventListener('click', function () {
       if (!projectPath || !window.electronAPI || !window.electronAPI.refreshMcpConnectors) return;
@@ -22090,6 +22193,13 @@ function renderFindingDecision(finding, now) {
     btn.className = 'findings-inbox-decision-option-btn';
     btn.textContent = opt.label || opt.id || '';
     if (opt.hint) btn.title = opt.hint;
+    if (vm.recommended !== null && opt.id === vm.recommended) {
+      btn.classList.add('findings-inbox-decision-recommended');
+      var tag = document.createElement('span');
+      tag.className = 'findings-inbox-recommended-tag';
+      tag.textContent = 'Recommended';
+      btn.appendChild(tag);
+    }
     btn.addEventListener('click', function () { findingsInboxResolve(finding.id, opt.id, null); });
     optionsEl.appendChild(btn);
   });

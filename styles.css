@@ -1727,6 +1727,23 @@ html[data-platform="darwin"] #toolbar {
   padding-right: 8px;
 }
 .automation-page-needs-all { padding: 1px 8px; font-size: 10px; }
+.automation-page-needs-recommended { flex-shrink: 0; margin: 0 8px 6px; padding: 5px 8px; font-size: 11px; border-color: var(--accent); color: var(--text-primary); }
+.recommended-dialog { width: 560px; max-width: 90vw; }
+.recommended-list { max-height: 55vh; overflow-y: auto; margin: 10px 0; }
+.recommended-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 4px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12px;
+  cursor: pointer;
+}
+.recommended-row > div { min-width: 0; overflow-wrap: anywhere; }
+.recommended-row-summary { color: var(--text-primary); }
+.recommended-row-prompt { color: var(--text-secondary); font-size: 11px; margin-top: 2px; }
+.recommended-row-answer { color: var(--text-primary); font-weight: 600; margin-top: 3px; }
+.recommended-row-answer::before { content: '\2192  '; color: var(--accent); }
 .automation-page-needs {
   display: flex;
   flex-direction: column;
@@ -6755,6 +6772,9 @@ html[data-platform="darwin"] #sidebar.collapsed ~ #explorer-panel.collapsed ~ #m
   color: #fff;
 }
 
+.findings-inbox-decision-option-btn.findings-inbox-decision-recommended { border-color: var(--accent); color: var(--text-primary); }
+.findings-inbox-recommended-tag { margin-left: 6px; font-size: 9px; opacity: 0.75; }
+
 .findings-inbox-decision-freetext {
   display: flex;
   gap: 6px;
@@ -9114,6 +9134,17 @@ html[data-theme="light"] .term-search-btn:hover { background: rgba(0,0,0,0.06); 
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 8px 20px;
 }
+.mcp-connector-rename {
+  background: none;
+  border: none;
+  padding: 0 4px;
+  color: var(--text-dim, #666);
+  cursor: pointer;
+  opacity: 0;
+}
+.mcp-connector-option:hover .mcp-connector-rename,
+.mcp-connector-rename:focus-visible { opacity: 1; }
+.mcp-connector-rename:hover { color: var(--text-primary, #e0e0e0); }
 .mcp-connector-footer {
   display: flex;
   align-items: center;

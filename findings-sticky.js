@@ -98,6 +98,10 @@
       btn.className = 'fs-decision-option-btn';
       btn.textContent = opt.label || opt.id || '';
       if (opt.hint) btn.title = opt.hint;
+      if (vm.recommended !== null && opt.id === vm.recommended) {
+        btn.classList.add('fs-decision-recommended');
+        btn.textContent += ' (recommended)';
+      }
       btn.addEventListener('click', function () { resolve(finding.id, opt.id, null); });
       optionsEl.appendChild(btn);
     });
@@ -128,9 +132,8 @@
   }
 
   function resolve(id, choiceId, text) {
-    // Not removed optimistically like acknowledge() — the row still needs to
-    // show the "Resolved as" state, not disappear, so just wait for the
-    // findings:updated push (like loadFindings() does everywhere else).
+    // Not removed optimistically like acknowledge(): answering also
+    // acknowledges it, so it goes when the list is next loaded.
     window.electronAPI.findingsResolve(id, { choiceId: choiceId, text: text }).then(function () {
       loadFindings();
     }).catch(function () { /* reconciled by next push */ });

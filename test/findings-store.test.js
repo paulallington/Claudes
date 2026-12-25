@@ -274,6 +274,7 @@ test('upsertFindings stores decision on creation when item.key is present', () =
     prompt: 'Restart the service?',
     options: [{ id: 'restart', label: 'Restart', hint: 'safe' }],
     freeText: true,
+    recommended: null,
   });
   assert.equal(r.store.findings[0].resolution, null);
 });
@@ -361,7 +362,9 @@ test('pruneFindings never age-drops an unresolved decision, but does drop it onc
   assert.equal(prunedUnresolved.findings.length, 1, 'unresolved decision survives age-based pruning');
 
   var resolved = resolveFinding(acked, id, { choiceId: 'yes' }, '2026-01-01T00:00:00.000Z');
-  var prunedResolved = pruneFindings(resolved, '2026-08-01T00:00:00.000Z', { ackMaxAgeDays: 30 });
+  assert.equal(pruneFindings(resolved, '2026-08-01T00:00:00.000Z', { ackMaxAgeDays: 30 }).findings.length, 1, 'the automation has yet to collect the answer');
+  var delivered = markResolutionsDelivered(resolved, [id], '2026-01-01T01:00:00.000Z');
+  var prunedResolved = pruneFindings(delivered, '2026-08-01T00:00:00.000Z', { ackMaxAgeDays: 30 });
   assert.equal(prunedResolved.findings.length, 0, 'a resolved decision is prunable like any other acknowledged finding');
 });
 

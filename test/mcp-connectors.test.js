@@ -13,7 +13,9 @@ const {
   urlOriginPattern,
   buildMcpAllowlist,
   mergeSettingsKey,
-  applyMcpScope
+  applyMcpScope,
+  connectorLabels,
+  cleanConnectorLabel
 } = require('../lib/mcp-connectors');
 
 // --- isConnectorName ---
@@ -326,4 +328,28 @@ test('applyMcpScope: a respawn re-scoping an already-stamped allowlist replaces 
     '--settings', JSON.stringify({ allowedMcpServers: [] }),
     '--mcp-config', 'p.json'
   ]);
+});
+
+// --- names people can read ---
+
+test('connector labels: no prefix, no account code, and the name you gave it wins', () => {
+  const names = ['claude.ai Gmail', 'claude.ai Google Calendar', 'claude.ai Gmail 5d52f168', 'claude.ai Gmail 00aa11bb', 'claude.ai Slack', 'claude.ai Room 12345678x', 'claude.ai Notes deadbeef'];
+  assert.deepEqual(connectorLabels(names), {
+    'claude.ai Gmail': 'Gmail', 'claude.ai Google Calendar': 'Google Calendar', 'claude.ai Gmail 5d52f168': 'Gmail (account 2)',
+    'claude.ai Gmail 00aa11bb': 'Gmail (account 3)', 'claude.ai Slack': 'Slack', 'claude.ai Room 12345678x': 'Room 12345678x', 'claude.ai Notes deadbeef': 'Notes (account 1)'
+  });
+  const mine = connectorLabels(names, { 'claude.ai Gmail 5d52f168': 'Gmail (personal)', 'claude.ai Slack': '  ', 'claude.ai Gone': 'x', 'claude.ai Gmail': 7 });
+  assert.equal(mine['claude.ai Gmail 5d52f168'], 'Gmail (personal)');
+  assert.equal(mine['claude.ai Slack'], 'Slack');
+  assert.equal(mine['claude.ai Gmail'], 'Gmail');
+  assert.equal('claude.ai Gone' in mine, false);
+  assert.deepEqual(connectorLabels(null, null), {});
+  assert.equal(connectorLabels(['claude.ai __proto__'])['claude.ai __proto__'], '__proto__');
+});
+
+test('a name you give a connector is one short line, or nothing', () => {
+  assert.equal(cleanConnectorLabel('  Gmail\n (personal)  '), 'Gmail (personal)');
+  assert.equal(cleanConnectorLabel('x'.repeat(100)).length, 60);
+  assert.equal(cleanConnectorLabel('   '), '');
+  assert.equal(cleanConnectorLabel(null), '');
 });

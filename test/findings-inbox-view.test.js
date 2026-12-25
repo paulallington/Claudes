@@ -68,6 +68,7 @@ test('decisionViewModel returns null for a finding with no decision, and the sha
     prompt: 'Approve?',
     options: [{ id: 'yes', label: 'Yes', hint: 'go ahead' }],
     freeText: true,
+    recommended: null,
     resolved: false,
   });
 });
