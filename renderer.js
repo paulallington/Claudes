@@ -1193,13 +1193,14 @@ var outputBatcher = window.OutputBatcher ? window.OutputBatcher.createOutputBatc
   clearTimer: function (handle) { clearTimeout(handle); }
 }) : null;
 
-// Tell main when a chat starts and finishes compacting. Only looks at the screens that have changed since last time.
+// Tell main when a chat starts and finishes compacting. Only looks at screens that have changed since last
+// time, and at one that was compacting: xterm draws a little after it's written to, so its last change can be missed.
 const compactingNow = new Map(); // column id -> session id
 function checkCompacting() {
   allColumns.forEach(function (col, id) {
-    if (col.cmd || !col.drew) return;
+    if (col.cmd || (!col.drew && !compactingNow.has(id))) return;
     col.drew = false;
-    var on = !!col.sessionId && window.Compacting.isCompacting(col.terminal);
+    var on = !!col.sessionId && window.Compacting.isCompacting(col.terminal) && !col.element.querySelector('.exit-overlay');
     if (on === compactingNow.has(id)) return;
     window.electronAPI.setCompacting(on ? col.sessionId : compactingNow.get(id), on);
     if (on) compactingNow.set(id, col.sessionId); else compactingNow.delete(id);

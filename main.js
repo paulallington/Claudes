@@ -6162,12 +6162,17 @@ ipcMain.handle('hooks:disconnect', () => {
 const columnIdAllocator = createColumnIdAllocator();
 // Which chats are compacting, for other programs on this PC. See lib/compacting.js.
 const COMPACTING_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'compacting.json' : 'compacting-dev.json');
-ipcMain.on('column:compacting', (_e, sessionId, on) => {
+const compactingIn = new Map(); // session id -> the window it's in. One that has moved is no longer the old window's to end.
+let compactingStore = null;     // only this process writes the file, so it's never read back: last run's entries are over
+ipcMain.on('column:compacting', (event, sessionId, on) => {
+  if (on) compactingIn.set(sessionId, event.sender.id);
+  else if (compactingIn.get(sessionId) !== event.sender.id) return;
+  else compactingIn.delete(sessionId);
   try {
-    let store = null;
-    try { store = JSON.parse(fs.readFileSync(COMPACTING_FILE, 'utf8')); } catch { /* none yet, or damaged */ }
-    const next = nextCompacting(store, sessionId, on, Date.now());
-    if (next) atomicWriteJson(COMPACTING_FILE, next);
+    const next = nextCompacting(compactingStore, sessionId, on, Date.now());
+    if (!next) return;
+    compactingStore = next;
+    atomicWriteJson(COMPACTING_FILE, next);
   } catch (err) { console.error('[compacting]', err && err.message); }
 });
 ipcMain.on('column:allocateId', (event) => { event.returnValue = columnIdAllocator.next(); });

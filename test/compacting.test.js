@@ -22,6 +22,7 @@ test('a chat is listed until it has finished, and there is nothing to write twic
   assert.deepEqual(on, { version: 1, chats: { a: 1000 } });
   const both = nextCompacting(on, 'b', true, 2000);
   assert.deepEqual(both.chats, { a: 1000, b: 2000 });
+  assert.deepEqual(nextCompacting(both, 'a', true, 3000).chats, { a: 1000, b: 2000 }, 'moved to another window');
   assert.deepEqual(nextCompacting(both, 'a', false, 3000).chats, { b: 2000 });
   assert.equal(nextCompacting(on, 'other', false, 2000), null);
   for (const bad of [null, '', '../etc', '__proto__', 7, {}]) assert.equal(nextCompacting(null, bad, true, 1), null);
