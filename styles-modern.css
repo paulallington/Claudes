@@ -148,6 +148,9 @@ html[data-style="modern"] .project-item.active::before {
 
 html[data-style="modern"] .project-item.active .project-name { font-weight: 600; }
 
+/* Past the bar that marks the open project. */
+html[data-style="modern"] .project-item.leads-group .project-group-chevron { left: 4px; width: 12px; }
+
 html[data-style="modern"] #btn-add-project {
   margin: 8px 12px;
   padding: 7px 12px;

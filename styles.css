@@ -677,6 +677,38 @@ html[data-platform="darwin"] .sidebar-header {
   font-size: 10px;
 }
 
+.project-group-header.collapsed.has-active .project-group-name,
+.project-item.leads-group.collapsed.has-active .project-group-count {
+  color: var(--accent);
+}
+
+/* A group's main project, standing in for its heading. */
+.project-item.leads-group .project-group-chevron {
+  /* In the margin, so the name lines up with the other projects. */
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.project-item.leads-group .project-group-chevron:hover {
+  color: var(--text-primary);
+}
+
+.project-item.leads-group .project-group-count {
+  margin-left: 6px;
+}
+
+.project-group-children.under-main .project-item.in-group {
+  padding-left: 30px;
+}
+
 .project-group-children.collapsed {
   display: none;
 }
@@ -7666,11 +7698,13 @@ textarea.settings-input { resize: vertical; font-family: inherit; }
 }
 
 .project-item.dragging,
+.project-group-header.dragging,
 .workspace-item.dragging {
   opacity: 0.4;
 }
 
 .project-item.drag-over,
+.project-group-header.drag-over,
 .workspace-item.drag-over {
   border-top: 2px solid var(--accent);
 }

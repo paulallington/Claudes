@@ -643,6 +643,7 @@ var config = { projects: [], activeProjectIndex: -1 };
 // saveConfig() no-ops until this flips true.
 var configLoaded = false;
 var projectDragFromIndex = -1; // For sidebar drag-to-reorder
+var projectDragIsGroup = false; // The whole group is being dragged, not just the one
 var workspaceDragFromIndex = -1; // Drag-reorder within a project's sub-workspaces
 var workspaceDragFromProjectPath = null; // Same-project check during drop
 
@@ -3157,11 +3158,7 @@ function saveConfig() {
 }
 
 function projectGroupKey(project) {
-  if (!project || project.ungrouped) return null;
-  var name = project.name || '';
-  if (!name) return null;
-  var i = name.indexOf('-');
-  return i <= 0 ? name : name.slice(0, i);
+  return window.ProjectGroups.groupKey(project);
 }
 
 function computeProjectGroups() {
@@ -3171,6 +3168,54 @@ function computeProjectGroups() {
     if (k) counts[k] = (counts[k] || 0) + 1;
   });
   return counts;
+}
+
+// Changes the order or the groups of the projects (see lib/project-groups.js), keeping whichever is open open.
+function changeProjects(change) {
+  var open = config.projects[config.activeProjectIndex];
+  change(window.ProjectGroups, config.projects);
+  if (open) config.activeProjectIndex = config.projects.indexOf(open);
+  saveConfig();
+  renderProjectList();
+}
+
+// Something being dragged can be dropped on this: another project, or a group's heading.
+function acceptProjectDrop(el, project, onDrop) {
+  el.addEventListener('dragover', function (e) {
+    // Workspace drags stay within their own project.
+    if (workspaceDragFromIndex !== -1) {
+      e.dataTransfer.dropEffect = 'none';
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (projectDragFromIndex !== -1 && config.projects[projectDragFromIndex] !== project) el.classList.add('drag-over');
+  });
+  el.addEventListener('dragleave', function () { el.classList.remove('drag-over'); });
+  el.addEventListener('drop', function (e) {
+    if (workspaceDragFromIndex !== -1) return;
+    e.preventDefault();
+    el.classList.remove('drag-over');
+    var dragged = config.projects[projectDragFromIndex];
+    projectDragFromIndex = -1;
+    if (dragged && dragged !== project) onDrop(dragged, projectDragIsGroup);
+  });
+}
+
+function startProjectDrag(el, project, isGroup) {
+  el.setAttribute('draggable', 'true');
+  el.addEventListener('dragstart', function (e) {
+    projectDragFromIndex = config.projects.indexOf(project);
+    projectDragIsGroup = isGroup;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', '');
+    setTimeout(function () { el.classList.add('dragging'); }, 0);
+  });
+  el.addEventListener('dragend', function () {
+    el.classList.remove('dragging');
+    projectDragFromIndex = -1;
+    projectListEl.querySelectorAll('.drag-over').forEach(function (d) { d.classList.remove('drag-over'); });
+  });
 }
 
 // Create a new sub-workspace under `config.projects[projectIndex]`, immediately
@@ -3677,7 +3722,8 @@ function startProjectRename(projectPath) {
   });
 }
 
-function buildProjectItem(project, index) {
+// `leadsGroup` is the group's name when this is its main project, which takes the place of the heading.
+function buildProjectItem(project, index, leadsGroup) {
   var key = project.path;
   // Primary badge count = only columns in Primary's state bucket.
   var primaryState = projectStates.get(stateKey(key, null));
@@ -3818,58 +3864,9 @@ function buildProjectItem(project, index) {
     setActiveWorkspace(index, null, false);
   });
 
-  var sortMode = config.projectSortMode || 'manual';
-  if (sortMode === 'manual') item.setAttribute('draggable', 'true');
-  item.addEventListener('dragstart', function (e) {
-    projectDragFromIndex = index;
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', '');
-    setTimeout(function () { item.classList.add('dragging'); }, 0);
-  });
-  item.addEventListener('dragend', function () {
-    item.classList.remove('dragging');
-    projectDragFromIndex = -1;
-    document.querySelectorAll('.project-item.drag-over').forEach(function (el) {
-      el.classList.remove('drag-over');
-    });
-  });
-  item.addEventListener('dragover', function (e) {
-    // Don't paint the project-drop cursor over project cards while a workspace
-    // drag is in flight — workspace drags are same-parent-only.
-    if (workspaceDragFromIndex !== -1) {
-      e.dataTransfer.dropEffect = 'none';
-      return;
-    }
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    if (projectDragFromIndex !== -1 && projectDragFromIndex !== index) {
-      item.classList.add('drag-over');
-    }
-  });
-  item.addEventListener('dragleave', function () {
-    item.classList.remove('drag-over');
-  });
-  item.addEventListener('drop', function (e) {
-    // Same guard — do not accept a workspace being dropped onto a project
-    // card. The workspace's own drop handler will have fired on its row, or
-    // the drop is simply discarded.
-    if (workspaceDragFromIndex !== -1) return;
-    e.preventDefault();
-    item.classList.remove('drag-over');
-    var fromIdx = projectDragFromIndex;
-    projectDragFromIndex = -1;
-    if (fromIdx === -1 || fromIdx === index) return;
-    var moved = config.projects.splice(fromIdx, 1)[0];
-    config.projects.splice(index, 0, moved);
-    if (config.activeProjectIndex === fromIdx) {
-      config.activeProjectIndex = index;
-    } else if (fromIdx < config.activeProjectIndex && index >= config.activeProjectIndex) {
-      config.activeProjectIndex--;
-    } else if (fromIdx > config.activeProjectIndex && index <= config.activeProjectIndex) {
-      config.activeProjectIndex++;
-    }
-    window.electronAPI.saveProjects(config);
-    renderProjectList();
+  if ((config.projectSortMode || 'manual') === 'manual') startProjectDrag(item, project, !!leadsGroup);
+  acceptProjectDrop(item, project, function (dragged, isGroup) {
+    changeProjects(function (groups, projects) { groups.moveTo(projects, dragged, project, isGroup); });
   });
 
   item.addEventListener('contextmenu', function (e) {
@@ -3901,10 +3898,16 @@ function buildProjectItem(project, index) {
     addMenuItem(window.VoiceProjects.voiceMenu(project, voiceSettings).label, 'toggle-voice-mute');
     addMenuItem(project.exploreHaiku ? 'Explore: Haiku (on)' : 'Keep Explore on Haiku', 'toggle-explore-haiku');
     if (inGroup) {
+      addMenuItem(project.groupMain ? 'Not the main project of "' + groupKey + '"' : 'Make main project of "' + groupKey + '"', 'group-main');
+      if (project.groupMain) addMenuItem(groupMembers(groupKey).every(function (p) { return p.pinned; }) ? 'Unpin group' : 'Pin group to top', 'group-pin');
       addMenuItem('Remove from "' + groupKey + '" group', 'ungroup');
     } else if (project.ungrouped && groupKey) {
       addMenuItem('Re-add to "' + groupKey + '" group', 'regroup');
     }
+    var otherGroups = window.ProjectGroups.groupNames(config.projects).filter(function (g) { return !(inGroup && g === groupKey); });
+    otherGroups.forEach(function (g) {
+      if (!(project.ungrouped && g === window.ProjectGroups.groupKey({ name: project.name }))) addMenuItem('Move to "' + g + '" group', 'join:' + g);
+    });
     if (project.poppedOut) {
       addMenuItem('Close separate window', 'pop-in');
     } else {
@@ -4013,9 +4016,13 @@ function buildProjectItem(project, index) {
         }
         renderProjectList();
       } else if (action === 'ungroup') {
-        config.projects[projIndex].ungrouped = true;
-        window.electronAPI.saveProjects(config);
-        renderProjectList();
+        changeProjects(function (groups, projects) { groups.leaveGroup(projects[projIndex]); });
+      } else if (action === 'group-main') {
+        changeProjects(function (groups, projects) { groups.setMain(projects, projects[projIndex], !projects[projIndex].groupMain); });
+      } else if (action === 'group-pin') {
+        setGroupPinned(groupKey, !groupMembers(groupKey).every(function (p) { return p.pinned; }));
+      } else if (action && action.indexOf('join:') === 0) {
+        changeProjects(function (groups, projects) { groups.joinGroup(projects, projects[projIndex], action.slice(5)); });
       } else if (action === 'regroup') {
         delete config.projects[projIndex].ungrouped;
         window.electronAPI.saveProjects(config);
@@ -4099,6 +4106,7 @@ function renderProjectEntries(entries, parent, sectionSuffix) {
   });
   var renderedGroups = Object.create(null);
   var groupContainers = Object.create(null);
+  var groupMains = Object.create(null);
   var collapseKeyOf = function (k) { return sectionSuffix ? k + sectionSuffix : k; };
 
   entries.forEach(function (entry) {
@@ -4109,86 +4117,100 @@ function renderProjectEntries(entries, parent, sectionSuffix) {
 
     if (inGroup && !renderedGroups[groupKey]) {
       renderedGroups[groupKey] = true;
-      var hasActiveChild = false;
-      entries.forEach(function (e2) {
-        if (projectGroupKey(e2.project) === groupKey && e2.index === config.activeProjectIndex) {
-          hasActiveChild = true;
-        }
-      });
+      var members = entries.filter(function (e2) { return projectGroupKey(e2.project) === groupKey; });
+      var main = window.ProjectGroups.mainOf(members.map(function (e2) { return e2.project; }));
       var collapseKey = collapseKeyOf(groupKey);
-      var collapsed = !!config.collapsedGroups[collapseKey] && !hasActiveChild;
-
-      var header = document.createElement('div');
-      header.className = 'project-group-header';
-      if (collapsed) header.className += ' collapsed';
-      if (sectionSuffix === '::pinned') header.className += ' pinned-group';
+      // A closed group stays closed even with the current project in it; its name is lit instead.
+      var collapsed = !!config.collapsedGroups[collapseKey];
+      var hasActiveChild = members.some(function (e2) { return e2.index === config.activeProjectIndex && e2.project !== main; });
+      var toggle = function () {
+        config.collapsedGroups[collapseKey] = !config.collapsedGroups[collapseKey];
+        saveConfig();
+        renderProjectList();
+      };
 
       var chev = document.createElement('span');
       chev.className = 'project-group-chevron';
       chev.textContent = '\u25BE';
-      header.appendChild(chev);
-
-      var nameEl = document.createElement('span');
-      nameEl.className = 'project-group-name';
-      nameEl.textContent = groupKey;
-      header.appendChild(nameEl);
-
       var countEl = document.createElement('span');
       countEl.className = 'project-group-count';
-      countEl.textContent = String(groupCounts[groupKey]);
-      header.appendChild(countEl);
 
-      header.addEventListener('click', function () {
-        config.collapsedGroups[collapseKey] = !config.collapsedGroups[collapseKey];
-        saveConfig();
-        renderProjectList();
-      });
-
-      (function (gk) {
+      var header;
+      if (main) {
+        // The main project stands in for the heading, with the rest of its group under it.
+        header = buildProjectItem(main, config.projects.indexOf(main), groupKey);
+        header.classList.add('leads-group');
+        countEl.textContent = String(members.length - 1);
+        // Another character and not a turned one: turning it would turn the area you can click on, over the name.
+        if (collapsed) chev.textContent = '\u25B8';
+        chev.title = collapsed ? 'Show the rest of the group' : 'Hide the rest of the group';
+        chev.setAttribute('role', 'button');
+        chev.addEventListener('click', function (e) {
+          e.stopPropagation();
+          toggle();
+        });
+        header.insertBefore(chev, header.firstChild);
+        header.querySelector('.project-name').appendChild(countEl);
+      } else {
+        header = document.createElement('div');
+        header.className = 'project-group-header';
+        if (sectionSuffix === '::pinned') header.className += ' pinned-group';
+        header.appendChild(chev);
+        var nameEl = document.createElement('span');
+        nameEl.className = 'project-group-name';
+        nameEl.textContent = groupKey;
+        header.appendChild(nameEl);
+        countEl.textContent = String(members.length);
+        header.appendChild(countEl);
+        header.addEventListener('click', toggle);
         header.addEventListener('contextmenu', function (e) {
           e.preventDefault();
           e.stopPropagation();
-          showGroupContextMenu(e, gk);
+          showGroupContextMenu(e, groupKey);
         });
-      })(groupKey);
-
+        // Dragging the heading moves the whole group, and dropping a project on it puts it in the group.
+        if ((config.projectSortMode || 'manual') === 'manual') startProjectDrag(header, members[0].project, true);
+        acceptProjectDrop(header, null, function (dragged, isGroup) {
+          changeProjects(function (groups, projects) {
+            if (isGroup) groups.moveTo(projects, dragged, members[0].project, true);
+            else groups.joinGroup(projects, dragged, groupKey);
+          });
+        });
+      }
+      if (collapsed) header.classList.add('collapsed');
+      if (hasActiveChild) header.classList.add('has-active');
       parent.appendChild(header);
+      if (main) appendProjectRows(main, config.projects.indexOf(main), parent, false);
 
       var children = document.createElement('div');
       children.className = 'project-group-children';
       if (collapsed) children.className += ' collapsed';
+      if (main) children.className += ' under-main';
       parent.appendChild(children);
       groupContainers[groupKey] = children;
+      groupMains[groupKey] = main;
     }
 
+    if (inGroup && groupMains[groupKey] === project) return; // already drawn, as the heading
     var item = buildProjectItem(project, index);
-    var targetParent = parent;
-    if (inGroup) {
-      item.classList.add('in-group');
-      var container = groupContainers[groupKey];
-      if (container) targetParent = container;
-    }
+    var targetParent = (inGroup && groupContainers[groupKey]) || parent;
+    if (inGroup) item.classList.add('in-group');
     targetParent.appendChild(item);
+    appendProjectRows(project, index, targetParent, inGroup);
+  });
+}
 
-    // Sub-workspaces render as peer indented rows directly under the project
-    // card. Each has its own active state, badge, and name.
-    if (Array.isArray(project.workspaces) && project.workspaces.length > 0) {
-      project.workspaces.forEach(function (ws, wsIndex) {
-        var wsItem = buildWorkspaceItem(project, index, ws, wsIndex);
-        if (inGroup) wsItem.classList.add('in-group');
-        targetParent.appendChild(wsItem);
-      });
-    }
-
-    // Automation rows follow the workspaces, in automation list order.
-    var autoRows = sidebarAutomationRows[window.AutomationSidebarView.projectPathKey(project.path)];
-    if (autoRows && autoRows.length > 0) {
-      autoRows.forEach(function (row) {
-        var autoItem = buildAutomationItem(project, index, row);
-        if (inGroup) autoItem.classList.add('in-group');
-        targetParent.appendChild(autoItem);
-      });
-    }
+// What goes under a project's card: its workspaces, then its automations in list order. Each has its own active state,
+// badge and name.
+function appendProjectRows(project, index, parent, inGroup) {
+  var rows = (Array.isArray(project.workspaces) ? project.workspaces : []).map(function (ws, wsIndex) {
+    return buildWorkspaceItem(project, index, ws, wsIndex);
+  }).concat((sidebarAutomationRows[window.AutomationSidebarView.projectPathKey(project.path)] || []).map(function (row) {
+    return buildAutomationItem(project, index, row);
+  }));
+  rows.forEach(function (el) {
+    if (inGroup) el.classList.add('in-group');
+    parent.appendChild(el);
   });
 }
 
@@ -4325,6 +4347,10 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, intent) {
     }
   }
 
+  // Going to a project inside a closed group opens the group, so you can see where you are.
+  if (config.activeProjectIndex !== projectIndex && config.collapsedGroups && !project.groupMain) {
+    delete config.collapsedGroups[projectGroupKey(project) + (project.pinned ? '::pinned' : '')];
+  }
   config.activeProjectIndex = projectIndex;
   project.activeWorkspaceId = workspaceId; // null clears, restores Primary
   activeProjectKey = project.path;
@@ -5142,6 +5168,10 @@ function showSyncImportsModal(projectPath, imports) {
   document.body.appendChild(backdrop);
 }
 
+function groupMembers(groupKey) {
+  return config.projects.filter(function (p) { return projectGroupKey(p) === groupKey; });
+}
+
 function setGroupPinned(groupKey, pinned) {
   var changed = false;
   config.projects.forEach(function (p) {
@@ -5166,7 +5196,7 @@ function showGroupContextMenu(event, groupKey) {
   }
   while (menu.firstChild) menu.removeChild(menu.firstChild);
 
-  var members = config.projects.filter(function (p) { return projectGroupKey(p) === groupKey; });
+  var members = groupMembers(groupKey);
   var allPinned = members.length > 0 && members.every(function (p) { return p.pinned; });
 
   function addItem(label, action) {
