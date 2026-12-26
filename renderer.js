@@ -3136,6 +3136,9 @@ function handleProjectPoppedIn(projectPath) {
 
   if (window.electronAPI && window.electronAPI.popoutTakeTransfer) {
     window.electronAPI.popoutTakeTransfer(projectPath).then(function (transfer) {
+      // The list may have been reordered while this was on its way.
+      idx = config.projects.findIndex(function (p) { return p.path === projectPath; });
+      if (idx < 0) return;
       if (transfer && transfer.length > 0 && transfer[0].closedChats) {
         closedInPopout = { path: projectPath, ids: transfer[0].closedChats };
         try { setActiveProject(idx, true); } finally { closedInPopout = null; }

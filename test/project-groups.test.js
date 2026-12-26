@@ -51,6 +51,7 @@ test('a pop-out can only change its own project', () => {
   assert.deepEqual(fromPopout(now, { projects: [] }, 'a').projects, now.projects);
   assert.equal(fromPopout({ projects: [] }, old, 'a'), old);
   assert.equal(fromPopout(null, old, 'a'), old);
+  assert.equal(fromPopout({ ...now, _recovered: true }, old, 'a'), old, 'a backup is older than what the window has');
 });
 
 test('one main project at a time', () => {
@@ -87,6 +88,16 @@ test('a whole group moves together, and never into the middle of another', () =>
   assert.equal(order(ps), 'x Q-1 Q-2 z AP-1 AP-2');
   assert.equal(moveTo(ps, ps[4], ps[5], true), false, 'dropped on itself');
   assert.equal(moveTo(ps, ps[4], { name: 'gone' }, true), false);
+  // Drawn as A-1 A-2 B-1 B-2.
+  ps = make('A-1', 'B-1', 'B-2', 'A-2');
+  moveTo(ps, ps[1], ps[3], true);
+  assert.equal(order(ps), 'B-1 B-2 A-1 A-2', 'up is up, however they were kept');
+  ps = make('A-1', 'B-1', 'B-2', 'A-2');
+  moveTo(ps, ps[3], ps[1], true);
+  assert.equal(order(ps), 'B-1 B-2 A-1 A-2');
+  ps = make('X-1', 'X-2', 'A-1', 'B-1', 'B-2', 'A-2');
+  moveTo(ps, ps[0], ps[2], true);
+  assert.equal(order(ps), 'A-1 A-2 X-1 X-2 B-1 B-2', 'past the group it was dropped on, and no further');
   // Pinned ones are drawn in a list of their own.
   ps = make('AP-1', 'AP-2', 'z');
   ps[0].pinned = true;
