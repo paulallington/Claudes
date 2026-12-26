@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { groupKey, groupNames, mainOf, joinGroup, leaveGroup, setMain, moveTo } = require('../lib/project-groups');
+const { groupKey, groupNames, mainOf, joinGroup, leaveGroup, setMain, moveTo, fromPopout } = require('../lib/project-groups');
 
 const make = (...names) => names.map((name) => ({ name }));
 const order = (ps) => ps.map((p) => p.name).join(' ');
@@ -8,6 +8,7 @@ const order = (ps) => ps.map((p) => p.name).join(' ');
 test('a project is in the group it was put in, or the one its name starts with', () => {
   assert.deepEqual([{ name: 'AP-Finance' }, { name: 'Bakery' }, { name: 'Bakery', group: 'AP' }, { name: 'AP-X', group: ' Work ' }, { name: 'AP-X', group: ' ' }, { name: 'AP-X', group: 7 }, { name: 'AP-X', group: 'AP', ungrouped: true }, { name: '-x' }, {}, null].map(groupKey),
     ['AP', 'Bakery', 'AP', 'Work', 'AP', 'AP', null, '-x', null, null]);
+  assert.deepEqual(['AP - Web', 'AP-', ' - x', 'a'].map((name) => groupKey({ name })), ['AP', 'AP', ' - x', 'a'], 'spaces around the hyphen');
   assert.deepEqual(groupNames(make('Shop', 'AP-1', 'Z', 'AP-2', 'Q-1', 'Q-2')), ['AP', 'Q']);
 });
 
@@ -29,6 +30,29 @@ test('joining a group puts a project beside the others, and leaving takes it out
   assert.equal(joinGroup(ps, { name: 'Stranger' }, 'AP'), false);
 });
 
+test('joining a group that is all pinned pins it, and one that is not unpins it', () => {
+  const ps = make('Shop', 'AP - 1', 'AP - 2', 'Q-1');
+  ps[1].pinned = ps[2].pinned = true;
+  const shop = ps[0];
+  joinGroup(ps, shop, 'AP');
+  assert.deepEqual([shop.pinned, groupKey(shop), order(ps)], [true, 'AP', 'AP - 1 AP - 2 Shop Q-1']);
+  joinGroup(ps, shop, 'Q');
+  assert.equal(shop.pinned, false);
+  ps[0].pinned = false;
+  joinGroup(ps, shop, 'AP');
+  assert.equal(shop.pinned, false, 'some are and some are not, so it stays as it was');
+});
+
+test('a pop-out can only change its own project', () => {
+  const now = { theme: 'dark', activeProjectIndex: 1, collapsedGroups: { AP: true }, projects: [{ path: 'b', name: 'B', group: 'AP' }, { path: 'a', name: 'New name', groupMain: true, group: 'AP', spawnOptions: { x: 1 } }, { path: 'c', name: 'C' }] };
+  const old = { theme: 'light', activeProjectIndex: 0, projects: [{ path: 'a', name: 'A', pinned: true, spawnOptions: { x: 2 }, poppedOut: true }, { path: 'b', name: 'B', columnCount: 9 }, { path: 'gone', name: 'Gone' }] };
+  assert.deepEqual(fromPopout(now, old, 'a'), { theme: 'light', activeProjectIndex: 1, collapsedGroups: { AP: true }, projects: [now.projects[0], { path: 'a', name: 'New name', groupMain: true, group: 'AP', spawnOptions: { x: 2 }, poppedOut: true }, now.projects[2]] });
+  assert.equal(old.projects[0].name, 'A', 'what was sent is left alone');
+  assert.deepEqual(fromPopout(now, { projects: [] }, 'a').projects, now.projects);
+  assert.equal(fromPopout({ projects: [] }, old, 'a'), old);
+  assert.equal(fromPopout(null, old, 'a'), old);
+});
+
 test('one main project at a time', () => {
   const ps = make('z', 'AP-1', 'AP-2', 'Q-1');
   ps[3].groupMain = true;
@@ -38,6 +62,10 @@ test('one main project at a time', () => {
   assert.deepEqual([mainOf(ps.slice(0, 3)), ps[2].groupMain, ps[3].groupMain], [ps[1], undefined, true]);
   setMain(ps, ps[1], false);
   assert.equal(mainOf(ps.slice(0, 2)), null);
+  ps[0].groupMain = ps[1].groupMain = true;             // two, after a rename
+  setMain(ps, ps[1], false);
+  assert.equal(mainOf(ps), ps[0], 'only that one');
+  delete ps[0].groupMain;
   assert.equal(mainOf([{ groupMain: 'yes' }]), null);
 });
 

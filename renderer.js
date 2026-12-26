@@ -3170,6 +3170,15 @@ function computeProjectGroups() {
   return counts;
 }
 
+// Pinned projects are drawn in a list of their own, so each half of a group opens and closes by itself.
+function groupCollapseKey(project) {
+  return projectGroupKey(project) + (project.pinned ? '::pinned' : '');
+}
+
+function inClosedGroup(project) {
+  return !!project && !!config.collapsedGroups && !!config.collapsedGroups[groupCollapseKey(project)];
+}
+
 // Changes the order or the groups of the projects (see lib/project-groups.js), keeping whichever is open open.
 function changeProjects(change) {
   var open = config.projects[config.activeProjectIndex];
@@ -3714,7 +3723,9 @@ function startProjectRename(projectPath) {
     onCommit: function (text) {
       var project = find();
       if (project && project.name !== text) {
+        var was = projectGroupKey(project);
         project.name = text;
+        if (projectGroupKey(project) !== was) delete project.groupMain;   // it was the main one of the group it's left
         saveConfig();
       }
     },
@@ -3866,7 +3877,11 @@ function buildProjectItem(project, index, leadsGroup) {
 
   if ((config.projectSortMode || 'manual') === 'manual') startProjectDrag(item, project, !!leadsGroup);
   acceptProjectDrop(item, project, function (dragged, isGroup) {
-    changeProjects(function (groups, projects) { groups.moveTo(projects, dragged, project, isGroup); });
+    changeProjects(function (groups, projects) {
+      // The main project is its group's heading, so a project from outside joins.
+      if (leadsGroup && !isGroup && projectGroupKey(dragged) !== leadsGroup) groups.joinGroup(projects, dragged, leadsGroup);
+      else groups.moveTo(projects, dragged, project, isGroup);
+    });
   });
 
   item.addEventListener('contextmenu', function (e) {
@@ -3901,13 +3916,12 @@ function buildProjectItem(project, index, leadsGroup) {
       addMenuItem(project.groupMain ? 'Not the main project of "' + groupKey + '"' : 'Make main project of "' + groupKey + '"', 'group-main');
       if (project.groupMain) addMenuItem(groupMembers(groupKey).every(function (p) { return p.pinned; }) ? 'Unpin group' : 'Pin group to top', 'group-pin');
       addMenuItem('Remove from "' + groupKey + '" group', 'ungroup');
-    } else if (project.ungrouped && groupKey) {
-      addMenuItem('Re-add to "' + groupKey + '" group', 'regroup');
     }
     var otherGroups = window.ProjectGroups.groupNames(config.projects).filter(function (g) { return !(inGroup && g === groupKey); });
-    otherGroups.forEach(function (g) {
-      if (!(project.ungrouped && g === window.ProjectGroups.groupKey({ name: project.name }))) addMenuItem('Move to "' + g + '" group', 'join:' + g);
-    });
+    // The group its name puts it in, if it was taken out and only one other is left there.
+    var ownGroup = project.ungrouped && window.ProjectGroups.groupKey({ name: project.name });
+    if (ownGroup && otherGroups.indexOf(ownGroup) < 0 && groupMembers(ownGroup).length) otherGroups.unshift(ownGroup);
+    otherGroups.forEach(function (g) { addMenuItem('Move to "' + g + '" group', 'join:' + g); });
     if (project.poppedOut) {
       addMenuItem('Close separate window', 'pop-in');
     } else {
@@ -3999,7 +4013,8 @@ function buildProjectItem(project, index, leadsGroup) {
         window.electronAPI.saveProjects(config);
         if (config.projects[projIndex].path && window.electronAPI && window.electronAPI.setExploreAgent) {
           var revertExploreHaiku = function (err) {
-            config.projects[projIndex].exploreHaiku = !enabled;
+            var changed = config.projects.find(function (p) { return p.path === project.path; });   // it may have moved since
+            if (changed) changed.exploreHaiku = !enabled;
             window.electronAPI.saveProjects(config);
             renderProjectList();
             var reason = (err && err.message) ? err.message : (err || 'unknown error');
@@ -4023,10 +4038,6 @@ function buildProjectItem(project, index, leadsGroup) {
         setGroupPinned(groupKey, !groupMembers(groupKey).every(function (p) { return p.pinned; }));
       } else if (action && action.indexOf('join:') === 0) {
         changeProjects(function (groups, projects) { groups.joinGroup(projects, projects[projIndex], action.slice(5)); });
-      } else if (action === 'regroup') {
-        delete config.projects[projIndex].ungrouped;
-        window.electronAPI.saveProjects(config);
-        renderProjectList();
       } else if (action === 'pop-out') {
         prepareAndPopOut(config.projects[projIndex].path);
       } else if (action === 'pop-in') {
@@ -4347,10 +4358,9 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, intent) {
     }
   }
 
-  // Going to a project inside a closed group opens the group, so you can see where you are.
-  if (config.activeProjectIndex !== projectIndex && config.collapsedGroups && !project.groupMain) {
-    delete config.collapsedGroups[projectGroupKey(project) + (project.pinned ? '::pinned' : '')];
-  }
+  // Going to a project inside a closed group opens the group, so you can see where you are. Leaving one puts out its name.
+  var groupsChanged = config.activeProjectIndex !== projectIndex && (inClosedGroup(prevProject) || inClosedGroup(project));
+  if (groupsChanged && !project.groupMain) delete config.collapsedGroups[groupCollapseKey(project)];
   config.activeProjectIndex = projectIndex;
   project.activeWorkspaceId = workspaceId; // null clears, restores Primary
   activeProjectKey = project.path;
@@ -4371,6 +4381,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, intent) {
   }
 
   saveConfig();
+  if (groupsChanged) renderProjectList();
   // Active accent: project card highlighted iff Primary is active for this
   // project; each workspace row highlighted iff it's the active workspace.
   document.querySelectorAll('.project-item').forEach(function (el) {
@@ -5338,6 +5349,9 @@ function removeProject(index) {
     }
     if (nextAvail >= 0) {
       config.activeProjectIndex = nextAvail;
+      if (inClosedGroup(config.projects[nextAvail]) && !config.projects[nextAvail].groupMain) {
+        delete config.collapsedGroups[groupCollapseKey(config.projects[nextAvail])];
+      }
       activeProjectKey = null;
       saveConfig();
       renderProjectList();

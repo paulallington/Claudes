@@ -13,6 +13,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { detectCrossings: detectPlanLimitCrossings } = require('./lib/plan-limit-thresholds');
 const { isValidHookToken } = require('./lib/hook-token');
+const { fromPopout } = require('./lib/project-groups');
 const { devHookPolicy, repointClaudesHooks, hooksPointAtPort } = require('./lib/dev-hook-policy');
 const { nextPollDelay } = require('./lib/poll-backoff');
 const { isRelevantRootEvent } = require('./lib/fs-watch-filter');
@@ -2090,6 +2091,11 @@ ipcMain.handle('config:saveProjects', (event, config) => {
       }
     }
   } catch (err) { /* if the guard check itself fails, fall through to normal save */ }
+
+  // A pop-out's copy of the project list may be older than the main window's.
+  for (const [path, win] of popoutWindows) {
+    if (!win.isDestroyed() && win.webContents === event.sender) config = fromPopout(pendingConfig || readConfig(), config, path);
+  }
 
   // The renderer doesn't manage sync state — those fields are written via
   // the dedicated sync:* IPC handlers. If we accept the renderer's payload
