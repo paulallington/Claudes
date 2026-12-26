@@ -1193,6 +1193,25 @@ var outputBatcher = window.OutputBatcher ? window.OutputBatcher.createOutputBatc
   clearTimer: function (handle) { clearTimeout(handle); }
 }) : null;
 
+// Tell main when a chat starts and finishes compacting. Only looks at the screens that have changed since last time.
+const compactingNow = new Map(); // column id -> session id
+function checkCompacting() {
+  allColumns.forEach(function (col, id) {
+    if (col.cmd || !col.drew) return;
+    col.drew = false;
+    var on = !!col.sessionId && window.Compacting.isCompacting(col.terminal);
+    if (on === compactingNow.has(id)) return;
+    window.electronAPI.setCompacting(on ? col.sessionId : compactingNow.get(id), on);
+    if (on) compactingNow.set(id, col.sessionId); else compactingNow.delete(id);
+  });
+  compactingNow.forEach(function (sessionId, id) {
+    if (allColumns.has(id)) return;
+    compactingNow.delete(id);
+    window.electronAPI.setCompacting(sessionId, false);
+  });
+}
+setInterval(checkCompacting, 1000);
+
 // Uses the window-wide lastFocusedColumnId (set by setFocusedColumn, moved to a
 // sibling or cleared when that column is removed) so popout windows, where getActiveState() can be null,
 // still batch. With nothing focused yet there is nothing to protect, so write at once.
@@ -1207,6 +1226,7 @@ function handleColumnData(id, data) {
   var col = allColumns.get(id);
   if (col) {
     col.terminal.write(data);
+    col.drew = true;
     if (!col.codexManaged && !resizeSuppressed.has(id) && data && col.hasUserInput) {
       // Focused columns deliver chunk by chunk; unfocused ones get a 50 ms batch here.
       var trimmed = data.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trimEnd();
@@ -3636,6 +3656,26 @@ function showAutomationContextMenu(event, project, projectIndex, row) {
   });
 }
 
+// From the right-click menu, or a double-click on the name. Goes by path, because the list may have been
+// redrawn or reordered since the row was built.
+function startProjectRename(projectPath) {
+  var find = function () { return config.projects.find(function (p) { return p.path === projectPath; }); };
+  var row = Array.from(projectListEl.querySelectorAll('.project-item')).find(function (el) { return el.dataset.projectPath === projectPath; });
+  var name = row && row.querySelector('.project-name');
+  if (!name || !find() || name.contentEditable === 'true') return;
+  name.textContent = find().name || '';            // without the pop-out badge
+  startInlineRename(name, {
+    onCommit: function (text) {
+      var project = find();
+      if (project && project.name !== text) {
+        project.name = text;
+        saveConfig();
+      }
+    },
+    onDone: renderProjectList
+  });
+}
+
 function buildProjectItem(project, index) {
   var key = project.path;
   // Primary badge count = only columns in Primary's state bucket.
@@ -3669,18 +3709,7 @@ function buildProjectItem(project, index) {
   name.textContent = project.name;
   name.addEventListener('dblclick', function (e) {
     e.stopPropagation();
-    var existingBadge = name.querySelector('.project-popout-badge');
-    if (existingBadge) existingBadge.remove();
-    var trailing = name.lastChild;
-    if (trailing && trailing.nodeType === 3 && trailing.data === ' ') trailing.remove();
-    name.textContent = config.projects[index].name || '';
-    startInlineRename(name, {
-      onCommit: function (text) {
-        config.projects[index].name = text;
-        saveConfig();
-        renderProjectList();
-      }
-    });
+    startProjectRename(project.path);
   });
   if (project.poppedOut) {
     var badge = document.createElement('span');
@@ -3865,6 +3894,7 @@ function buildProjectItem(project, index) {
       mi.textContent = label;
       menu.appendChild(mi);
     }
+    addMenuItem('Rename', 'rename');
     addMenuItem(project.pinned ? 'Unpin' : 'Pin to top', 'toggle-pin');
     addMenuItem(isHidden ? 'Show Project' : 'Hide Project', 'toggle-hide');
     addMenuItem(window.VoiceProjects.voiceMenu(project, voiceSettings).label, 'toggle-voice-mute');
@@ -3951,7 +3981,9 @@ function buildProjectItem(project, index) {
 
     menu.onclick = function (ev) {
       var action = ev.target.dataset.action;
-      if (action === 'toggle-pin') {
+      if (action === 'rename') {
+        startProjectRename(project.path);
+      } else if (action === 'toggle-pin') {
         togglePinProject(projIndex);
       } else if (action === 'toggle-hide') {
         config.projects[projIndex].hidden = !config.projects[projIndex].hidden;
@@ -4160,6 +4192,8 @@ function renderProjectEntries(entries, parent, sectionSuffix) {
 }
 
 function renderProjectList() {
+  // Not while a project is being renamed: it would throw away what's been typed. It's redrawn when that's done.
+  if (projectListEl.querySelector('.project-name.editing')) return;
   while (projectListEl.firstChild) {
     projectListEl.removeChild(projectListEl.firstChild);
   }
@@ -5705,6 +5739,7 @@ function showColumnContextMenu(colId, x, y) {
 // If committed text is empty, the element's textContent is set to onEmpty() when
 // provided (else reverted to prior text) and onCommit is NOT called. Paste is
 // forced to plain text to prevent clipboard HTML from landing in the DOM.
+// onDone, if given, is called last, whichever way it ended.
 function startInlineRename(el, opts) {
   if (!el || el.contentEditable === 'true') return;
   opts = opts || {};
@@ -5749,14 +5784,14 @@ function startInlineRename(el, opts) {
     el.removeEventListener('click', stopClick);
     el.removeEventListener('paste', onPaste);
     el.removeEventListener('keydown', onKeydown);
-    if (escaped) return;
     var next = el.textContent.trim();
-    if (!next) {
+    if (!escaped && !next) {
       el.textContent = onEmpty ? onEmpty() : priorText;
-      return;
+    } else if (!escaped) {
+      el.textContent = next;
+      onCommit(next);
     }
-    el.textContent = next;
-    onCommit(next);
+    if (opts.onDone) opts.onDone();
   }
   el.addEventListener('blur', finishEdit, { once: true });
 }

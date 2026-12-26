@@ -28,6 +28,7 @@ const { parseOpenChat, parseOpenAutomation } = require('./lib/open-chat');
 const { parseNewChat, readNewChat } = require('./lib/new-chat');
 const { addDesktopResult } = require('./lib/desktop-results');
 const { addPlanLimits } = require('./lib/plan-limits-file');
+const { nextCompacting } = require('./lib/compacting');
 const { readSessionsFile } = require('./lib/session-file');
 const { isAppPageUrl } = require('./lib/app-navigation');
 const { planPtyServerRestart, WINDOW_MS: PTY_RESTART_WINDOW_MS } = require('./lib/pty-restart-policy');
@@ -5790,7 +5791,7 @@ function handleHookRequest(req, res) {
         BrowserWindow.getAllWindows().forEach(w => { try { w.webContents.send('voice:hookEvent', event); } catch {} });
       } catch {}
       res.writeHead(200, { 'Content-Type': 'text/plain' });
-      res.end('ok');
+      res.end();        // Claude Code adds whatever a prompt hook prints to the conversation
     });
   } else {
     res.writeHead(404);
@@ -6159,6 +6160,16 @@ ipcMain.handle('hooks:disconnect', () => {
 // One id counter for every window: they share the pty-server, so per-window
 // counters collided. Sync so addColumn can use the id immediately.
 const columnIdAllocator = createColumnIdAllocator();
+// Which chats are compacting, for other programs on this PC. See lib/compacting.js.
+const COMPACTING_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'compacting.json' : 'compacting-dev.json');
+ipcMain.on('column:compacting', (_e, sessionId, on) => {
+  try {
+    let store = null;
+    try { store = JSON.parse(fs.readFileSync(COMPACTING_FILE, 'utf8')); } catch { /* none yet, or damaged */ }
+    const next = nextCompacting(store, sessionId, on, Date.now());
+    if (next) atomicWriteJson(COMPACTING_FILE, next);
+  } catch (err) { console.error('[compacting]', err && err.message); }
+});
 ipcMain.on('column:allocateId', (event) => { event.returnValue = columnIdAllocator.next(); });
 ipcMain.handle('pty:getPort', () => ptyActualPort);
 ipcMain.handle('pty:getAuthToken', () => PTY_AUTH_TOKEN);
