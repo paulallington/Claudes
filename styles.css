@@ -678,8 +678,14 @@ html[data-platform="darwin"] .sidebar-header {
 }
 
 .project-group-header.collapsed.has-active .project-group-name,
+.project-item.leads-group.collapsed.has-active .project-group-chevron,
 .project-item.leads-group.collapsed.has-active .project-group-count {
   color: var(--accent);
+}
+
+/* A pinned heading is that colour already. */
+.project-group-header.pinned-group.collapsed.has-active {
+  background: var(--accent-bg);
 }
 
 /* A group's main project, standing in for its heading. */
@@ -7679,6 +7685,11 @@ textarea.settings-input { resize: vertical; font-family: inherit; }
   z-index: 10000;
   box-shadow: 0 4px 12px rgba(0,0,0,0.3);
   display: none;
+}
+
+#project-context-menu {
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
 }
 
 .project-context-item {

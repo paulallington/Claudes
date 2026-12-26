@@ -43,10 +43,19 @@ test('joining a group that is all pinned pins it, and one that is not unpins it'
   assert.equal(shop.pinned, false, 'some are and some are not, so it stays as it was');
 });
 
+test('dropped on one half of a group that is in both, it goes in that half', () => {
+  for (const half of [true, false]) {
+    const ps = make('A-1', 'A-2', 'Q');
+    ps[0].pinned = true;
+    joinGroup(ps, ps[2], 'A', half);
+    assert.deepEqual([order(ps), !!ps.find((p) => p.name === 'Q').pinned], [half ? 'A-1 Q A-2' : 'A-1 A-2 Q', half]);
+  }
+});
+
 test('a pop-out can only change its own project', () => {
-  const now = { theme: 'dark', activeProjectIndex: 1, collapsedGroups: { AP: true }, projects: [{ path: 'b', name: 'B', group: 'AP' }, { path: 'a', name: 'New name', groupMain: true, group: 'AP', spawnOptions: { x: 1 } }, { path: 'c', name: 'C' }] };
-  const old = { theme: 'light', activeProjectIndex: 0, projects: [{ path: 'a', name: 'A', pinned: true, spawnOptions: { x: 2 }, poppedOut: true }, { path: 'b', name: 'B', columnCount: 9 }, { path: 'gone', name: 'Gone' }] };
-  assert.deepEqual(fromPopout(now, old, 'a'), { theme: 'light', activeProjectIndex: 1, collapsedGroups: { AP: true }, projects: [now.projects[0], { path: 'a', name: 'New name', groupMain: true, group: 'AP', spawnOptions: { x: 2 }, poppedOut: true }, now.projects[2]] });
+  const now = { theme: 'dark', unpinnedCollapsed: true, activeProjectIndex: 1, collapsedGroups: { AP: true }, projects: [{ path: 'b', name: 'B', group: 'AP' }, { path: 'a', name: 'New name', groupMain: true, group: 'AP', spawnOptions: { x: 1 } }, { path: 'c', name: 'C' }] };
+  const old = { theme: 'light', unpinnedCollapsed: false, activeProjectIndex: 0, projects: [{ path: 'a', name: 'A', pinned: true, spawnOptions: { x: 2 }, poppedOut: true }, { path: 'b', name: 'B', columnCount: 9 }, { path: 'gone', name: 'Gone' }] };
+  assert.deepEqual(fromPopout(now, old, 'a'), { theme: 'light', unpinnedCollapsed: true, activeProjectIndex: 1, collapsedGroups: { AP: true }, projects: [now.projects[0], { path: 'a', name: 'New name', groupMain: true, group: 'AP', spawnOptions: { x: 2 }, poppedOut: true }, now.projects[2]] });
   assert.equal(old.projects[0].name, 'A', 'what was sent is left alone');
   assert.deepEqual(fromPopout(now, { projects: [] }, 'a').projects, now.projects);
   assert.equal(fromPopout({ projects: [] }, old, 'a'), old);

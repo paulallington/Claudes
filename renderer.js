@@ -3179,7 +3179,18 @@ function groupCollapseKey(project) {
 }
 
 function inClosedGroup(project) {
-  return !!project && !!config.collapsedGroups && !!config.collapsedGroups[groupCollapseKey(project)];
+  return !!project && isCollapsed(groupCollapseKey(project));
+}
+
+// Own keys only: a group can be called "constructor".
+function isCollapsed(key) {
+  return !!config.collapsedGroups && Object.prototype.hasOwnProperty.call(config.collapsedGroups, key) && !!config.collapsedGroups[key];
+}
+
+// Whether a project is the one shown as its group's heading.
+function leadsItsGroup(project) {
+  var key = projectGroupKey(project);
+  return key !== null && window.ProjectGroups.mainOf(config.projects.filter(function (p) { return projectGroupKey(p) === key && !!p.pinned === !!project.pinned; })) === project;
 }
 
 // Changes the order or the groups of the projects (see lib/project-groups.js), keeping whichever is open open.
@@ -3882,7 +3893,7 @@ function buildProjectItem(project, index, leadsGroup) {
   acceptProjectDrop(item, project, function (dragged, isGroup) {
     changeProjects(function (groups, projects) {
       // The main project is its group's heading, so a project from outside joins.
-      if (leadsGroup && !isGroup && projectGroupKey(dragged) !== leadsGroup) groups.joinGroup(projects, dragged, leadsGroup);
+      if (leadsGroup && !isGroup && projectGroupKey(dragged) !== leadsGroup) groups.joinGroup(projects, dragged, leadsGroup, !!project.pinned);
       else groups.moveTo(projects, dragged, project, isGroup);
     });
   });
@@ -3916,8 +3927,8 @@ function buildProjectItem(project, index, leadsGroup) {
     addMenuItem(window.VoiceProjects.voiceMenu(project, voiceSettings).label, 'toggle-voice-mute');
     addMenuItem(project.exploreHaiku ? 'Explore: Haiku (on)' : 'Keep Explore on Haiku', 'toggle-explore-haiku');
     if (inGroup) {
-      addMenuItem(project.groupMain ? 'Not the main project of "' + groupKey + '"' : 'Make main project of "' + groupKey + '"', 'group-main');
-      if (project.groupMain) addMenuItem(groupMembers(groupKey).every(function (p) { return p.pinned; }) ? 'Unpin group' : 'Pin group to top', 'group-pin');
+      addMenuItem(leadsItsGroup(project) ? 'Not the main project of "' + groupKey + '"' : 'Make main project of "' + groupKey + '"', 'group-main');
+      if (leadsItsGroup(project)) addMenuItem(groupMembers(groupKey).every(function (p) { return p.pinned; }) ? 'Unpin group' : 'Pin group to top', 'group-pin');
       addMenuItem('Remove from "' + groupKey + '" group', 'ungroup');
     }
     var otherGroups = window.ProjectGroups.groupNames(config.projects).filter(function (g) { return !(inGroup && g === groupKey); });
@@ -3993,12 +4004,22 @@ function buildProjectItem(project, index, leadsGroup) {
         if ((status && status.syncExport) || imports.length > 0) {
           addMenuItem('Force sync now', 'sync-force');
         }
+        placeMenu();
       });
     }
 
-    menu.style.left = e.clientX + 'px';
-    menu.style.top = e.clientY + 'px';
+    // Kept on the screen, however many groups there are to move to. One taller than the window scrolls.
+    function placeMenu() {
+      menu.style.left = e.clientX + 'px';
+      menu.style.top = e.clientY + 'px';
+      var rect = menu.getBoundingClientRect();
+      var pos = window.MenuPosition.clampMenuPosition(e.clientX, e.clientY, rect.width, rect.height, window.innerWidth, window.innerHeight);
+      menu.style.left = pos.left + 'px';
+      menu.style.top = pos.top + 'px';
+    }
     menu.style.display = 'block';
+    menu.scrollTop = 0;
+    placeMenu();
 
     menu.onclick = function (ev) {
       var action = ev.target.dataset.action;
@@ -4036,7 +4057,7 @@ function buildProjectItem(project, index, leadsGroup) {
       } else if (action === 'ungroup') {
         changeProjects(function (groups, projects) { groups.leaveGroup(projects[projIndex]); });
       } else if (action === 'group-main') {
-        changeProjects(function (groups, projects) { groups.setMain(projects, projects[projIndex], !projects[projIndex].groupMain); });
+        changeProjects(function (groups, projects) { groups.setMain(projects, projects[projIndex], !leadsItsGroup(projects[projIndex])); });
       } else if (action === 'group-pin') {
         setGroupPinned(groupKey, !groupMembers(groupKey).every(function (p) { return p.pinned; }));
       } else if (action && action.indexOf('join:') === 0) {
@@ -4135,10 +4156,10 @@ function renderProjectEntries(entries, parent, sectionSuffix) {
       var main = window.ProjectGroups.mainOf(members.map(function (e2) { return e2.project; }));
       var collapseKey = collapseKeyOf(groupKey);
       // A closed group stays closed even with the current project in it; its name is lit instead.
-      var collapsed = !!config.collapsedGroups[collapseKey];
+      var collapsed = isCollapsed(collapseKey);
       var hasActiveChild = members.some(function (e2) { return e2.index === config.activeProjectIndex && e2.project !== main; });
       var toggle = function () {
-        config.collapsedGroups[collapseKey] = !config.collapsedGroups[collapseKey];
+        config.collapsedGroups[collapseKey] = !isCollapsed(collapseKey);
         saveConfig();
         renderProjectList();
       };
@@ -4187,7 +4208,7 @@ function renderProjectEntries(entries, parent, sectionSuffix) {
         acceptProjectDrop(header, null, function (dragged, isGroup) {
           changeProjects(function (groups, projects) {
             if (isGroup) groups.moveTo(projects, dragged, members[0].project, true);
-            else groups.joinGroup(projects, dragged, groupKey);
+            else groups.joinGroup(projects, dragged, groupKey, !!members[0].project.pinned);
           });
         });
       }
@@ -4363,7 +4384,7 @@ function setActiveWorkspace(projectIndex, workspaceId, isStartup, intent) {
 
   // Going to a project inside a closed group opens the group, so you can see where you are. Leaving one puts out its name.
   var groupsChanged = config.activeProjectIndex !== projectIndex && (inClosedGroup(prevProject) || inClosedGroup(project));
-  if (groupsChanged && !project.groupMain) delete config.collapsedGroups[groupCollapseKey(project)];
+  if (groupsChanged && !leadsItsGroup(project)) delete config.collapsedGroups[groupCollapseKey(project)];
   config.activeProjectIndex = projectIndex;
   project.activeWorkspaceId = workspaceId; // null clears, restores Primary
   activeProjectKey = project.path;
@@ -5352,7 +5373,7 @@ function removeProject(index) {
     }
     if (nextAvail >= 0) {
       config.activeProjectIndex = nextAvail;
-      if (inClosedGroup(config.projects[nextAvail]) && !config.projects[nextAvail].groupMain) {
+      if (inClosedGroup(config.projects[nextAvail]) && !leadsItsGroup(config.projects[nextAvail])) {
         delete config.collapsedGroups[groupCollapseKey(config.projects[nextAvail])];
       }
       activeProjectKey = null;
