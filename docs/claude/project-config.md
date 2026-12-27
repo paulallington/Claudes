@@ -75,5 +75,7 @@ Detected by scanning `~/.claude/projects/<path-key>/` for `.jsonl` files.
 - `desktop-results.json` holds the last 50 results of automations with "Share results with my
   desktop" ticked (`shareResults`, off by default; `lib/desktop-results.js`). Each says which run it came from
   (`agentId`, `startedAt`, `sessionId`), or null for a manager's. Older ones don't have the three at all.
+- `automation-costs.json` holds what automations cost, by day (`lib/automation-costs.js`): each one's runs, the list price
+  Claude gave for them, and how many didn't say. A hundred days are kept. Nobody on a subscription is billed for it.
 - `plan-limits.json` holds how much of the Claude and Codex limits is used, and when they reset
   (`lib/plan-limits-file.js`), written whenever Claudes looks. The main subscription only.

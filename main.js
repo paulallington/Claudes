@@ -29,6 +29,7 @@ const { parseOpenChat, parseOpenAutomation, parseOpenRun } = require('./lib/open
 const { parseNewChat, readNewChat } = require('./lib/new-chat');
 const { addDesktopResult } = require('./lib/desktop-results');
 const { addPlanLimits } = require('./lib/plan-limits-file');
+const { costOf, addRunCost } = require('./lib/automation-costs');
 const { nextCompacting } = require('./lib/compacting');
 const { readSessionsFile } = require('./lib/session-file');
 const { isAppPageUrl } = require('./lib/app-navigation');
@@ -441,6 +442,7 @@ const LOOPS_RUNS_DIR = path.join(CONFIG_DIR, app.isPackaged ? 'loop-runs' : 'loo
 const AUTOMATIONS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'automations.json' : 'automations-dev.json');
 const AUTOMATIONS_RUNS_DIR = path.join(CONFIG_DIR, app.isPackaged ? 'automation-runs' : 'automation-runs-dev');
 const FINDINGS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'findings.json' : 'findings-dev.json');
+const AUTOMATION_COSTS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'automation-costs.json' : 'automation-costs-dev.json');
 const DESKTOP_RESULTS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'desktop-results.json' : 'desktop-results-dev.json');
 const AGENTS_DIR_DEFAULT = path.join(CONFIG_DIR, app.isPackaged ? 'agents' : 'agents-dev');
 const ENDPOINTS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'endpoints.json' : 'endpoints-dev.json');
@@ -1157,6 +1159,16 @@ function shareResult(automation, run) {
     atomicWriteJson(DESKTOP_RESULTS_FILE, addDesktopResult(readJsonWithRecovery(DESKTOP_RESULTS_FILE).data,
       Object.assign({ automationId: automation.id, automation: automation.name, projectPath: automation.projectPath }, run)));
   } catch (err) { console.error('[desktop-results]', err && err.message); }
+}
+
+// For other programs on this PC (see lib/automation-costs.js). Never stops a run from finishing.
+function noteRunCost(automation, costUsd) {
+  if (!automation) return;
+  try {
+    ensureConfigDir();
+    atomicWriteJson(AUTOMATION_COSTS_FILE, addRunCost(readJsonWithRecovery(AUTOMATION_COSTS_FILE).data,
+      { automationId: automation.id, automation: automation.name, projectPath: automation.projectPath, day: new Date().toLocaleDateString('sv-SE'), costUsd }));
+  } catch (err) { console.error('[automation-costs]', err && err.message); }
 }
 
 function shareManagerResult(automation, parsed) {
@@ -9468,6 +9480,8 @@ function spawnHeadlessClaude(prompt, cwd, opts) {
       try {
         const evt = JSON.parse(line);
         if (evt && evt.session_id) rememberBackgroundSession(evt.session_id, child, opts.profileId);
+        const cost = costOf(evt);
+        if (cost !== null) child.__costUsd = cost;
         let text = '';
         if (evt.type === 'assistant' && evt.message && evt.message.content) {
           evt.message.content.forEach(block => {
@@ -9754,6 +9768,8 @@ function discoverProjectMcpServers(projectPath) {
 // must have already released any mode-specific resources (headless child, WS).
 function finalizeAgentRun(automationId, agentId, key, o) {
   o = o || {};
+  const ran = runningAgents.has(key); // a run that never started costs nothing, and one that fails is finished twice
+  const costUsd = typeof o.costUsd === 'number' ? o.costUsd : null;
   runningAgents.delete(key);
   agentLiveOutputBuffers.delete(key);
   if (o.sessionMode === 'interactive') interactiveRunActive = false;
@@ -9775,7 +9791,7 @@ function finalizeAgentRun(automationId, agentId, key, o) {
       summary: parsed.summary,
       output: displayOutput,
       attentionItems: parsed.attentionItems,
-      costUsd: null,
+      costUsd,
       cwd: o.cwd || null,
       profileId: o.profileId || null,
       sessionId: o.sessionId || null
@@ -9785,6 +9801,7 @@ function finalizeAgentRun(automationId, agentId, key, o) {
   try {
     const freshData = readAutomations();
     const freshAuto = freshData.automations.find(a => a.id === automationId);
+    if (ran) noteRunCost(freshAuto, costUsd);
     if (freshAuto) {
       const freshAgent = freshAuto.agents.find(ag => ag.id === agentId);
       if (freshAgent) {
@@ -10431,6 +10448,7 @@ async function runAgent(automationId, agentId, opts) {
       status: exitCode === 0 ? 'completed' : 'error',
       exitCode,
       output: textChunks.join(''),
+      costUsd: child.__costUsd,
       startedAt,
       cwd,
       profileId: profile.id,
@@ -10658,6 +10676,8 @@ async function runManager(automationId) {
       try {
         const evt = JSON.parse(line);
         if (evt && evt.session_id) rememberBackgroundSession(evt.session_id, child, managerProfile.id);
+        const cost = costOf(evt);
+        if (cost !== null) child.__costUsd = cost;
         let text = '';
         if (evt.type === 'assistant' && evt.message && evt.message.content) {
           evt.message.content.forEach(block => { if (block.type === 'text') text += block.text; });
@@ -10767,6 +10787,7 @@ async function runManager(automationId) {
     }
 
     if (!startFailed) shareManagerResult(finalAuto, parsed);
+    if (!startFailed) noteRunCost(finalAuto, typeof child.__costUsd === 'number' ? child.__costUsd : null);
 
     // Notify renderer
     if (mainWindow) {
