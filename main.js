@@ -25,7 +25,7 @@ const http = require('http');
 const { resolveWorktreeCandidates, pathIsDirectory } = require('./lib/path-utils');
 const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
-const { parseOpenChat, parseOpenAutomation } = require('./lib/open-chat');
+const { parseOpenChat, parseOpenAutomation, parseOpenRun } = require('./lib/open-chat');
 const { parseNewChat, readNewChat } = require('./lib/new-chat');
 const { addDesktopResult } = require('./lib/desktop-results');
 const { addPlanLimits } = require('./lib/plan-limits-file');
@@ -9797,7 +9797,7 @@ function finalizeAgentRun(automationId, agentId, key, o) {
         freshAgent.lastSummary = parsed.summary || null;
         freshAgent.lastAttentionItems = parsed.attentionItems || [];
         writeAutomations(freshData);
-        shareResult(freshAuto, { agent: freshAgent.name, status: runStatus, summary: parsed.summary, items: parsed.attentionItems, error: freshAgent.lastError, finishedAt: completedAt });
+        shareResult(freshAuto, { agent: freshAgent.name, agentId: agentId, startedAt: o.startedAt, sessionId: o.sessionId, status: runStatus, summary: parsed.summary, items: parsed.attentionItems, error: freshAgent.lastError, finishedAt: completedAt });
       }
       triggerDependentAgents(automationId, agentId, runStatus, freshData);
       checkPipelineComplete(automationId);
@@ -11094,6 +11094,9 @@ if (!gotLock) {
       // --open-automation=<id>: its page, which only the main window has.
       const automationId = parseOpenAutomation(argv);
       if (automationId && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('automation:open', automationId);
+      // --open-run=...: the same page, at one run of one agent.
+      const run = parseOpenRun(argv);
+      if (run && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('automation:open', run.automationId, { agentKey: run.agentId, runKey: run.startedAt });
       if (mainWindow) {
         revealWindow(mainWindow);
       }

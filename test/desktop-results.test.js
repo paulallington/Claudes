@@ -37,6 +37,13 @@ test('what a manager did well is not a failure', () => {
   assert.match(run, /child\.on\('error'[^\n]*\n\s*startFailed = true;/); // 'close' comes after it
 });
 
+test('a result says which run it came from', () => {
+  const r = addDesktopResult(null, run({ agentId: 'agent_1', startedAt: '2026-12-25T09:05:00.123Z', sessionId: 's' })).results[0];
+  assert.deepEqual([r.agentId, r.startedAt, r.sessionId], ['agent_1', '2026-12-25T09:05:00.123Z', 's']);
+  assert.deepEqual([addDesktopResult(null, run()).results[0].agentId], [null]);
+  assert.match(cut(read('main.js'), 'function finalizeAgentRun(', '\n}'), /shareResult\(freshAuto, \{[^}]*agentId: agentId, startedAt: o\.startedAt, sessionId: o\.sessionId/);
+});
+
 test('long text is cut short', () => {
   const r = addDesktopResult(null, run({ summary: 'x'.repeat(9000), items: Array(40).fill('y'.repeat(900)) })).results[0];
   assert.deepEqual([r.summary.length, r.items.length, r.items[0].length], [2000, 20, 300]);

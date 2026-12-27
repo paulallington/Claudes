@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { parseOpenChat, parseOpenAutomation, findChatColumn } = require('../lib/open-chat');
+const { parseOpenChat, parseOpenAutomation, parseOpenRun, findChatColumn } = require('../lib/open-chat');
 
 const ID = '93269c4d-9f15-4a47-ba94-08b76625ae33';
 
@@ -80,7 +80,7 @@ test('jump: a popped-out project comes forward in its own window', () => {
 
 test('jump: every window hears about the chat before the main one comes forward, or it could speak first', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const handler = main.slice(main.indexOf("app.on('second-instance'")).slice(0, 1100);
+  const handler = main.slice(main.indexOf("app.on('second-instance'")).slice(0, 2200);
   assert.ok(handler.indexOf("send('chat:open'") > 0);
   assert.ok(handler.indexOf("send('chat:open'") < handler.indexOf('revealWindow(mainWindow)'));
 });
@@ -100,7 +100,7 @@ test('wired up: second launch reveals the window, every window is asked, and the
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   const main = read('main.js');
   const at = main.indexOf("app.on('second-instance'");
-  const handler = main.slice(at, at + 1100);
+  const handler = main.slice(at, at + 2200);
   assert.match(handler, /parseOpenChat\(argv\)[\s\S]*'chat:open'[\s\S]*revealWindow\(mainWindow\)/);
   assert.match(read('preload.js'), /onOpenChat: \(cb\) => ipcRenderer\.on\('chat:open'/);
   assert.match(read('renderer.js'), /onOpenChat\(openChatById\)/);
@@ -120,7 +120,8 @@ test('wired up: an automation asked for from outside opens its page in the main 
   const at = main.indexOf("app.on('second-instance'");
   assert.match(main.slice(at, at + 1800), /parseOpenAutomation\(argv\)[\s\S]*mainWindow\.webContents\.send\('automation:open'/);
   assert.match(read('preload.js'), /onOpenAutomation: \(cb\) => ipcRenderer\.on\('automation:open'/);
-  assert.match(read('renderer.js'), /openAutomationPageById\(id, \{ onlyIfOpen: true \}\)/);
+  assert.match(read('renderer.js'), /openAutomationPageById\(id, Object\.assign\(\{\}, at, \{ onlyIfOpen: true \}\)\)/); // never opens a project that would start chats
+  assert.match(main.slice(at, at + 2200), /parseOpenRun\(argv\)[\s\S]*send\('automation:open', run\.automationId, \{ agentKey: run\.agentId, runKey: run\.startedAt \}\)/);
 });
 
 test('an automation in a project that is not open here says where it is, and starts nothing', async () => {
@@ -139,4 +140,34 @@ test('an automation in a project that is not open here says where it is, and sta
   assert.deepEqual(await go(p, []), says);
   assert.deepEqual(await go(p, [['p', { columns: new Map() }]]), says);
   assert.deepEqual(await go({ ...p, poppedOut: true }, live), says);
+});
+
+test('one run of one agent can be asked for', () => {
+  const at = '2026-12-25T09:05:00.123Z';
+  assert.deepEqual(parseOpenRun(['Claudes.exe', '--open-run=auto_mw9clmff_ob9uf.agent_1.' + Date.parse(at)]), { automationId: 'auto_mw9clmff_ob9uf', agentId: 'agent_1', startedAt: at });
+  for (const bad of ['', 'auto_mw9clmff_ob9uf', 'auto_mw9clmff_ob9uf.agent_1', 'auto_mw9clmff_ob9uf.agent_1.x', '../../xxxxxx.agent_1.1766653500123', 'auto_mw9clmff_ob9uf.a/b.1766653500123', 'auto_mw9clmff_ob9uf.agent_1.1766653500123 --x']) assert.equal(parseOpenRun(['--open-run=' + bad]), null, bad);
+  assert.equal(parseOpenRun(null), null);
+  assert.equal(parseOpenAutomation(['--open-run=auto_mw9clmff_ob9uf.agent_1.1766653500123']), null);
+});
+
+test('the run asked for is the one picked, for the right agent, and a missing one is said', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
+  const cut = (name) => { const from = source.indexOf('function ' + name + '('); return source.slice(from, source.indexOf('\n}', from) + 2); };
+  const said = [];
+  const world = { automationPageState: { agentKey: 'b', runKey: 'new', runsSeq: 0, runItems: [{ key: 'new' }, { key: 'old' }] }, AUTOMATION_PAGE_HISTORY_MAX: 50, showToast: (t) => said.push(t) };
+  vm.runInNewContext(cut('askForAutomationPageRun') + cut('pickWantedAutomationRun'), world);
+  const st = world.automationPageState;
+  world.askForAutomationPageRun('a', 'old');
+  world.pickWantedAutomationRun(st);
+  assert.deepEqual([st.runKey, st.historyLimit, st.runsSeq, said.length], ['new', 50, 1, 1], "another agent's run is never shown for it");
+  st.agentKey = 'a';
+  world.askForAutomationPageRun('a', 'old');
+  world.pickWantedAutomationRun(st);
+  assert.deepEqual([st.runKey, st.wantedRun, said.length], ['old', null, 1]);
+  st.runKey = 'new';
+  world.pickWantedAutomationRun(st);
+  assert.equal(st.runKey, 'new', 'only the once');
+  world.askForAutomationPageRun('a', 'gone');
+  world.pickWantedAutomationRun(st);
+  assert.deepEqual([st.runKey, said.length], ['new', 2]);
 });

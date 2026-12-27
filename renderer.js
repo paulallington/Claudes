@@ -3501,7 +3501,8 @@ function refuseAutomationPageInPopout() {
 // Show the full-window page for one automation in place of the active
 // project's columns. The columns container is only hidden, so terminals keep
 // running underneath.
-// opts.agentKey picks the initial agent tab (an agent id, or 'manager').
+// opts.agentKey picks the initial agent tab (an agent id, or 'manager'), and opts.runKey
+// one of its runs (its startedAt).
 // Returns true when the page is showing.
 function openAutomationPage(projectIndex, automationId, opts) {
   if (popoutMode) return refuseAutomationPageInPopout();
@@ -3517,10 +3518,11 @@ function openAutomationPage(projectIndex, automationId, opts) {
       if (automationPageState.automation) selectAutomationPageAgent(agentKey);
       else automationPageState.agentKey = agentKey;
     }
+    if (opts && opts.runKey) askForAutomationPageRun(agentKey, opts.runKey);
     refreshAutomationPage({ reloadRuns: true });
     loadAutomationPageNeeds();
   } else {
-    showAutomationPage(project.path, automationId, { agentKey: agentKey });
+    showAutomationPage(project.path, automationId, { agentKey: agentKey, runKey: opts && opts.runKey });
   }
   renderProjectList();
   return true;
@@ -8871,7 +8873,7 @@ function openChatById(chatId) {
 
 if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
 // The same for --open-automation=<id>. It only opens the page, and never a project that would start chats.
-if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id) { openAutomationPageById(id, { onlyIfOpen: true }); });
+if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id, at) { openAutomationPageById(id, Object.assign({}, at, { onlyIfOpen: true })); });
 
 // Asked for from outside with --new-chat=<id> (see lib/new-chat.js): a new Claude chat in that project,
 // started as the Spawn button would, with the message typed in, and sent only if the request may.
@@ -19281,11 +19283,28 @@ function showAutomationPage(projectPath, automationId, opts) {
     findIndex: 0,
     marks: []             // <mark> elements for the current Find query
   };
+  if (opts && opts.runKey) askForAutomationPageRun(opts.agentKey, opts.runKey);
   resetAutomationPagePanes();
   pageEl.classList.remove('hidden');
   refreshAutomationsStatusStrip();
   refreshAutomationPage({ reloadRuns: true });
   loadAutomationPageNeeds();
+}
+
+// One run was asked for by name: it's picked once the list has loaded, looking back as far as runs are kept.
+function askForAutomationPageRun(agentKey, runKey) {
+  automationPageState.wantedRun = { agentKey: agentKey, runKey: runKey };
+  automationPageState.historyLimit = AUTOMATION_PAGE_HISTORY_MAX;
+  automationPageState.runsSeq++; // a shorter list still loading would say the run is gone
+}
+
+// Never another run in its place without saying so.
+function pickWantedAutomationRun(st) {
+  var want = st.wantedRun;
+  if (!want) return;
+  st.wantedRun = null;
+  if (want.agentKey === st.agentKey && st.runItems.some(function (it) { return it.key === want.runKey; })) st.runKey = want.runKey;
+  else showToast("That run isn't kept any more.");
 }
 
 // Blank the page so the previous automation's content never flashes while the
@@ -19661,6 +19680,7 @@ function loadAutomationPageRuns() {
     var prevItems = st.runItems;
     st.runItems = view.buildRunListItems(list, { liveStartedAt: liveStartedAt });
     st.runKey = view.nextSelectedRunKey(prevItems, st.runItems, st.runKey);
+    pickWantedAutomationRun(st);
     renderAutomationPageRuns();
     if (st.runKey !== st.loadedRunKey) loadAutomationPageRun();
   }).catch(function () {
