@@ -53,5 +53,7 @@ test('wired up: a file that cannot be read is never written over, and nothing is
   assert.ok(note.indexOf('atomicWriteJson') < note.indexOf('unsavedRunCosts.length = 0'), 'only forgotten once saved');
   assert.match(main, /runningAgents\.has\(key\) && !o\.neverStarted;/);
   assert.match(main, /neverStarted: !child\.pid,/);
+  assert.match(main, /onComplete\(Object\.assign\(\{ neverStarted: !buffer \}, result\)\)/);
+  assert.match(main, /neverStarted: result\.neverStarted,/);
   assert.match(main, /humanContext: parsed\.humanContext,\n\s+costUsd: /);
 });

@@ -9977,7 +9977,7 @@ function spawnInteractiveScheduled(prompt, cwd, opts) {
       try { if (ws) ws.close(); } catch { /* ignore */ }
       cleanupFiles();
     }, 1000).unref();
-    if (typeof opts.onComplete === 'function') opts.onComplete(result || {});
+    if (typeof opts.onComplete === 'function') opts.onComplete(Object.assign({ neverStarted: !buffer }, result)); // nothing ever came from it
   };
 
   const doInject = () => {
@@ -10396,6 +10396,7 @@ async function runAgent(automationId, agentId, opts) {
         answersCollected(false);
         finalizeAgentRun(automationId, agentId, key, {
           sessionMode: 'interactive',
+          neverStarted: result.neverStarted,
           status: result.status || 'completed',
           exitCode: null,
           output: result.output || capTail(denoiseInteractive(textChunks.join('\n')), 8000),
