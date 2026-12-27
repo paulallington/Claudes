@@ -39,3 +39,19 @@ test('wired up: a run is counted once, whatever it cost is kept with it, and a m
   assert.match(main, /costUsd: child\.__costUsd,/);
   assert.match(main, /if \(!startFailed\) noteRunCost\(finalAuto, /);
 });
+
+test('several left over go in together, each on its own day', () => {
+  const s = [run(), run({ day: '2027-02-01', costUsd: 1 }), run({ costUsd: null })].reduce(addRunCost, null);
+  assert.deepEqual([s.days['2027-01-31'][0].runs, s.days['2027-01-31'][0].unknown, s.days['2027-02-01'][0].costUsd], [2, 1, 1]);
+});
+
+test('wired up: a file that cannot be read is never written over, and nothing is counted that never started', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+  const note = main.slice(main.indexOf('function noteRunCost('), main.indexOf('function shareManagerResult('));
+  assert.match(note, /readJsonOrThrow\(AUTOMATION_COSTS_FILE\)/);
+  assert.doesNotMatch(note, /readJsonWithRecovery/);
+  assert.ok(note.indexOf('atomicWriteJson') < note.indexOf('unsavedRunCosts.length = 0'), 'only forgotten once saved');
+  assert.match(main, /runningAgents\.has\(key\) && !o\.neverStarted;/);
+  assert.match(main, /neverStarted: !child\.pid,/);
+  assert.match(main, /humanContext: parsed\.humanContext,\n\s+costUsd: /);
+});

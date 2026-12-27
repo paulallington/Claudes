@@ -1162,12 +1162,15 @@ function shareResult(automation, run) {
 }
 
 // For other programs on this PC (see lib/automation-costs.js). Never stops a run from finishing.
+const unsavedRunCosts = []; // finished while the file couldn't be read or written: they go in with the next one
 function noteRunCost(automation, costUsd) {
   if (!automation) return;
+  unsavedRunCosts.push({ automationId: automation.id, automation: automation.name, projectPath: automation.projectPath, day: new Date().toLocaleDateString('sv-SE'), costUsd });
   try {
     ensureConfigDir();
-    atomicWriteJson(AUTOMATION_COSTS_FILE, addRunCost(readJsonWithRecovery(AUTOMATION_COSTS_FILE).data,
-      { automationId: automation.id, automation: automation.name, projectPath: automation.projectPath, day: new Date().toLocaleDateString('sv-SE'), costUsd }));
+    // Throws when the file is there and can't be read just now: starting again would save one run over all the others.
+    atomicWriteJson(AUTOMATION_COSTS_FILE, unsavedRunCosts.reduce(addRunCost, readJsonOrThrow(AUTOMATION_COSTS_FILE).data));
+    unsavedRunCosts.length = 0;
   } catch (err) { console.error('[automation-costs]', err && err.message); }
 }
 
@@ -9768,7 +9771,7 @@ function discoverProjectMcpServers(projectPath) {
 // must have already released any mode-specific resources (headless child, WS).
 function finalizeAgentRun(automationId, agentId, key, o) {
   o = o || {};
-  const ran = runningAgents.has(key); // a run that never started costs nothing, and one that fails is finished twice
+  const ran = runningAgents.has(key) && !o.neverStarted; // one that never started cost nothing, and one that fails to is finished twice
   const costUsd = typeof o.costUsd === 'number' ? o.costUsd : null;
   runningAgents.delete(key);
   agentLiveOutputBuffers.delete(key);
@@ -10468,6 +10471,7 @@ async function runAgent(automationId, agentId, opts) {
       cwd,
       profileId: profile.id,
       sessionId: finalizedSessionId,
+      neverStarted: !child.pid,
       lastError: err.message
     });
   });
@@ -10721,7 +10725,8 @@ async function runManager(automationId) {
       exitCode, status: exitCode === 0 ? 'completed' : 'error',
       summary: parsed.summary, output: displayOutput.substring(0, 50000),
       attentionItems: parsed.attentionItems, actions: parsed.actions,
-      needsHuman: parsed.needsHuman, humanContext: parsed.humanContext
+      needsHuman: parsed.needsHuman, humanContext: parsed.humanContext,
+      costUsd: typeof child.__costUsd === 'number' ? child.__costUsd : null
     };
     try { fs.writeFileSync(path.join(managerRunDir, runFilename), JSON.stringify(runData, null, 2), 'utf8'); } catch { /* ignore */ }
 
