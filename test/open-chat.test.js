@@ -121,6 +121,10 @@ test('wired up: an automation asked for from outside opens its page in the main 
   assert.match(main.slice(at, at + 1800), /parseOpenAutomation\(argv\)[\s\S]*mainWindow\.webContents\.send\('automation:open'/);
   assert.match(read('preload.js'), /onOpenAutomation: \(cb\) => ipcRenderer\.on\('automation:open'/);
   assert.match(read('renderer.js'), /openAutomationPageById\(id, Object\.assign\(\{\}, at, \{ onlyIfOpen: true \}\)\)/); // never opens a project that would start chats
+  assert.match(read('preload.js'), /onOpenAutomation: \(cb\) => ipcRenderer\.on\('automation:open', \(_[a-z]*, id, at\) => cb\(id, at\)\)/); // which run has to get through as well
+  const page = read('renderer.js');
+  assert.equal(page.match(/^\s+if \(opts && opts\.runKey\) askForAutomationPageRun\(/gm).length, 2, 'whether its page is up already or not');
+  assert.match(page.slice(page.indexOf('function loadAutomationPageRuns(')).slice(0, 4000), /pickWantedAutomationRun\(st\)/);
   assert.match(main.slice(at, at + 2200), /parseOpenRun\(argv\)[\s\S]*send\('automation:open', run\.automationId, \{ agentKey: run\.agentId, runKey: run\.startedAt \}\)/);
 });
 

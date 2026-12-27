@@ -61,6 +61,8 @@ Detected by scanning `~/.claude/projects/<path-key>/` for `.jsonl` files.
 
 - `--open-chat=<id>` shows a chat that's open (`lib/open-chat.js`). It only moves focus. `--open-automation=<id>`
   opens that automation's page the same way, and runs nothing.
+  `--open-run=<automation>.<agent>.<when it started, in milliseconds>` opens it at one run. All three need
+  Claudes to be running: they're ignored by the launch that starts it.
 - `--new-chat=<id>` opens a Claude chat in a project with a message typed in and **never sent**
   (`lib/new-chat.js`, `startNewChat` in main.js, `openNewChat` in renderer.js). The request is
   `~/.claudes/requests/<id>.json`, `{ project, message }`; it's used once and answered in
@@ -71,6 +73,7 @@ Detected by scanning `~/.claude/projects/<path-key>/` for `.jsonl` files.
   waits until Claude has started with it. The one exception to "never sent": `send: true` with a single line of up to
   200 characters goes to Claude straight away (as `-- <message>`), for a button that says what it will ask.
 - `desktop-results.json` holds the last 50 results of automations with "Share results with my
-  desktop" ticked (`shareResults`, off by default; `lib/desktop-results.js`).
+  desktop" ticked (`shareResults`, off by default; `lib/desktop-results.js`). Each says which run it came from
+  (`agentId`, `startedAt`, `sessionId`), or null for a manager's. Older ones don't have the three at all.
 - `plan-limits.json` holds how much of the Claude and Codex limits is used, and when they reset
   (`lib/plan-limits-file.js`), written whenever Claudes looks. The main subscription only.
