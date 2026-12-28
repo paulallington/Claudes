@@ -192,6 +192,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   synthesizeVoiceColumn: (opts) => ipcRenderer.invoke('voice:synthesizeColumn', opts),
   peekColumn: (o) => ipcRenderer.invoke('voice:peekColumn', o),
   readColumnTranscript: (o) => ipcRenderer.invoke('handoff:readTranscript', o),
+  readTextView: (o) => ipcRenderer.invoke('textView:read', o),
   synthesizeVoiceFreshFromColumn: (o) => ipcRenderer.invoke('voice:synthesizeFreshFromColumn', o),
   extractColumnSentences: (o) => ipcRenderer.invoke('voice:extractColumnSentences', o),
   getPersonality: () => ipcRenderer.invoke('voice:getPersonality'),

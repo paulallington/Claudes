@@ -2782,6 +2782,7 @@ function loadProjects() {
     // Legacy/unset configs land here too.
     setThemePreference(config.theme || 'auto');
     applyUiStyle(config.uiStyle);
+    applyTextViewSetting(config.textView);
     if (config.sidebarWidth) {
       applySidebarWidth(config.sidebarWidth);
     }
@@ -2853,6 +2854,7 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
     // Keep every window on the same style when it is switched in another one.
     // Before the project list re-renders, so cards are built for the new style.
     if (typeof applyUiStyle === 'function') applyUiStyle(newCfg.uiStyle);
+    if (typeof applyTextViewSetting === 'function') applyTextViewSetting(newCfg.textView);
     if (popoutMode) {
       var p = config.projects.find(function (x) { return x.path === popoutProjectKey; });
       if (p) {
@@ -3094,6 +3096,7 @@ function disposeColumnLocalOnly(id) {
   }
 
   if (col.wrapResizeDisconnect) col.wrapResizeDisconnect();
+  if (col.textView) col.textView.close();
   releaseWebglForColumn(id);
   if (col.terminal) col.terminal.dispose();
   allColumns.delete(id);
@@ -5688,6 +5691,8 @@ function createColumnHeader(id, customTitle, opts) {
   header.appendChild(title);
   if (codexBadge) header.appendChild(codexBadge);
   if (codexWatchBadge) header.appendChild(codexWatchBadge);
+  // Always built, and hidden by CSS until the text view is switched on.
+  if (!opts.isDiff && !opts.cmd) header.appendChild(createTextViewSwitch(id));
   header.appendChild(actions);
 
   if (!popoutMode && !opts.isDiff) {
@@ -8156,6 +8161,7 @@ function removeColumn(id) {
   }
 
   if (col.wrapResizeDisconnect) col.wrapResizeDisconnect();
+  if (col.textView) col.textView.close();
   releaseWebglForColumn(id);
   if (col.terminal) col.terminal.dispose();
   allColumns.delete(id);
@@ -8565,11 +8571,17 @@ function setFocusedColumn(id, opts) {
   // window-wide focus id, or the visible focused column would start batching.
   // getActiveState() is null in popouts, where we keep assigning.
   var activeState = getActiveState();
-  if (!activeState || activeState === state) lastFocusedColumnId = id;
+  if (!activeState || activeState === state) {
+    if (lastFocusedColumnId !== id) leaveColumnForTextView(lastFocusedColumnId);
+    lastFocusedColumnId = id;
+    if (document.hasFocus()) window.TextView.attend(col, Date.now());
+  }
   // Show output held while the column was unfocused before the user types.
   if (outputBatcher) outputBatcher.flush(id);
   col.element.classList.add('focused');
+  // Under the text view the terminal is inert, so this can't put keys into a terminal nobody sees.
   if (col.terminal) col.terminal.focus();
+  if (col.textView) col.textView.focus();
   if (window.Clawd && typeof window.Clawd.setFocusedColumn === 'function') {
     window.Clawd.setFocusedColumn(id);
   }
@@ -8869,6 +8881,7 @@ function openChatById(chatId) {
   if (col.minimized) restoreMinimizedColumn(id, { persist: false });
   col.element.scrollIntoView({ behavior: 'smooth' });
   setFocusedColumn(id);
+  if (col.textView) col.textView.land();
 }
 
 if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
@@ -12657,6 +12670,92 @@ function updateTitleBarOverlay() {
   window.electronAPI.setTitleBarOverlay(overlayColors);
 }
 
+// Text view (experimental, off by default): reads a Claude column's transcript and lays it over the
+// live terminal. The switch and every other trace of it is hidden until config.textView is true.
+var textViewEnabled = false;
+var textViewToggle = document.getElementById('text-view-toggle');
+
+function applyTextViewSetting(value) {
+  textViewEnabled = value === true;
+  document.documentElement.toggleAttribute('data-text-view', textViewEnabled);
+  if (textViewToggle) textViewToggle.checked = textViewEnabled;
+  if (!textViewEnabled) allColumns.forEach(function (col, id) { showTextView(id, false); });
+}
+
+if (textViewToggle) {
+  textViewToggle.addEventListener('change', function () {
+    config.textView = textViewToggle.checked;
+    saveConfig();
+    applyTextViewSetting(config.textView);
+  });
+}
+
+function createTextViewSwitch(id) {
+  var group = document.createElement('span');
+  group.className = 'col-view-switch';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', 'Column view');
+  [['Text', '<path d="M2 3h8M2 6h8M2 9h5"/>'], ['Terminal', '<path d="M2 3l3 3-3 3M6.5 9H10"/>']].forEach(function (view, i) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.title = view[0];
+    b.setAttribute('aria-label', view[0]);
+    b.setAttribute('aria-pressed', String(i === 1));
+    b.innerHTML = '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + view[1] + '</svg><span>' + view[0] + '</span>';
+    b.addEventListener('click', function () { showTextView(id, i === 0); setFocusedColumn(id, { userFocus: true }); });
+    group.appendChild(b);
+  });
+  // The header drags the column and maximises it on a double click; the switch does neither.
+  group.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+  group.addEventListener('dblclick', function (e) { e.stopPropagation(); });
+  return group;
+}
+
+function showTextView(id, on) {
+  var col = allColumns.get(id);
+  if (!col || !col.terminal || !!col.textView === on || (on && !textViewEnabled)) return;
+  if (on) {
+    col.textView = window.TextViewPanel.create({
+      source: function () { return String(col.sessionId || ''); },
+      read: function (range) {
+        return window.electronAPI.readTextView(Object.assign({
+          transcriptPath: col.voiceTranscriptPath || '', projectKey: col.projectKey, cwd: col.cwd || col.projectKey,
+          sessionId: col.sessionId, profileId: col.profileId || null
+        }, range));
+      },
+      mark: function () { return Math.max(col.textLeftAt || 0, col.textSeenAt || 0) || null; },
+      attended: function () { return lastFocusedColumnId === id && document.hasFocus(); },
+      state: function () { return { permission: !!col.permissionAsked, working: col.activityState === 'working', exited: col.activityState === 'exited' }; },
+      openTerminal: function () { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); },
+      openLink: function (url) { window.electronAPI.openExternal(url); },
+      copy: function (text) { return window.electronAPI.clipboardWriteText(text); }
+    });
+    // inert, not hidden: the terminal keeps its size and keeps drawing, but can't take a keystroke.
+    col.terminal.blur();
+    col.terminal.element.inert = true;
+    col.terminal.element.parentNode.appendChild(col.textView.el);
+    col.textView.open();
+  } else {
+    col.textSeenAt = Math.max(col.textSeenAt || 0, col.textView.close());
+    col.textView.el.remove();
+    col.textView = null;
+    col.terminal.element.inert = false;
+  }
+  col.element.classList.toggle('text-view-on', on);
+  col.headerEl.querySelectorAll('.col-view-switch button').forEach(function (b, i) { b.setAttribute('aria-pressed', String(on === (i === 0))); });
+}
+
+// When you were last in a column decides what counts as unread.
+function leaveColumnForTextView(id) {
+  var col = id == null ? null : allColumns.get(id);
+  if (col) window.TextView.leave(col, Date.now());
+}
+window.addEventListener('blur', function () { leaveColumnForTextView(lastFocusedColumnId); });
+window.addEventListener('focus', function () {
+  var col = lastFocusedColumnId == null ? null : allColumns.get(lastFocusedColumnId);
+  if (col) window.TextView.attend(col, Date.now());
+});
+
 // Experimental style: opt-in visual layer in styles-modern.css, scoped to
 // html[data-style="modern"]. 'classic' (the default) leaves the page untouched.
 var uiStyle = 'classic';
@@ -13300,7 +13399,11 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
     }
     // Genuine column hook (not a dropped automation): record receipt so the
     // stale-hook sweep knows live hooks ARE reaching this column.
-    if (col) { col.lastHookAt = Date.now(); col.hookEverSeen = true; }
+    if (col) {
+      col.lastHookAt = Date.now(); col.hookEverSeen = true;
+      // For the text view's footer: any later event means the prompt has been answered.
+      col.permissionAsked = evtName === 'Notification' && (event.notification_type || event.matcher) === 'permission_prompt';
+    }
     // SendUserFile: the terminal only prints `[image] <path> (41.4KB)` for
     // these, so surface the real files in the attachment strip. A no-op
     // (same array reference back) for every other event/tool. Wrapped —

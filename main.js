@@ -43,6 +43,8 @@ const { buildHeadroomProxyArgs } = require('./lib/headroom-env');
 const { chooseInstallCommand, FALLBACK_INSTALL_COMMAND } = require('./lib/headroom-install-hint');
 const { planHeadroomWatchdog } = require('./lib/headroom-watchdog');
 const { columnTranscriptPath, resolveTranscriptPath, isUnderProjectsRoot } = require('./lib/voice-transcript-path');
+const { readTail, readSince } = require('./lib/transcript-tail');
+const { slimEntries } = require('./lib/text-view');
 const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice-personality');
 const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
@@ -7036,6 +7038,25 @@ ipcMain.handle('handoff:readTranscript', async (event, args) => {
     return { ok: true, content };
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+// The text view (experimental, config.textView): one stretch of a column's transcript, reduced to
+// questions, replies and which tools ran. Tool output stays here. Same path checks as the handoff.
+//   {} the latest lines, { before } the ones ahead of an offset, { after } the ones written since
+ipcMain.handle('textView:read', async (event, args) => {
+  const a = args || {};
+  try {
+    if (readConfig().textView !== true) return { ok: false, error: 'off' };
+    const thePath = resolveColumnTranscriptPath(a);
+    if (!thePath || !isUnderProjectsRoot(claudeRootFor(a.profileId), thePath)) return { ok: false, error: 'no_transcript' };
+    const offset = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+    const r = offset(a.after) !== null
+      ? await readSince(thePath, a.after)
+      : await readTail(thePath, offset(a.before) !== null ? { before: a.before } : {});
+    return { ok: true, entries: slimEntries(r.content), start: r.start, end: r.end, reset: !!r.reset };
+  } catch (err) {
+    return { ok: false, error: String((err && err.code) || 'read_failed') };
   }
 });
 
