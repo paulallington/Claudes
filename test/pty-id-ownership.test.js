@@ -9,10 +9,10 @@ const { EventEmitter } = require('node:events');
 
 // Loads pty-server.js into a vm sandbox with a fake node-pty so connections can
 // be driven through handleConnection() without spawning anything.
-function loadSandbox() {
+function loadSandbox({ platform = 'linux' } = {}) {
   const fakeProcess = new EventEmitter();
   fakeProcess.env = { PTY_AUTH_TOKEN: 'tok' };
-  fakeProcess.platform = 'linux';
+  fakeProcess.platform = platform;
   fakeProcess.arch = 'x64';
   fakeProcess.pid = 1;
   fakeProcess.cwd = () => '/repo';
@@ -28,6 +28,7 @@ function loadSandbox() {
   const spawned = [];
   const timers = [];
   const crumbs = [];
+  const taskkills = [];   // Windows only: call done() to say the tree kill has finished
   const fakePty = {
     spawn() {
       const p = {
@@ -67,7 +68,7 @@ function loadSandbox() {
           writeFileSync() {}
         };
       }
-      if (id === 'child_process') return { execFile() {}, execFileSync() { throw new Error('not found'); } };
+      if (id === 'child_process') return { execFile(file, args, opts, done) { if (file === 'taskkill') taskkills.push({ args, opts, done }); }, execFileSync() { throw new Error('not found'); } };
       throw new Error('unexpected require: ' + id);
     }
   };
@@ -77,7 +78,7 @@ function loadSandbox() {
   // Spy on breadcrumbs (a function declaration, so reassignable in the context).
   sandbox.__crumbs = crumbs;
   vm.runInContext('breadcrumb = function (op, f) { __crumbs.push({ op: op, f: f }); }', sandbox);
-  return { sandbox, spawned, timers, crumbs };
+  return { sandbox, spawned, timers, crumbs, taskkills };
 }
 
 function connect(sandbox) {
@@ -205,4 +206,99 @@ test('exit after reattach goes to the new owner and frees the id', () => {
 
   c.msg({ type: 'create', id: 4, cmd: 'y' });
   assert.equal(spawned.length, 2, 'id is reusable after exit');
+});
+
+// Killing the chat before taskkill has walked its tree leaves taskkill nothing to walk from ("process not
+// found"), and every connector that ignores its input closing runs on for good.
+test('on Windows the chat is ended only after taskkill has ended its tree', () => {
+  const { sandbox, spawned, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.msg({ type: 'kill', id: 1 });
+  assert.deepEqual([...taskkills[0].args], ['/PID', '1000', '/T', '/F']);
+  assert.ok(taskkills[0].opts.timeout > 0, 'a stuck taskkill must not keep the chat open');
+  assert.equal(spawned[0].kills, 0);
+  taskkills[0].done(new Error('not found'));
+  assert.equal(spawned[0].kills, 1);
+});
+
+test('a respawn waits for the old tree to go, in order, and never shows the old chat output', () => {
+  const { sandbox, spawned, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.msg({ type: 'kill', id: 1 });
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.msg({ type: 'resize', id: 1, cols: 90, rows: 20 });
+  ws.msg({ type: 'create', id: 2, cmd: 'x', cwd: 'C:/other' });
+  assert.equal(spawned.length, 2, 'another column is not held up');
+  spawned[0].dataCbs.forEach((cb) => cb('old'));
+  assert.equal(ws.sent.filter((m) => m.type === 'data').length, 0);
+  taskkills[0].done(null);
+  assert.equal(spawned.length, 3);
+  assert.deepEqual(spawned[2].resizes, [[90, 20]]);
+  spawned[2].dataCbs.forEach((cb) => cb('new'));
+  assert.deepEqual(ws.sent.filter((m) => m.type === 'data').map((m) => m.data), ['new']);
+});
+
+test('a respawn whose window has gone while it waited is dropped', () => {
+  const { sandbox, spawned, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.msg({ type: 'kill', id: 1 });
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.readyState = 3;
+  ws.emit('close');
+  taskkills[0].done(null);
+  assert.equal(spawned.length, 1);
+});
+
+test('off Windows a kill is immediate and needs no taskkill', () => {
+  const { sandbox, spawned, taskkills } = loadSandbox();
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: '/repo' });
+  ws.msg({ type: 'kill', id: 1 });
+  assert.equal(spawned[0].kills, 1);
+  assert.equal(taskkills.length, 0);
+});
+
+// The Run tab restarts under a new column id, and the old server must have let go of its port first.
+test('the same command in the same folder waits too, under any id, and its own messages wait with it', () => {
+  const { sandbox, spawned, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'npm', cwd: 'C:/repo' });
+  ws.msg({ type: 'kill', id: 1 });
+  ws.msg({ type: 'create', id: 2, cmd: 'npm', cwd: 'C:/repo' });
+  ws.msg({ type: 'resize', id: 2, cols: 90, rows: 20 });
+  ws.msg({ type: 'create', id: 3, cmd: 'npm', cwd: 'C:/other' });
+  ws.msg({ type: 'create', id: 4, cwd: 'C:/repo' });
+  assert.equal(spawned.length, 3, 'another folder, and a Claude chat, are not held up');
+  taskkills[0].done(null);
+  assert.equal(spawned.length, 4);
+  assert.deepEqual(spawned[3].resizes, [[90, 20]]);
+  ws.msg({ type: 'write', id: 2, data: 'x' });
+  assert.deepEqual(spawned[3].writes, ['x'], 'nothing waits once it is done');
+});
+
+test('one waiting message that throws does not lose the next', () => {
+  const { sandbox, spawned, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.msg({ type: 'kill', id: 1 });
+  ws.msg({ type: 'reattach', id: 1 });
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  const send = ws.send;
+  ws.send = (m) => { if (m.includes('reattach-failed')) throw new Error('closing'); send(m); };
+  taskkills[0].done(null);
+  assert.equal(spawned.length, 2);
+});
+
+test('a chat left behind by a closed window ends its tree when its time is up', () => {
+  const { sandbox, spawned, timers, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.emit('close');
+  timers.filter((t) => !t.cleared && t.ms > 60000).forEach((t) => t.fn());
+  assert.equal(taskkills.length, 1);
+  taskkills[0].done(null);
+  assert.equal(spawned[0].kills, 1);
 });
