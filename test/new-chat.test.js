@@ -129,18 +129,20 @@ test('a window that closes before answering is reported at once', async () => {
 
 // The real openNewChat from renderer.js.
 async function open(setup = {}) {
-  const did = [], answers = [];
+  const did = [], answers = [], flashed = [];
   const state = { columns: new Map([[7, {}]]), restorePromise: setup.leaves ? Promise.resolve().then(() => { ctx.left = true; }) : null };
   const ctx = { config: { activeProjectIndex: setup.at || 0, projects: PROJECTS }, popoutMode: !!setup.popout, popoutProjectKey: setup.popout, activeProjectKey: PROJECTS[setup.at || 0].path, maximizedColumnId: setup.max || null, voiceAttentionColumnId: 4, console: { error() {} },
     setActiveProject: async (i, startup, intent) => { did.push(['switch', i, intent]); if (!setup.stuck) ctx.activeProjectKey = PROJECTS[i].path; if (setup.elsewhere) ctx.config.projects = PROJECTS.map((p) => ({ ...p, activeWorkspaceId: 'w' })); },
     getActiveState: () => (setup.leaves && ctx.left ? { columns: new Map() } : state), toggleMaximizeColumn: (n) => did.push(['unmaximise', n]),
     spawnFromOptions: async (row, agent, restore, message, sendNow) => { did.push(['spawn', agent, message].concat(sendNow === false ? [] : [sendNow])); if (!setup.fails) state.columns.set(8, {}); },
+    allColumns: { get: (id) => ({ element: id }) }, pointOutColumn: (el) => { flashed.push(el); },
     prefilled: async (id) => { did.push(['wait', id]); return setup.typed || null; },
     window: { electronAPI: { newChatDone: (r) => answers.push(r) } } };
   vm.runInNewContext(cut(read('renderer.js'), 'async function openNewChat(', '\n}'), ctx);
   await ctx.openNewChat({ id: ID, projectPath: setup.path || PROJECTS[1].path, message: 'Hello', send: setup.send });
   assert.equal(answers.length, 1);
   assert.equal(ctx.voiceAttentionColumnId, setup.send && !setup.fails ? 8 : null); // the user is waiting to hear that one
+  assert.deepEqual(flashed, did.some((d) => d[0] === 'wait') ? [8] : []); // the new one flashes, so it's plain which it is
   return { did, why: answers[0].why };
 }
 

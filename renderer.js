@@ -8877,6 +8877,27 @@ function openChatById(chatId) {
   if (col.minimized) restoreMinimizedColumn(id, { persist: false });
   col.element.scrollIntoView({ behavior: 'smooth' });
   setFocusedColumn(id);
+  pointOutColumn(col.element);
+}
+
+// A ring that flashes round a column somebody was brought to from outside, so it's plain which of them it is.
+// It goes after a few seconds, or as soon as they click or type in it.
+var POINT_OUT_MS = 6000;
+function pointOutColumn(el) {
+  if (el.stopPointingOut) el.stopPointingOut();
+  void el.offsetWidth; // asked for again while it's flashing: from the start
+  var stop = function () {
+    clearTimeout(late);
+    el.classList.remove('pointed-out');
+    el.removeEventListener('pointerdown', stop, true);
+    el.removeEventListener('keydown', stop, true);
+    el.stopPointingOut = null;
+  };
+  var late = setTimeout(stop, POINT_OUT_MS);
+  el.addEventListener('pointerdown', stop, true);
+  el.addEventListener('keydown', stop, true);
+  el.stopPointingOut = stop;
+  el.classList.add('pointed-out');
 }
 
 if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
@@ -8929,6 +8950,8 @@ async function openNewChat(request) {
         await spawnFromOptions(null, 'claude', null, request.message, request.send === true);
         var added = Array.from(state.columns.keys()).filter(function (id) { return before.indexOf(id) === -1; });
         if (added.length && request.send === true) voiceAttentionColumnId = added[added.length - 1]; // its answer is what they're waiting to hear
+        var opened = added.length ? allColumns.get(added[added.length - 1]) : null;
+        if (opened) pointOutColumn(opened.element);
         why = added.length ? await prefilled(added[added.length - 1]) : 'The chat could not be started.';
       }
     }

@@ -56,7 +56,7 @@ function jump(setup) {
     allColumns: new Map([[7, col]]), popoutMode: false, maximizedColumnId: null,
     config: { activeProjectIndex: 0, projects: [{ path: 'alpha' }, { path: 'beta' }] },
     setActiveWorkspace: say('switch'), closeAutomationPage: say('closePage'), toggleMaximizeColumn: say('unmaximise'),
-    restoreMinimizedColumn: say('restore'), setFocusedColumn: say('focus')
+    restoreMinimizedColumn: say('restore'), setFocusedColumn: say('focus'), pointOutColumn: (el) => did.push(['flash', el === col.element])
   }, setup.world);
   const run = new Function('voiceAttentionColumnId', ...Object.keys(world), body + '; openChatById(' + JSON.stringify(setup.id || ID) + '); return voiceAttentionColumnId;');
   // Whatever happens, no window may go on to read out the chat the user was last in when it comes forward.
@@ -66,16 +66,33 @@ function jump(setup) {
 
 test('jump: switches project, clears whatever hides the column, then focuses it without speaking', () => {
   assert.deepEqual(jump({ col: { minimized: true, workspaceId: 'w' }, world: { maximizedColumnId: 3 } }),
-    [['switch', 1, 'w', false], ['unmaximise', 3], ['restore', 7, { persist: false }], ['scroll'], ['focus', 7]]);
+    [['switch', 1, 'w', false], ['unmaximise', 3], ['restore', 7, { persist: false }], ['scroll'], ['focus', 7], ['flash', true]]);
 });
 
 test('jump: stays put when that workspace is already showing', () => {
   const config = { activeProjectIndex: 1, projects: [{ path: 'alpha' }, { path: 'beta', activeWorkspaceId: null }] };
-  assert.deepEqual(jump({ world: { config, maximizedColumnId: 7 } }), [['closePage'], ['scroll'], ['focus', 7]]);
+  assert.deepEqual(jump({ world: { config, maximizedColumnId: 7 } }), [['closePage'], ['scroll'], ['focus', 7], ['flash', true]]);
 });
 
 test('jump: a popped-out project comes forward in its own window', () => {
-  assert.deepEqual(jump({ world: { popoutMode: true } }), [['popout', 'beta'], ['scroll'], ['focus', 7]]);
+  assert.deepEqual(jump({ world: { popoutMode: true } }), [['popout', 'beta'], ['scroll'], ['focus', 7], ['flash', true]]);
+});
+
+test('jump: the column flashes for a few seconds, from the start if asked again, and stops as soon as it is used', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8');
+  const from = source.indexOf('function pointOutColumn('), body = source.slice(from, source.indexOf('\n}', from) + 2);
+  const timers = new Map(), on = new Map(), classes = new Set();
+  let n = 0;
+  const point = new Function('POINT_OUT_MS', 'setTimeout', 'clearTimeout', body + '; return pointOutColumn;')(6000, (f, ms) => { timers.set(++n, [f, ms]); return n; }, (id) => timers.delete(id));
+  const el = { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) }, addEventListener: (k, f) => on.set(k, f), removeEventListener: (k, f) => { if (on.get(k) === f) on.delete(k); } };
+  const left = () => [classes.size, timers.size, on.size];
+  point(el); point(el);
+  assert.deepEqual([left(), [...classes]], [[1, 1, 2], ['pointed-out']]);
+  on.get('keydown')();
+  assert.deepEqual(left(), [0, 0, 0]);
+  point(el); [...timers.values()][0][0]();
+  assert.deepEqual([classes.size, on.size], [0, 0]);
+  assert.match(source, /if \(opened\) pointOutColumn\(opened/, 'and a new chat asked for from outside');
 });
 
 test('jump: every window hears about the chat before the main one comes forward, or it could speak first', () => {

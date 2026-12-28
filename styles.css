@@ -2101,6 +2101,28 @@ html[data-platform="darwin"] #toolbar {
   animation: attention-pulse 1.2s ease-in-out 1;
 }
 
+/* Brought here from outside (--open-chat, --new-chat): a ring over the top of everything in the column, which lets clicks through.
+   Runs six times and stops, so it isn't one of the paused ones. */
+.column.pointed-out::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: 50;
+  pointer-events: none;
+  border: 4px solid #f5a623;
+  box-shadow: inset 0 0 28px rgba(245, 166, 35, 0.75);
+  background: rgba(245, 166, 35, 0.12);
+  animation: point-out 1s ease-in-out 6 both;
+}
+@keyframes point-out {
+  0%, 100% { opacity: 0.1; }
+  35%, 65% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .column.pointed-out::after { animation: none; }
+}
+
 /* Disabled context-menu item (used when no other workspaces exist) */
 .project-context-item.disabled {
   opacity: 0.5;
