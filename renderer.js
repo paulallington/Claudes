@@ -12974,7 +12974,7 @@ function showTextView(id, on) {
       picture: function (path) { return window.electronAPI.readTextViewPicture({ path: path, cwd: col.cwd || col.projectKey }); },
       mark: function () { return Math.max(col.textLeftAt || 0, col.textSeenAt || 0) || null; },
       attended: function () { return lastFocusedColumnId === id && document.hasFocus(); },
-      state: function () { return { permission: codex ? !!col.codexThreadState && col.codexThreadState.status === 'needs-input' : !!col.permissionAsked, working: col.activityState === 'working', exited: col.activityState === 'exited' }; },
+      state: function () { return { permission: codex ? !!col.codexThreadState && col.codexThreadState.status === 'needs-input' : !!col.permissionAsked, working: codex ? col.activityState === 'working' : window.TextCompose.isWorking(col.terminal), exited: col.activityState === 'exited' }; },
       openTerminal: function () { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); },
       openLink: function (url) { window.electronAPI.openExternal(url); },
       copy: function (text) { return window.electronAPI.clipboardWriteText(text); }

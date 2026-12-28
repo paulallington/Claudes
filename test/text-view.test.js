@@ -69,7 +69,7 @@ test('the same record twice appears once', () => {
 
 test('the step in progress is known only by having no result', () => {
   const base = ask('q') + tool('a', 'Edit', { file_path: 'C:\\x\\export.sql' });
-  assert.deepStrictEqual(TV.pendingStep(turns(base)), { kind: 'step', label: 'Edit export.sql' });
+  assert.deepStrictEqual(TV.pendingStep(turns(base)), { kind: 'step', label: 'Edit export.sql', doing: 'Editing export.sql' });
   assert.strictEqual(TV.pendingStep(turns(base + result('a'))), null);
   assert.strictEqual(TV.pendingStep(turns(ask('q') + tool('b', 'AskUserQuestion', {}))).kind, 'question');
   assert.strictEqual(TV.pendingStep(turns(ask('q') + tool('c', 'ExitPlanMode', {}))).kind, 'plan');

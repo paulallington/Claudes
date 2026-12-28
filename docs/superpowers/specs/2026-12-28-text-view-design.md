@@ -161,3 +161,11 @@ Independent review of the file reader, the two IPC handlers and the sending rule
 - Pictures go as pictures; other files are named, in quotes, ahead of the words. `/` and `!` still need Terminal.
 - It refuses while Codex is waiting for an answer. Only an error from Codex counts as "not sent"; no answer is "check Terminal".
 - A column that isn't connected to its chat (direct fallback, or a trust question at the start) can't send, and says so.
+
+## While it works
+
+- A "Thinking" line sits under the last message from the moment you send until the answer is done, with the time so far and, for Claude,
+  the step it's on. Codex only records a step once it's finished, so its line says "Thinking" throughout.
+- Codex's server says when it's working. For Claude it's the status line on its own screen (`isWorking`): the column's activity light is
+  guessed from output and stays on about four seconds too long.
+- It isn't shown while an answer is needed in Terminal. Opening Text part way through shows it without a time.

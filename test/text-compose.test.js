@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { readInput, frameMessage, codexInput, holdsMessage, sendMessage } = require('../lib/text-compose');
+const { readInput, isWorking, frameMessage, codexInput, holdsMessage, sendMessage } = require('../lib/text-compose');
 // Captured from Claude Code 2.1.358 through ConPTY on 28 December 2026.
 const SCREENS = require('./fixtures/claude-input-screens.json');
 
@@ -231,4 +231,11 @@ test('Codex is held to the same limits: no commands, no odd file names, nothing 
   for (const text of ['/compact', ' \u200b!dir']) assert.throws(() => codexInput(text, []), /command/);
   assert.throws(() => codexInput('hi', ['C:\\a"b.png']), /bad_path/);
   assert.throws(() => codexInput('é'.repeat(100001), []), /too_long/);
+});
+
+test('Claude is working while its status line is there, typed over or not, and never otherwise', () => {
+  const terminal = (rows) => ({ rows: rows.length, buffer: { active: { baseY: 0, getLine: (y) => ({ translateToString: () => rows[y] }) } } });
+  for (const name of Object.keys(SCREENS)) assert.strictEqual(isWorking(terminal(screen(name).rows.map((r) => r.text))), /^working/.test(name), name);
+  for (const row of ['✻ Osmosing…', '* Osmosing… (running Stop']) assert.strictEqual(isWorking(terminal([row, '❯'])), true, row);
+  for (const row of ['✻ Sautéed for 16s · done 6:27 PM', '  * and so on… (more)', '● Reading… (1)']) assert.strictEqual(isWorking(terminal([row, '❯'])), false, row);
 });
