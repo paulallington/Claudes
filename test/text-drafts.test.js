@@ -145,6 +145,7 @@ test("a command is never entered in Codex's terminal over an approval question, 
   assert.deepStrictEqual(await run('a\nb'), ['one_line', []]);
   assert.deepStrictEqual(await run('', { changed: true }), ['moved', []]);     // the terminal has gone to another chat
   assert.deepStrictEqual(await run('', { pasted: (col) => { col.codexMoved = true; } }), ['moved', ['/mcp']]);
+  assert.deepStrictEqual(await run('verbose', { pasted: (col) => { col.codexMoved = true; } }), ['moved', ['/mcp']], 'and none of its words go in either');
   assert.deepStrictEqual(await run('', { still: false }), ['changed', []]);
   assert.deepStrictEqual(await run('', { undrawn: true }), ['codex_box', []]);
   assert.deepStrictEqual(await run('', { moved: true }), ['codex_box', ['/mcp']]);

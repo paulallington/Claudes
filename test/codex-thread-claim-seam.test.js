@@ -58,6 +58,8 @@ test('main publishes only validated claim identities and authorizes mode-aware t
   publish({ claimId: CLAIM.toUpperCase(), threadId: THREAD });
   publish({ claimId: CLAIM, threadId: '../../bad' });
   assert.deepStrictEqual(sent, [['codex:threadClaimed', { claimId: CLAIM, threadId: THREAD }]]);
+  publish({ claimId: CLAIM, threadId: THREAD, unsure: true });
+  assert.deepStrictEqual(sent[1], ['codex:threadClaimed', { claimId: CLAIM, threadId: THREAD, unsure: true }]);
 
   const prepare = main.slice(
     main.indexOf("ipcMain.handle('codex:prepareThread'"),
@@ -295,13 +297,12 @@ test('matching claim atomically adopts and persists the real UUID while rejectin
 });
 
 test('one that another terminal in the folder may have started is looked at before anything is sent to it', () => {
-  const run = (other) => {
-    const col = { cmd: 'codex', codexManaged: true, codexClaimId: CLAIM, codexClaimCwd: 'D:/project', codexThreadId: null, cwd: 'D:/project' };
-    new Function('allColumns', 'window', 'persistSessions', 'startCodexThreadState', `${functionSource(renderer, 'handleCodexThreadClaimed')}; return handleCodexThreadClaimed;`)(
-      new Map([[1, col], [2, { cmd: 'codex', codexManaged: true, codexThreadId: OLD_THREAD, cwd: 'D:/project', ...other }]]), { CodexSpawn }, () => {}, () => {})({ claimId: CLAIM, threadId: THREAD });
-    return [col.codexThreadId, !!col.codexMoved];
+  const run = (threadId) => {
+    const col = { cmd: 'codex', codexManaged: true, codexClaimId: null, codexThreadId: THREAD, cwd: 'D:/project' }, other = { ...col, codexThreadId: OLD_THREAD };
+    new Function('allColumns', 'window', `${functionSource(renderer, 'handleCodexThreadClaimed')}; return handleCodexThreadClaimed;`)(new Map([[1, col], [2, other]]), { CodexSpawn })({ claimId: CLAIM, threadId, unsure: true });
+    return [!!col.codexMoved, !!other.codexMoved, col.codexThreadId];
   };
-  assert.deepStrictEqual([run({ codexMoved: true }), run({}), run({ codexMoved: true, cwd: 'D:/other' })], [[THREAD, true], [THREAD, false], [THREAD, false]]);
+  assert.deepStrictEqual([run(THREAD), run('019fb86e-0000-7580-8b4d-a512d317bcab')], [[true, false, THREAD], [false, false, THREAD]]);
 });
 
 test('expired fresh claims leave the loading state and persist an explicit untracked state', () => {

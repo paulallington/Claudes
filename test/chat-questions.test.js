@@ -40,7 +40,7 @@ const ASKING = ' Ask  Colour\n Which colour?\n ❯ 1. Red\n      Choose Red\n   
 
 test('only while that very question is on the screen', () => {
   assert.equal(isAsking(screen(ASKING), one[0]), true);
-  assert.equal(isAsking(screen(' Which sizes?\n ❯ 1. [✔] Small\n 2. [ ] Medium\n 3. [ ] Large\n space to toggle · esc to cancel'), many[0]), true);
+  assert.equal(isAsking(screen(' Which sizes?\n ❯ 1. [✔] Small\n   2. [ ] Medium\n   3. [ ] Large\n space to toggle · esc to cancel'), many[0]), true);
   assert.equal(isAsking(screen(ASKING), many[0]), false);
   assert.equal(isAsking(screen(ASKING + "\n● Answered Claude's questions:\n ⎿ · Which colour? → Green\n❯"), one[0]), false, 'answered, with the old one still above');
   assert.equal(isAsking(screen(' Which colour?\n Do you want to run this command?\n ❯ 1. Yes\n 2. Yes, and don\'t ask again\n 3. No\n esc to cancel'), one[0]), false, 'a permission prompt');
@@ -82,7 +82,7 @@ async function give(pages, answers, { col = {}, questions = both, then = () => {
   await vm.runInNewContext(source.slice(from, source.indexOf('\n}', from) + 2) + '; answerChat(' + JSON.stringify({ id: 'r', chat: 'chat-1', question: 'q-1', questions, answers }) + ')', world);
   return [typed, done.map((d) => d.none ? 'none' : d.why)];
 }
-const SIZES = (a, b) => ` Which sizes?\n ❯ 1. [${a}] Small\n 2. [${b}] Medium\n 3. [ ] Large\n space to toggle · esc to cancel`, CONFIRM = ' ❯ 1. Submit answers\n 2. Cancel\n esc to cancel', GONE = '● Answered\n❯';
+const SIZES = (a, b) => ` Which sizes?\n ❯ 1. [${a}] Small\n   2. [${b}] Medium\n   3. [ ] Large\n   4. [ ] Type something else\n space to toggle · esc to cancel`, CONFIRM = ' ❯ 1. Submit answers\n 2. Cancel\n esc to cancel', GONE = '● Answered\n❯';
 
 test('each key is pressed only while its question is there', async () => {
   const answers = [{ picks: [1] }, { picks: [0, 1] }];
@@ -94,9 +94,12 @@ test('each key is pressed only while its question is there', async () => {
 });
 
 test('its own words go only to the question they were for', async () => {
-  const words = [{ words: 'Dark purple' }], typedIn = ' Which colour?\n 1. Red\n 2. Green\n 3. Blue\n ❯ 4. Dark purple\n esc to cancel', empty = ASKING, on = { questions: one };
+  const words = [{ words: 'Dark purple' }], typedIn = ' Which colour?\n   1. Red\n   2. Green\n   3. Blue\n ❯ 4. Dark purple\n enter to submit · esc to cancel', empty = ASKING, on = { questions: one };
   assert.equal(isTyped(screen(typedIn), one[0], 'Dark purple'), true);
   assert.equal(isTyped(screen(empty), one[0], 'Dark purple'), false);
+  assert.equal(isTyped(screen(typedIn), one[0], 'Dark'), false, 'more than was sent is somebody else typing');
+  assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'Dark purple or green')), one[0], 'Dark purple'), false);
+  assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'Dark\n      purple').replace('esc to', 'esc\n to')), one[0], 'Dark purple'), true, 'in a narrow column');
   assert.deepEqual(await give([ASKING, empty, typedIn, GONE], words, on), [['4', 'Dark purple', '\r'], [null]]);
   const moved = (n) => ({ ...on, then: (chat, typed) => { if (typed.length === n) chat.program = 2; } });
   assert.deepEqual(await give([ASKING, empty, typedIn, GONE], words, moved(1)), [['4'], ['part']], 'the column was put on another chat, which has nothing typed into it');
@@ -113,7 +116,7 @@ test('another question with the same words is not the one that was answered', as
 test('what was ticked already is taken into account, and only what was asked for is confirmed', async () => {
   const pick = (...picks) => [{ picks }], on = { questions: many };
   assert.deepEqual([stillToTick(screen(SIZES('✔', ' ')), many[0], [1]), stillToTick(screen(SIZES('✔', '✔')), many[0], [0, 1]), stillToTick(screen(ASKING), many[0], [1])], [[0, 1], [], null]);
-  assert.equal(stillToTick(screen(' Which sizes?\n 1. [ ] Small\n 2. [ ] Medium\n 3. [ ] Large\n ❯ 4. [✔] Huge\n esc to cancel'), many[0], [1]), null, 'and words of its own');
+  assert.equal(stillToTick(screen(' Which sizes?\n   1. [ ] Small\n   2. [ ] Medium\n   3. [ ] Large\n ❯ 4. [✔] Huge\n esc to cancel'), many[0], [1]), null, 'and words of its own');
   assert.deepEqual(await give([SIZES('✔', ' '), SIZES(' ', ' '), SIZES(' ', '✔'), CONFIRM, GONE], pick(1), on), [['1', '2', RIGHT, '\r'], [null]]);
   assert.deepEqual(await give([SIZES('✔', ' '), CONFIRM, GONE], pick(0), on), [[RIGHT, '\r'], [null]], 'not pressed twice, which would take it off');
   assert.deepEqual(await give([SIZES(' ', ' '), SIZES('✔', ' ')], pick(1), on), [['2'], ['part']], 'the wrong one came on, so nothing is confirmed');
@@ -152,4 +155,10 @@ test('an answer is only asked of windows with chats, and one that closes on the 
   assert.deepEqual(await give((w) => { none(w); none(w); }), [{ ok: false, why: 'closed' }, ['c'], 0]);
   assert.deepEqual(await give((w) => { none(w); w.popout.emit('closed'); }), [{ ok: false, why: 'part' }, [], 0]);
   assert.deepEqual(await give((w) => w.ipcMain.emit('chat:answer-done', {}, { id: 'x' })), [{ ok: true }, ['c'], 0]);
+});
+
+test("what a description says is never taken for an option", () => {
+  const steps = questionFrom(asks([{ question: 'Which steps?', header: 'Steps', multiSelect: true, options: [{ label: 'Build', description: 'Required for step 2. Test runs after this.' }, { label: 'Test' }] }])).questions[0];
+  const at = (a, b, wrapped) => screen(` Which steps?\n ❯ 1. [${a}] Build\n          Required for step${wrapped ? '\n          ' : ' '}2. Test runs after this.\n   2. [${b}] Test\n   3. [ ] Type something else\n space to toggle · esc to cancel`);
+  for (const wrapped of [false, true]) assert.deepEqual([stillToTick(at('✔', '✔', wrapped), steps, [0]), stillToTick(at('✔', ' ', wrapped), steps, [0]), stillToTick(at(' ', '✔', wrapped), steps, [0])], [[1], [], [0, 1]]);
 });

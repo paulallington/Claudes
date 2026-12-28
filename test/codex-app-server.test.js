@@ -688,3 +688,25 @@ test('a new chat is only ever the one its own terminal started', async () => {
   service.stop();
   await assert.rejects(service.prepareThread({ cwd: 'C:\\w', threadId: id(5), mustExist: true }));
 });
+
+test('another chat starting in the folder just after a fresh column was given one means nobody can say which is its own', async () => {
+  let clock = 1000, n = 0;
+  const claims = [], id = (d) => '019fb86e-000' + d + '-7202-bf7c-258981429c4a';
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', platform: 'win32', spawnProcess: () => new EventEmitter(), createSocket: () => new EventEmitter(), randomBytes: (size) => Buffer.alloc(size, ++n), now: () => clock, setTimeout: () => ({ unref() {} }), clearTimeout: () => {}, onThreadClaimed: (c) => claims.push([c.threadId, !!c.unsure]) });
+  service.client = { request: () => Promise.reject(new Error('unused')) };
+  service.remoteUrl = 'ws://127.0.0.1:4567';
+  const starts = (threadId, cwd = 'd:/Repo/App', more = {}) => service.handleNotification({ method: 'thread/started', params: { thread: { id: threadId, cwd, status: { type: 'idle' }, ...more } } });
+  await service.prepareThread({ cwd: 'D:\\repo\\app' });
+  starts(id(1));
+  starts(id(2), 'D:/other');
+  starts(id(3), 'D:/repo/app', { parentThreadId: id(1) });
+  assert.deepStrictEqual(claims, [[id(1), false]], 'another folder and a helper say nothing about it');
+  starts(id(4), 'D:/REPO/app');
+  starts(id(5), 'D:/repo/app');
+  assert.deepStrictEqual(claims.slice(1), [[id(1), true]], 'told once');
+  await service.prepareThread({ cwd: 'D:/repo/app' });
+  starts(id(6), 'D:/repo/app');
+  clock += 60000;
+  starts(id(7), 'D:/repo/app');
+  assert.deepStrictEqual(claims.slice(2), [[id(6), false]], 'a while later it is somebody starting a new chat');
+});

@@ -13157,22 +13157,23 @@ async function runInCodexTerminal(col, command, tools) {
   if (/[\n\t]/.test(words)) return no('one_line');
   var held = tools.holdStill();
   async function holds(rest) {
-    for (var i = 0; i < 25 && held.still() && !asked(); i++) {
+    for (var i = 0; i < 25 && held.still() && !asked() && !col.codexMoved; i++) {
       await tools.wait(60);
       var now = await tools.settled();
-      if (now && Compose.codexHolds(now, command.name, rest)) return held.still() && !asked();
+      if (now && Compose.codexHolds(now, command.name, rest)) return held.still() && !asked() && !col.codexMoved;
     }
     return false;
   }
+  function stopped() { return no(col.codexMoved ? 'moved' : 'codex_box'); }
   var at = await tools.settled();
   if (asked()) return no('waiting');
   if (!held.still()) return no('changed');
-  if (!at || !Compose.codexReady(at)) return no('codex_box');
+  if (col.codexMoved || !at || !Compose.codexReady(at)) return stopped();
   held.type(function () { col.terminal.paste('/' + command.name); });
-  if (!await holds('')) return no('codex_box');
+  if (!await holds('')) return stopped();
   if (words) {
     held.type(function () { col.terminal.paste(' ' + words); });
-    if (!await holds(words)) return no('codex_box');
+    if (!await holds(words)) return stopped();
   }
   if (col.codexMoved) return no('moved');
   col.terminal.input('\r', true);
@@ -18484,6 +18485,12 @@ function markCodexClaimExpired(col, reason) {
 
 function handleCodexThreadClaimed(claim) {
   if (!claim || !window.CodexSpawn.isCodexClaimId(claim.claimId) || !window.CodexSpawn.isCodexThreadId(claim.threadId)) return;
+  // Another chat started in that folder just afterwards, and one of the two came from another terminal. Nothing says which, so
+  // it sends nothing until it has been put on the chat it should be on.
+  if (claim.unsure) {
+    allColumns.forEach(function (col) { if (col.codexManaged && col.codexThreadId === claim.threadId) col.codexMoved = true; });
+    return;
+  }
   var matches = [];
   allColumns.forEach(function (col, id) {
     if (col && col.cmd === 'codex' && col.codexManaged && !col.codexThreadId &&
@@ -18496,8 +18503,6 @@ function handleCodexThreadClaimed(claim) {
   if (matches.length !== 1) return;
   var match = matches[0];
   match.col.codexThreadId = claim.threadId;
-  // One whose terminal was told to start another chat could be the one that started this. Then it's looked at before anything's sent to it.
-  allColumns.forEach(function (other) { if (other !== match.col && other.codexManaged && other.codexMoved && other.cwd === match.col.cwd) match.col.codexMoved = true; });
   match.col.codexClaimId = null;
   match.col.codexClaimCwd = null;
   if (match.col.textDraft) textDraftFor(match.id, match.col);

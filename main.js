@@ -8720,6 +8720,7 @@ function publishCodexThreadClaimed(claim) {
   if (!claim || typeof claim.claimId !== 'string' || !/^[0-9a-f]{32}$/.test(claim.claimId)) return;
   if (!isCodexThreadId(claim.threadId)) return;
   const sanitized = { claimId: claim.claimId, threadId: claim.threadId };
+  if (claim.unsure === true) sanitized.unsure = true;
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.webContents.send('codex:threadClaimed', sanitized);
   }
