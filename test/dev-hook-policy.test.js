@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { devHookPolicy, repointClaudesHooks, connectClaudesHooks, removeClaudesHooks } = require('../lib/dev-hook-policy');
+const { devHookPolicy, repointClaudesHooks, connectClaudesHooks, removeClaudesHooks, claudesCommands, portOf } = require('../lib/dev-hook-policy');
 
 test('devHookPolicy: packaged is unchanged', () => {
   assert.deepEqual(devHookPolicy({ isPackaged: true, env: {} }),
@@ -28,8 +28,11 @@ const opts = {
   removedEvents: ['PostToolUse'],
   sentinel: SENTINEL
 };
-const OLD = 'curl http://127.0.0.1:53457/hook -H "X-Auth-Token: dev"';
-const NEW = 'curl http://127.0.0.1:53456/hook -H "X-Auth-Token: prod"';
+// The three forms Claudes has ever written, oldest first.
+const FIRST = 'curl -s -X POST http://127.0.0.1:53457/hook -d @- -H "Content-Type: application/json"';
+const OLD = FIRST + ' -H "X-Auth-Token: ' + 'a'.repeat(64) + '"';
+const at = (port, token) => 'curl -s --max-time 2 -X POST http://127.0.0.1:' + port + '/hook -d @- -H "Content-Type: application/json" -H "X-Auth-Token: ' + token.repeat(64) + '" || exit 0';
+const NEW = at(53456, 'b');
 const USER = 'echo mine';
 
 test('repointClaudesHooks rewrites only Claudes-owned groups and counts them', () => {
@@ -79,39 +82,6 @@ test('repointClaudesHooks is a no-op when commands already match', () => {
   assert.equal(JSON.stringify(data), before);
 });
 
-test('hooksPointAtPort: true when a Claudes group targets that port', () => {
-  const { hooksPointAtPort } = require('../lib/dev-hook-policy');
-  const data = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'curl http://127.0.0.1:9001/hook' }] }] } };
-  assert.equal(hooksPointAtPort(data, 9001, () => true), true);
-  assert.equal(hooksPointAtPort(data, '9001', () => true), true);
-});
-
-test('hooksPointAtPort: port 9001 does not match a command targeting 19001', () => {
-  const { hooksPointAtPort } = require('../lib/dev-hook-policy');
-  const data = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'curl http://127.0.0.1:19001/hook' }] }] } };
-  assert.equal(hooksPointAtPort(data, 9001, () => true), false);
-});
-
-test('hooksPointAtPort: tolerates non-object groups and non-string commands', () => {
-  const { hooksPointAtPort } = require('../lib/dev-hook-policy');
-  const bad = [null, 'x', 5, { hooks: [null, { command: 42 }, { type: 'command' }] }];
-  assert.equal(hooksPointAtPort({ hooks: { Stop: bad } }, 9001, () => true), false);
-  const good = bad.concat([{ hooks: [{ command: 'curl http://127.0.0.1:9001/hook' }] }]);
-  assert.equal(hooksPointAtPort({ hooks: { Stop: good } }, 9001, () => true), true);
-});
-
-test('hooksPointAtPort: false for another port, non-Claudes hook, or bad data', () => {
-  const { hooksPointAtPort } = require('../lib/dev-hook-policy');
-  const data = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'curl http://127.0.0.1:9002/hook' }] }] } };
-  assert.equal(hooksPointAtPort(data, 9001, () => true), false);
-  assert.equal(hooksPointAtPort(data, 9002, () => false), false);
-  assert.equal(hooksPointAtPort(data, 18002, () => true), false);
-  assert.equal(hooksPointAtPort(null, 9001, () => true), false);
-  assert.equal(hooksPointAtPort({}, 9001, () => true), false);
-  assert.equal(hooksPointAtPort({ hooks: { Stop: 'x' } }, 9001, () => true), false);
-  assert.equal(hooksPointAtPort(data, undefined, () => true), false);
-});
-
 const cmd = (command) => ({ type: 'command', command });
 const EVENTS = ['PreToolUse', 'Stop', 'SessionStart'];
 const conn = { sentinel: SENTINEL, removedEvents: ['PostToolUse', 'PreCompact'], events: EVENTS };
@@ -120,7 +90,7 @@ test("somebody's own command beside ours in one group is never rewritten or remo
   const make = () => ({ hooks: {
     Stop: [{ hooks: [cmd(OLD), cmd('my-own-notify.sh')] }],
     PreCompact: [{ matcher: 'manual', hooks: [cmd('save-notes.sh'), cmd(OLD)] }],
-    SessionEnd: [{ matcher: SENTINEL, hooks: [cmd('curl http://127.0.0.1:53457/hook'), cmd('bye.sh')] }]
+    SessionEnd: [{ matcher: SENTINEL, hooks: [cmd(FIRST), cmd('bye.sh')] }]
   } });
   const synced = make();
   assert.deepEqual(repointClaudesHooks(synced, NEW, conn), { changed: 2, migrated: 1, removedLegacy: 1 });
@@ -135,15 +105,25 @@ test("somebody's own command beside ours in one group is never rewritten or remo
   assert.deepEqual(gone.hooks, { Stop: [{ hooks: [cmd('my-own-notify.sh')] }], PreCompact: [{ matcher: 'manual', hooks: [cmd('save-notes.sh')] }], SessionEnd: [{ matcher: SENTINEL, hooks: [cmd('bye.sh')] }] });
 });
 
-test('another local service with a token of its own is not ours', () => {
-  const theirs = { hooks: { Stop: [{ hooks: [cmd('curl http://127.0.0.1:9000/hooks/notify -H "X-Auth-Token: mine"')] }], PreCompact: [{ hooks: [cmd('curl http://127.0.0.1:9000/hook-me -H "X-Auth-Token: mine"')] }] } };
-  const before = JSON.stringify(theirs);
-  repointClaudesHooks(theirs, NEW, conn);
-  assert.equal(JSON.stringify(theirs), before);
+test('only the forms Claudes has written are ours, whatever port or token another service has', () => {
+  const theirs = ['curl http://127.0.0.1:9000/hook?channel=work -H "X-Auth-Token: mine"', 'curl http://127.0.0.1:9000/hooks/notify -H "X-Auth-Token: mine"', FIRST, NEW + ' ; my-own.sh', NEW.replace('/hook ', '/hook?x=1 '),
+    'curl -s -X POST http://127.0.0.1:9000/hook -d @- -H "X-Auth-Token: mine"', OLD.replace('a'.repeat(64), 'mine')];
+  theirs.forEach((c) => {
+    const data = { hooks: { Stop: [{ hooks: [cmd(c)] }], PreCompact: [{ hooks: [cmd(c)] }] } }, before = JSON.stringify(data);
+    repointClaudesHooks(data, at(1, 'c'), conn);
+    removeClaudesHooks(data, ['Stop', 'PreCompact'], SENTINEL);
+    assert.equal(JSON.stringify(data), before, c);
+    assert.deepEqual(claudesCommands(data, SENTINEL), []);
+  });
+  assert.deepEqual([OLD, NEW, FIRST].map(portOf), [53457, 53456, 53457]);
+  const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
+  const code = main.slice(main.indexOf('function buildHookCommand('), main.indexOf('function readClaudeSettings('));
+  const built = require('vm').runInNewContext(code + "\nbuildHookCommand(4321, 'd'.repeat(64));", {});
+  assert.equal(portOf(built), 4321, 'what main.js writes is known as ours');
 });
 
 test('Connect changes nothing when the settings are in a shape it does not know', () => {
-  for (const data of [{ hooks: { Stop: { hooks: [cmd(USER)] } } }, { hooks: [1] }, { hooks: 'x' }, [], null]) {
+  for (const data of [{ hooks: { Stop: { hooks: [cmd(USER)] } } }, { hooks: [1] }, { hooks: 'x' }, { hooks: false }, { hooks: 0 }, { hooks: '' }, [], null]) {
     const before = JSON.stringify(data);
     assert.throws(() => connectClaudesHooks(data, NEW, conn), /form Claudes/);
     assert.equal(JSON.stringify(data), before);
@@ -176,7 +156,6 @@ test('main.js: PreCompact is never subscribed to, and the other profiles get wha
   const list = (name) => main.match(new RegExp('const ' + name + ' = \\[([^\\]]*)\\]'))[1];
   assert.doesNotMatch(list('HOOK_EVENTS'), /PreCompact/);
   assert.match(list('REMOVED_HOOK_EVENTS'), /PostToolUse[\s\S]*PreCompact/);
-  assert.match(main, /buildHookCommand\(port\), \{\n?\r?\n?\s*events: HOOK_EVENTS/);
   assert.match(main, /const port = hookServerPort \|\| hookServerListenPort;/, 'Connect uses the port we really have');
   assert.doesNotMatch(main, /matcher\s*[:=]\s*CLAUDES_HOOK_SENTINEL/);
 });
@@ -188,29 +167,7 @@ test("a subagent finishing, or a session outside Claudes, never says a column's 
   assert.equal(page.match(/evtName === 'Notification' && sidMatchesColumn/g).length, 2);
 });
 
-test("start-up puts each profile's own settings right, keeps the rest of them, and tries again next time", () => {
-  const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
-  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const code = main.slice(main.indexOf('function syncHookPortInSettings('), main.indexOf('// Dev build + CLAUDES_DEV_HOOKS=1: the dev instance took over'));
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-')), at = (d) => path.join(home, d, 'settings.json');
-  const old = () => ({ Stop: [{ matcher: SENTINEL, hooks: [cmd(OLD)] }], PreCompact: [{ matcher: SENTINEL, hooks: [cmd(OLD)] }] });
-  const put = (d, text) => { fs.mkdirSync(path.join(home, d), { recursive: true }); fs.writeFileSync(at(d), text); };
-  try {
-    put('.claude', JSON.stringify({ theme: 'dark', hooks: { Stop: [{ hooks: [cmd(NEW)] }] } }));
-    put('work', JSON.stringify({ theme: 'light', model: 'mine', hooks: old() }));
-    put('broken', '{ not json');
-    const told = [];
-    const ctx = { fs, path, os: { homedir: () => home }, console: { error() {} }, diagLog() {}, repointClaudesHooks, buildHookCommand: () => NEW,
-      REMOVED_HOOK_EVENTS: ['PostToolUse', 'PreCompact'], CLAUDES_HOOK_SENTINEL: SENTINEL, notifyMirrorFailed: (f, names) => told.push(...names),
-      readProfiles: () => ({ profiles: [{ id: 'primary' }, { id: 'w', name: 'Work', configDir: path.join(home, 'work') }, { id: 'b', name: 'Broken', configDir: path.join(home, 'broken') }, { id: 'n', name: 'None', configDir: path.join(home, 'none') }] }) };
-    vm.runInNewContext(code + '\nsyncHookPortInSettings(1);', ctx);
-    assert.deepEqual(JSON.parse(fs.readFileSync(at('work'), 'utf8')), { theme: 'light', model: 'mine', hooks: { Stop: [{ hooks: [cmd(NEW)] }] } }, 'though Primary had nothing to change');
-    assert.equal(fs.readFileSync(at('broken'), 'utf8'), '{ not json');
-    assert.deepEqual(told, []);
-    put('work', JSON.stringify({ hooks: old() }));
-    vm.runInNewContext(code + '\nsyncHookPortInSettings(1);', { ...ctx, fs: { ...fs, existsSync: fs.existsSync, readFileSync: fs.readFileSync, writeFileSync() { throw new Error('locked'); } } });
-    assert.deepEqual(told, ['Work'], 'one that could not be written is said');
-    vm.runInNewContext(code + '\nsyncHookPortInSettings(1);', ctx);
-    assert.equal('PreCompact' in JSON.parse(fs.readFileSync(at('work'), 'utf8')).hooks, false, 'and put right the next time');
-  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+test('an alert from another terminal in the folder never marks a column as hearing from its own hooks', () => {
+  const page = require('fs').readFileSync(require('path').join(__dirname, '..', 'renderer.js'), 'utf8');
+  assert.match(page, /if \(col && \(evtName !== 'Notification' \|\| sidMatchesColumn\)\) \{ col\.lastHookAt = Date\.now\(\); col\.hookEverSeen = true; \}/);
 });

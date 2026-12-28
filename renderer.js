@@ -13308,7 +13308,8 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
     }
     // Genuine column hook (not a dropped automation): record receipt so the
     // stale-hook sweep knows live hooks ARE reaching this column.
-    if (col) { col.lastHookAt = Date.now(); col.hookEverSeen = true; }
+    // An alert from another terminal in the same folder says nothing about this one.
+    if (col && (evtName !== 'Notification' || sidMatchesColumn)) { col.lastHookAt = Date.now(); col.hookEverSeen = true; }
     // SendUserFile: the terminal only prints `[image] <path> (41.4KB)` for
     // these, so surface the real files in the attachment strip. A no-op
     // (same array reference back) for every other event/tool. Wrapped —

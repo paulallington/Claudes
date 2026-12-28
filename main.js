@@ -14,7 +14,8 @@ const crypto = require('crypto');
 const { detectCrossings: detectPlanLimitCrossings } = require('./lib/plan-limit-thresholds');
 const { isValidHookToken } = require('./lib/hook-token');
 const { fromPopout } = require('./lib/project-groups');
-const { devHookPolicy, repointClaudesHooks, connectClaudesHooks, removeClaudesHooks, hasClaudesCommand, hooksPointAtPort } = require('./lib/dev-hook-policy');
+const { devHookPolicy, hasClaudesCommand } = require('./lib/dev-hook-policy');
+const { createHookSettings } = require('./lib/hook-settings');
 const { nextPollDelay } = require('./lib/poll-backoff');
 const { isRelevantRootEvent } = require('./lib/fs-watch-filter');
 const { sanitizeRendererLag, formatMainLag, formatRendererLag, MAIN_LAG_RESOLUTION_MS } = require('./lib/perf-line');
@@ -5916,40 +5917,22 @@ function bindHookServer(port) {
   });
 }
 
-// Every subscription profile has a settings.json of its own, with a copy of our hooks in it. Each is
-// put right by itself and every time, so a profile's other settings are never overwritten from here
-// and one that couldn't be written is tried again at the next start.
-function syncHookPortInSettings(port, token) {
-  const wanted = buildHookCommand(port, token);
-  const failed = [];
-  const homes = [{ name: 'Primary', dir: path.join(os.homedir(), '.claude') }]
-    .concat(readProfiles().profiles.filter((p) => p.configDir).map((p) => ({ name: p.name, dir: p.configDir })));
-  for (const { name, dir } of homes) {
-    try { syncHookPortInFile(path.join(dir, 'settings.json'), wanted, port); }
-    catch (err) {
-      console.error('[hook-server] could not sync hooks for', name + ':', err && err.message);
-      failed.push(name);
-    }
-  }
-  if (failed.length) notifyMirrorFailed('settings.json', failed);
+// Every subscription profile has a settings.json of its own, with our hooks in it. Each is changed by itself
+// (lib/hook-settings.js), and a profile that couldn't be written is put right at the next start.
+function hookHomes() {
+  return [{ name: 'Primary', file: path.join(os.homedir(), '.claude', 'settings.json') }]
+    .concat(readProfiles().profiles.filter((p) => p.configDir).map((p) => ({ name: p.name, file: path.join(p.configDir, 'settings.json') })));
 }
-
-function syncHookPortInFile(file, wanted, port) {
-  if (!fs.existsSync(file)) return;  // no settings = nothing to sync
-  let data;
-  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch { return; }  // malformed — leave alone
-  if (!data || !data.hooks) return;
-  // Strips Claudes commands from unsubscribed events, takes the old label off,
-  // and re-points every Claudes command at `wanted`.
-  const { changed, migrated, removedLegacy } = repointClaudesHooks(data, wanted, {
-    removedEvents: REMOVED_HOOK_EVENTS,
-    sentinel: CLAUDES_HOOK_SENTINEL
-  });
-  if (changed > 0 || migrated > 0 || removedLegacy > 0) {
-    fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
-    diagLog('[hook-server] sync: re-pointed', changed, 'hook(s); migrated', migrated, 'legacy matchers; removed', removedLegacy, 'unused-event hook(s); port', port);
-  }
+let _hookSettings = null;
+function hookSettings() {
+  return _hookSettings || (_hookSettings = createHookSettings({
+    homes: hookHomes, events: HOOK_EVENTS, removedEvents: REMOVED_HOOK_EVENTS, sentinel: CLAUDES_HOOK_SENTINEL,
+    log: (line) => diagLog('[hook-server]', line)
+  }));
+}
+function syncHookPortInSettings(port) {
+  const { failed } = hookSettings().sync(buildHookCommand(port));
+  if (failed.length) notifyMirrorFailed('settings.json', failed);
 }
 
 // Dev build + CLAUDES_DEV_HOOKS=1: the dev instance took over the installed
@@ -5959,23 +5942,14 @@ let _installedHooksRestored = false;
 function restoreInstalledHooksOnQuit() {
   if (_installedHooksRestored || !HOOK_POLICY.restoreOnQuit) return;
   try {
-    // Only reclaim hooks this instance still owns (another dev instance or a
-    // manual reconnect may have re-pointed them since).
-    let cur = null;
-    try { cur = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')); } catch {}
-    if (!hooksPointAtPort(cur, lastBoundHookPort, isClaudesHookGroup)) {
-      diagLog('[hook-server] dev quit: settings.json hooks no longer point at this instance (port', lastBoundHookPort + '); not restoring');
-      return;
-    }
+    // Only where a profile's hooks still point at this instance: another dev instance or a manual
+    // reconnect may have re-pointed them since.
     let token;
     try { token = fs.readFileSync(path.join(CONFIG_DIR, 'hook-token'), 'utf8').trim(); } catch { token = ''; }
-    if (!isValidHookToken(token)) {
-      diagLog('[hook-server] dev quit: no valid packaged hook-token file; leaving ~/.claude/settings.json hooks alone');
-      return;
-    }
-    _installedHooksRestored = true; // latch only once the checks passed, so skipped calls stay retryable
-    syncHookPortInSettings(PACKAGED_HOOK_PORT, token);
-    diagLog('[hook-server] dev quit: restored hooks to the packaged instance (port', PACKAGED_HOOK_PORT + ')');
+    const fallback = isValidHookToken(token) ? buildHookCommand(PACKAGED_HOOK_PORT, token) : '';
+    const { restored, failed } = hookSettings().handBack(lastBoundHookPort, hookServerListenPort, fallback);
+    if (!failed.length) _installedHooksRestored = true; // a profile that failed can be tried again by the next backstop
+    diagLog('[hook-server] dev quit: hooks handed back in', restored, 'profile(s)');
   } catch (err) {
     diagLog('[hook-server] dev quit: hook restore failed:', err && err.message);
   }
@@ -6053,10 +6027,6 @@ function readClaudeSettings() {
   }
 }
 
-function writeClaudeSettings(file, data) {
-  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
-}
-
 // "Configured" means EVERY event in HOOK_EVENTS has the Claudes sentinel.
 // Previously this returned true on first match, which meant a partial install
 // (e.g. only PostToolUse — common after older versions of this code) hid the
@@ -6097,24 +6067,15 @@ ipcMain.handle('hooks:status', () => {
 ipcMain.handle('hooks:configure', () => {
   if (!HOOK_POLICY.allowWrite) return { ok: false, error: DEV_HOOKS_REFUSAL };
   try {
-    const { file, data } = readClaudeSettings();
-    // Backup the current file (always — even if data was empty, mark the moment).
-    try {
-      const backupPath = file + '.claudes-bak.' + Date.now();
-      const exists = fs.existsSync(file);
-      if (exists) fs.copyFileSync(file, backupPath);
-    } catch { /* backup is best-effort */ }
-
+    // Back up each file first. Best effort.
+    const stamp = Date.now();
+    hookHomes().forEach(({ file }) => {
+      try { if (fs.existsSync(file)) fs.copyFileSync(file, file + '.claudes-bak.' + stamp); } catch { /* best effort */ }
+    });
     // Where we're really listening, which isn't the usual port if something else had it.
     const port = hookServerPort || hookServerListenPort;
-    const { added, migrated, removed } = connectClaudesHooks(data, buildHookCommand(port), {
-      events: HOOK_EVENTS,
-      removedEvents: REMOVED_HOOK_EVENTS,
-      sentinel: CLAUDES_HOOK_SENTINEL
-    });
-    writeClaudeSettings(file, data);
-    const mirror = mirrorToProfiles('settings.json');
-    if (!mirror.ok) notifyMirrorFailed('settings.json', mirror.failed);
+    const { added, migrated, removed, failed } = hookSettings().connect(buildHookCommand(port));
+    if (failed.length) notifyMirrorFailed('settings.json', failed);
     return { ok: true, added, migrated, removed, port };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err) };
@@ -6124,13 +6085,8 @@ ipcMain.handle('hooks:configure', () => {
 ipcMain.handle('hooks:disconnect', () => {
   if (!HOOK_POLICY.allowWrite) return { ok: false, error: DEV_HOOKS_REFUSAL };
   try {
-    const { file, data } = readClaudeSettings();
-    if (!data || !data.hooks) return { ok: true, removed: 0 };
-    const removed = removeClaudesHooks(data, HOOK_EVENTS.concat(REMOVED_HOOK_EVENTS), CLAUDES_HOOK_SENTINEL);
-    if (Object.keys(data.hooks).length === 0) delete data.hooks;
-    writeClaudeSettings(file, data);
-    const mirror = mirrorToProfiles('settings.json');
-    if (!mirror.ok) notifyMirrorFailed('settings.json', mirror.failed);
+    const { removed, failed } = hookSettings().disconnect();
+    if (failed.length) notifyMirrorFailed('settings.json', failed);
     return { ok: true, removed };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err) };
