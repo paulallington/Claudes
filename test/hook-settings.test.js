@@ -83,3 +83,30 @@ test('a dev run hands each profile back what it had, and only where the hooks ar
     assert.equal(get('Left').hooks.Stop[0].hooks[0].command, at(53456, 'b'), "a dead dev run's address is not worth having back");
   });
 });
+
+test('being cut off while saving leaves the settings as they were', () => {
+  within({ Primary: { theme: 'dark' } }, ({ make, raw }) => {
+    const before = raw('Primary'), full = () => { throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }); };
+    for (const step of ['writeFileSync', 'fsyncSync', 'renameSync']) {
+      const real = fs[step];
+      // Half of it gets there, then the disk is full.
+      fs[step] = step === 'writeFileSync' ? (to, text, ...rest) => { real(to, String(text).slice(0, 5), ...rest); full(); } : full;
+      try { assert.throws(() => make().connect(at(1)), /no space left/); } finally { fs[step] = real; }
+      assert.equal(raw('Primary'), before, step);
+    }
+    make().connect(at(1));
+  });
+});
+
+test('a settings file that is a link stays one, and keeps who can read it', { skip: process.platform === 'win32' && 'links need rights on Windows' }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-')), real = path.join(home, 'dotfiles.json'), link = path.join(home, 'settings.json');
+  try {
+    fs.writeFileSync(real, '{"theme":"dark"}', { mode: 0o600 });
+    fs.symlinkSync(real, link);
+    createHookSettings({ homes: () => [{ name: 'Primary', file: link }], events: EVENTS, removedEvents: [], sentinel: SENTINEL }).connect(at(1));
+    assert.ok(fs.lstatSync(link).isSymbolicLink());
+    assert.equal(JSON.parse(fs.readFileSync(real, 'utf8')).theme, 'dark');
+    assert.equal(fs.statSync(real).mode & 0o777, 0o600);
+    assert.deepEqual(fs.readdirSync(home).sort(), ['dotfiles.json', 'settings.json']);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

@@ -11,12 +11,13 @@ function setUp(t) {
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const roots = [path.join(home, 'one'), path.join(home, 'two')];
   roots.forEach((r) => fs.mkdirSync(path.join(r, 'sessions'), { recursive: true }));
+  let reads = 0;
   const file = (root, pid) => path.join(roots[root], 'sessions', pid + '.json');
-  const clock = { now: 1000 };
   return {
-    clock, file,
+    file,
     put: (root, pid, sessionId, entrypoint) => fs.writeFileSync(file(root, pid), JSON.stringify({ pid, sessionId, entrypoint })),
-    check: createHeadlessCheck(() => roots.concat(path.join(home, 'gone')), () => clock.now),
+    reads: () => reads,
+    check: createHeadlessCheck(() => { reads++; return roots.concat(path.join(home, 'gone')); }),
   };
 }
 
@@ -25,33 +26,50 @@ test('a session a program started is headless, in any profile, and one in a term
   pc.put(0, 1, 'typed', 'cli');
   pc.put(0, 2, 'print', 'sdk-cli');
   pc.put(1, 3, 'other-profile', 'sdk-ts');
-  assert.deepEqual(['typed', 'print', 'other-profile', 'nobody', '', null].map(pc.check), [false, true, true, false, false, false]);
+  assert.deepEqual(['typed', 'print', 'other-profile', 'nobody', '', null].map((id) => pc.check(id, true)), [false, true, true, false, false, false]);
 });
 
 test('a half-written file, and one that is not a session, are passed over', (t) => {
   const pc = setUp(t);
   fs.writeFileSync(pc.file(0, 1), '{"sessionId":"a","entry');
   fs.writeFileSync(path.join(path.dirname(pc.file(0, 1)), '2.abc.key'), 'x');
-  assert.equal(pc.check('a'), false);
+  assert.equal(pc.check('a', true), false);
   pc.put(0, 1, 'a', 'sdk-cli'); // not being found is never remembered
-  assert.equal(pc.check('a'), true);
+  assert.equal(pc.check('a', true), true);
 });
 
 test('its last hooks still count after it has ended', (t) => {
   const pc = setUp(t);
   pc.put(0, 1, 'a', 'sdk-cli');
-  assert.equal(pc.check('a'), true);
+  assert.equal(pc.check('a', true), true);
   fs.unlinkSync(pc.file(0, 1));
-  pc.clock.now += 60000;
   assert.equal(pc.check('a'), true);
+});
+
+test('only a prompt or a start reads anything', (t) => {
+  const pc = setUp(t);
+  pc.put(0, 1, 'a', 'sdk-cli');
+  assert.equal(pc.check('a'), false);
+  assert.equal(pc.reads(), 0);
+  const asked = [];
+  for (const hook_event_name of ['PostToolUse', 'UserPromptSubmit', 'Stop', 'SessionStart']) tagBackgroundEvent({ session_id: 'a', hook_event_name }, null, (id, afresh) => { asked.push(afresh); return false; });
+  assert.deepEqual(asked, [false, true, false, true]);
 });
 
 test('one picked up again in a terminal stops counting', (t) => {
   const pc = setUp(t);
   pc.put(0, 1, 'a', 'sdk-cli');
-  assert.equal(pc.check('a'), true);
+  assert.equal(pc.check('a', true), true);
   pc.put(0, 2, 'a', 'cli'); // both at once: a person has it open
-  pc.clock.now += 6000;
+  assert.equal(pc.check('a', true), false);
+});
+
+test('one picked up in a terminal after it ended counts as a person straight away, written down or not', (t) => {
+  const pc = setUp(t);
+  pc.put(0, 1, 'a', 'sdk-cli');
+  assert.equal(pc.check('a', true), true);
+  fs.unlinkSync(pc.file(0, 1));
+  assert.equal(pc.check('a', true), false);
   assert.equal(pc.check('a'), false);
 });
 
