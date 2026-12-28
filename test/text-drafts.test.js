@@ -84,14 +84,42 @@ test('a Codex message goes to the chat the column is on, and nowhere without one
   const went = [];
   const ctx = { window: { TextCompose: require('../lib/text-compose'), electronAPI: { codexSendMessage: async (m) => { went.push(m); return { ok: true }; } } } };
   vm.runInNewContext(between('async function sendToCodex(', '\nfunction createTextComposer'), ctx);
-  const why = async (col) => (await ctx.sendToCodex(col, 'hi', [])).why;
+  const why = async (col) => (await ctx.sendToCodex({ textDraft: {}, ...col }, 'hi', [])).why;
   assert.strictEqual(await why({ codexThreadId: 'X', activityState: 'exited' }), 'exited');
   assert.strictEqual(await why({ codexManaged: true }), 'starting');
   assert.strictEqual(await why({}), 'not_connected');
   assert.strictEqual(went.length, 0);
   const shown = [];
-  const result = await ctx.sendToCodex({ codexThreadId: 'X', textView: { sent: (...a) => shown.push(JSON.stringify(a)) } }, 'hi', ['C:\\p.png']);
+  const result = await ctx.sendToCodex({ codexThreadId: 'X', cwd: 'C:\\w', textDraft: { use: null }, textView: { sent: (...a) => shown.push(JSON.stringify(a)) } }, 'hi', ['C:\\p.png']);
   assert.strictEqual(result.ok, true);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(went)), [{ threadId: 'X', text: 'hi', paths: ['C:\\p.png'] }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(went)), [{ threadId: 'X', text: 'hi', paths: ['C:\\p.png'], command: '', cwd: 'C:\\w', use: null }]);
   assert.deepStrictEqual(shown, ['["hi",["C:\\\\p.png"]]']);
+});
+
+test('/model in a Codex column waits for the next message, and only what is listed is sent', async () => {
+  const went = [];
+  let answer = { ok: true };
+  const ctx = { window: { TextCompose: require('../lib/text-compose'), electronAPI: { codexSendMessage: async (m) => { went.push(m); return answer; } } } };
+  vm.runInNewContext(between('async function sendToCodex(', '\nfunction createTextComposer'), ctx);
+  const list = [{ name: 'compact' }, { name: 'docs', path: 'p' }, { name: 'model', choices: [{ name: 'm1', choices: [{ name: 'low' }] }] }];
+  const shown = [];
+  const col = { codexThreadId: 'X', textDraft: { use: null }, textView: { sent: (...a) => shown.push(JSON.stringify(a)) } };
+  const send = (text, paths = [], commands = list) => ctx.sendToCodex(col, text, paths, async () => commands);
+  for (const text of ['/model', '/model m1', '/model m1 high', '/model m2 low', '/model m1 low now']) assert.strictEqual((await send(text)).why, 'unpicked', text);
+  assert.strictEqual((await send('/nope')).why, 'unlisted');
+  assert.strictEqual((await send('/docs', [], null)).why, 'no_list');
+  assert.strictEqual((await send('/model m1 low')).ok, true);
+  const use = JSON.stringify({ model: 'm1', effort: 'low' });
+  assert.strictEqual(went.length, 0);
+  assert.strictEqual(JSON.stringify(col.textDraft.use), use);
+  await send('/compact');                             // takes no model, so it's kept for a message
+  assert.strictEqual(JSON.stringify(col.textDraft.use), use);
+  answer = { ok: false, why: 'waiting' };
+  await send('/docs do it');
+  assert.strictEqual(JSON.stringify(col.textDraft.use), use);
+  answer = { ok: true };
+  await send('/docs do it');
+  assert.strictEqual(col.textDraft.use, null);
+  assert.deepStrictEqual([went[2].command, went[2].text, JSON.stringify(went[2].use)], ['docs', 'do it', use]);
+  assert.deepStrictEqual(shown, ['["/compact",[],"compact"]', '["$docs do it",[]]']);
 });

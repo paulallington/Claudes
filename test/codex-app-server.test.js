@@ -614,4 +614,41 @@ test('a message goes to the conversation it names, and only an answer from Codex
   assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'waiting' });
   assert.strictEqual(calls.length, 3);
   await assert.rejects(service.sendMessage('nope', input));
+  await assert.rejects(service.sendMessage(id, []));
+});
+
+test('a picked model goes with a message, and compacting or reviewing never cuts off work', async () => {
+  const id = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {} });
+  const calls = [];
+  service.client = { request: async (method, params) => { calls.push([method, params]); return {}; } };
+  const input = [{ type: 'text', text: 'hi', text_elements: [] }];
+  await service.sendMessage(id, input, { model: 'm', effort: 'low', sandbox: 'danger' });
+  await service.runCommand(id, 'compact', '');
+  await service.runCommand(id, 'review', '');
+  await service.runCommand(id, 'review', 'the parser');
+  assert.deepStrictEqual(calls.splice(0), [
+    ['turn/start', { threadId: id, input, model: 'm', effort: 'low' }],
+    ['thread/compact/start', { threadId: id }],
+    ['review/start', { threadId: id, target: { type: 'uncommittedChanges' } }],
+    ['review/start', { threadId: id, target: { type: 'custom', instructions: 'the parser' } }]
+  ]);
+  service.handleNotification({ method: 'thread/status/changed', params: { threadId: id, status: { type: 'active', activeFlags: [] } } });
+  assert.deepStrictEqual(await service.runCommand(id, 'compact', ''), { ok: false, why: 'busy' });
+  assert.deepStrictEqual(await service.runCommand(id, 'review', ''), { ok: false, why: 'busy' });
+  await assert.rejects(service.runCommand('nope', 'compact', ''));
+  assert.strictEqual(calls.length, 0);
+});
+
+test("Codex's list has its commands, its models and each skill once, the folder's own ahead of another by that name", () => {
+  const { codexCommands } = require('../lib/codex-app-server');
+  const skill = (name, scope, more) => ({ name, scope, path: 'C:\\' + scope + '\\' + name, description: 'Long\n words', enabled: true, ...more });
+  const list = codexCommands({ data: [{ skills: [
+    skill('docs', 'user'), skill('docs', 'repo'), skill('off', 'user', { enabled: false }), skill('compact', 'repo'), skill('bad name', 'user'), null,
+    skill('pdf:pdf', 'user', { interface: { shortDescription: 'Read PDFs' } })
+  ] }] }, [{ id: 'gpt', description: 'd', defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'l' }, { reasoningEffort: 'high', description: 'h' }] }]);
+  assert.deepStrictEqual(list.map((c) => [c.name, c.project, c.path || '']), [['compact', false, ''], ['review', false, ''], ['model', false, ''], ['docs', true, 'C:\\repo\\docs'], ['pdf:pdf', false, 'C:\\user\\pdf:pdf']]);
+  assert.deepStrictEqual(list.slice(3).map((c) => c.description), ['Long words', 'Read PDFs']);
+  assert.deepStrictEqual(list[2].choices[0].choices.map((e) => [e.name, e.usual]), [['low', false], ['high', true]]);
+  assert.deepStrictEqual(codexCommands(null, []).map((c) => c.name), ['compact', 'review']);
 });

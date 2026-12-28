@@ -12845,14 +12845,38 @@ function redrawTextView(id) {
 
 // Codex has a server that takes a message for one conversation by its id, so nothing is typed into its
 // terminal and what's on screen there doesn't matter.
-async function sendToCodex(col, text, paths) {
+async function sendToCodex(col, text, paths, list) {
   function no(why) { return { ok: false, why: why }; }
   if (col.activityState === 'exited') return no('exited');
   if (!col.codexThreadId) return no(col.codexManaged ? 'starting' : 'not_connected');
   var chat = col.codexThreadId;
-  var result = await window.electronAPI.codexSendMessage({ threadId: chat, text: text, paths: paths });
+  var draft = col.textDraft;
+  var use = draft.use;
+  var command = window.TextCompose.parseCommand(text);
+  if (command) {
+    var all = await list();
+    if (!all) return no('no_list');
+    var known = all.find(function (c) { return c.name === command.name; });
+    if (!known) return no('unlisted');
+    if (known.choices) {
+      // Codex takes a model along with a message, so this one waits for it.
+      var picked = command.rest.split(/\s+/);
+      var model = known.choices.find(function (m) { return m.name === picked[0]; });
+      if (!model || picked.length !== 2 || !model.choices.some(function (e) { return e.name === picked[1]; })) return no('unpicked');
+      if (paths.length) return no('no_files');
+      draft.use = { model: model.name, effort: picked[1] };
+      return { ok: true };
+    }
+    if (col.codexThreadId !== chat) return no('changed');
+  }
+  var own = !!command && !known.path;   // Codex's own command, not a skill
+  var result = await window.electronAPI.codexSendMessage({
+    threadId: chat, text: command ? command.rest : text, paths: paths, command: command ? command.name : '', cwd: col.cwd || col.projectKey, use: use || null
+  });
+  if (result.ok && !own && draft.use === use) draft.use = null;
   if (result.ok && col.textView && col.codexThreadId === chat) {
-    var input = window.TextCompose.codexInput(text, paths);
+    if (own) { col.textView.sent('/' + command.name + (command.rest ? ' ' + command.rest : ''), [], command.name); return result; }
+    var input = window.TextCompose.codexInput(command ? ('$' + command.name + ' ' + command.rest).trim() : text, paths);
     col.textView.sent(input[0].text || '', input.filter(function (i) { return i.path; }).map(function (i) { return i.path; }));
   }
   return result;
@@ -12902,16 +12926,28 @@ function createTextComposer(id, col) {
   }
 
   function commands() {
+    if (codex) return window.electronAPI.codexListCommands(col.cwd || col.projectKey).then(function (list) {
+      // The model picker opens on the one in use.
+      var using = (col.codexThreadState && col.codexThreadState.settings) || {};
+      (list || []).forEach(function (c) {
+        (c.choices || []).forEach(function (m) {
+          if (m.name !== using.model) return;
+          m.usual = true;
+          m.choices.forEach(function (e) { e.usual = e.name === using.reasoningEffort; });
+        });
+      });
+      return list;
+    }).catch(function () { return null; });
     return window.electronAPI.listTextViewCommands({ cwd: col.cwd || col.projectKey, profileId: col.profileId || null }).catch(function () { return null; });
   }
 
   return window.TextComposer.create({
     who: codex ? 'Codex' : 'Claude',
-    commands: codex ? null : commands,
+    commands: commands,
     draft: draft,
     changed: function () { if (col.textDraft === draft) textDraftFor(id, col); storeTextDraft(draft, draft.text); },
     send: async function (text, paths) {
-      if (codex) return sendToCodex(col, text, paths);
+      if (codex) return sendToCodex(col, text, paths, commands);
       function no(why) { return { ok: false, why: why }; }
       if (col.activityState === 'exited') return no('exited');
       if (!ws || ws.readyState !== WebSocket.OPEN) return no('offline');

@@ -8895,13 +8895,34 @@ ipcMain.handle('codex:prepareThread', async (event, opts) => {
 });
 
 // A message typed in the text view, for the Codex conversation that column is on.
-ipcMain.handle('codex:sendMessage', async (event, { threadId, text, paths } = {}) => {
+// `command` is a "/" command's name, with `text` the words after it. `use` is a model picked for this message on.
+ipcMain.handle('codex:sendMessage', async (event, { threadId, text, paths, command, cwd, use } = {}) => {
   const on = textSettings.get();
   if (!on.textView || !on.textViewTyping) return { ok: false, why: 'off' };
   if (!codexAppServer) return { ok: false, why: 'offline' };
+  const files = Array.isArray(paths) ? paths : [];
+  const picked = use && [use.model, use.effort].every((v) => /^[\w.-]{1,120}$/.test(v)) ? use : null;
   let input;
-  try { input = codexInput(text, Array.isArray(paths) ? paths : []); } catch (err) { return { ok: false, why: err.message }; }
-  return codexAppServer.sendMessage(threadId, input);
+  try {
+    if (!command) input = codexInput(text, files);
+    else if (command === 'compact' || command === 'review') {
+      if (files.length) return { ok: false, why: 'no_files' };
+      const words = String(text || '').trim();
+      if (command === 'compact' && words) return { ok: false, why: 'no_words' };
+      return await codexAppServer.runCommand(threadId, command, words && codexInput(words, [], true)[0].text);
+    } else {
+      const skill = ((await codexAppServer.listCommands(assertInsideAllowedRoots(cwd))) || []).find((c) => c.name === command && c.path);
+      if (!skill) return { ok: false, why: 'unlisted' };
+      input = codexInput(('$' + command + ' ' + text).trim(), files).concat({ type: 'skill', name: skill.name, path: skill.path });
+    }
+  } catch (err) { return { ok: false, why: err.message }; }
+  return codexAppServer.sendMessage(threadId, input, picked);
+});
+
+ipcMain.handle('codex:listCommands', async (event, cwd) => {
+  const on = textSettings.get();
+  if (!on.textView || !on.textViewTyping || !codexAppServer) return null;
+  try { return await codexAppServer.listCommands(assertInsideAllowedRoots(cwd)); } catch { return null; }
 });
 
 ipcMain.handle('codex:getThreadState', (event, threadId) => {

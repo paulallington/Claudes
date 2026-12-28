@@ -66,3 +66,14 @@ test('a chat is found from its id alone, plain before compressed, and read eithe
   assert.strictEqual(await codexTranscriptPath(dir, id), file);
   for (const bad of ['', null, '..', id + '/../x', '../' + id]) assert.strictEqual(await codexTranscriptPath(dir, bad), null);
 });
+
+test('a review shows as what was asked for', () => {
+  const asked = (target, hint) => turns(item({ type: 'EnteredReviewMode', target, user_facing_hint: hint }))[0].question.text;
+  assert.strictEqual(asked({ type: 'uncommittedChanges' }, 'current changes'), '/review');
+  assert.strictEqual(asked({ type: 'custom', instructions: 'the parser' }, 'the parser'), '/review the parser');
+  assert.strictEqual(asked({ type: 'baseBranch', branch: 'main' }, "changes against 'main'"), "/review changes against 'main'");
+  const enter = item({ type: 'EnteredReviewMode', target: { type: 'uncommittedChanges' } });
+  const words = (jsonl) => turns(jsonl).map((t) => t.question.text);
+  assert.deepStrictEqual(words(enter + ask({ type: 'text', text: 'Review the current code changes' }) + say('fine') + item({ type: 'ExitedReviewMode' }) + ask({ type: 'text', text: 'thanks' })), ['/review', 'thanks']);
+  assert.deepStrictEqual(words(enter + item({ type: 'ExitedReviewMode' }) + ask({ type: 'text', text: 'never mind' })), ['/review', 'never mind']);
+});

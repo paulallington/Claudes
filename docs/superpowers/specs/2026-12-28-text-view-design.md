@@ -182,4 +182,13 @@ Independent review of the file reader, the two IPC handlers and the sending rule
 - Enter is pressed only if Claude's box has the whole name, nothing but its own grey hint after it, and no list of its own open. A
   partial name with that list open would run whatever is highlighted.
 - A name that wouldn't fit on one row of the column is refused before anything is typed.
-- Codex columns still send `/` to Terminal.
+- A project's own commands come first, under "This project". The rest are under "Everywhere".
+
+## The / list (Codex columns)
+
+- The list comes from Codex's own server: the folder's skills, plus `/compact`, `/review` and `/model`. Anything else still needs Terminal.
+- A skill goes as `$name` with the skill attached, which is how Codex's terminal sends one.
+- `/compact` and `/review` are refused while Codex is working: the server would stop that work to start them.
+- `/review` with nothing after it reviews uncommitted changes. Words after it say what to review.
+- `/model` lists the models, then how hard each can think. The server takes a model only along with a message, so the choice waits
+  above the box and goes with the next one. Codex keeps it after that, and its terminal shows the same model.

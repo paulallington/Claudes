@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getTerminalSettings: () => ipcRenderer.invoke('config:getTerminalSettings'),
   setTerminalSettings: (settings) => ipcRenderer.invoke('config:setTerminalSettings', settings),
   hasCodex: () => ipcRenderer.invoke('config:hasCodex'),
+  codexListCommands: (cwd) => ipcRenderer.invoke('codex:listCommands', cwd),
   codexGetCatalog: () => ipcRenderer.invoke('codex:getCatalog'),
   codexPrepareThread: (opts) => ipcRenderer.invoke('codex:prepareThread', opts),
   codexSendMessage: (o) => ipcRenderer.invoke('codex:sendMessage', o),
