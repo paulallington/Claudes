@@ -5916,25 +5916,38 @@ function bindHookServer(port) {
   });
 }
 
+// Every subscription profile has a settings.json of its own, with a copy of our hooks in it. Each is
+// put right by itself and every time, so a profile's other settings are never overwritten from here
+// and one that couldn't be written is tried again at the next start.
 function syncHookPortInSettings(port, token) {
-  const file = path.join(os.homedir(), '.claude', 'settings.json');
+  const wanted = buildHookCommand(port, token);
+  const failed = [];
+  const homes = [{ name: 'Primary', dir: path.join(os.homedir(), '.claude') }]
+    .concat(readProfiles().profiles.filter((p) => p.configDir).map((p) => ({ name: p.name, dir: p.configDir })));
+  for (const { name, dir } of homes) {
+    try { syncHookPortInFile(path.join(dir, 'settings.json'), wanted, port); }
+    catch (err) {
+      console.error('[hook-server] could not sync hooks for', name + ':', err && err.message);
+      failed.push(name);
+    }
+  }
+  if (failed.length) notifyMirrorFailed('settings.json', failed);
+}
+
+function syncHookPortInFile(file, wanted, port) {
   if (!fs.existsSync(file)) return;  // no settings = nothing to sync
   let data;
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch { return; }  // malformed — leave alone
   if (!data || !data.hooks) return;
-  const wanted = buildHookCommand(port, token);
-  // Strips Claudes groups from unsubscribed events (e.g. PostToolUse), heals
-  // legacy sentinel matchers, and re-points every Claudes command at `wanted`.
+  // Strips Claudes commands from unsubscribed events, takes the old label off,
+  // and re-points every Claudes command at `wanted`.
   const { changed, migrated, removedLegacy } = repointClaudesHooks(data, wanted, {
     removedEvents: REMOVED_HOOK_EVENTS,
     sentinel: CLAUDES_HOOK_SENTINEL
   });
   if (changed > 0 || migrated > 0 || removedLegacy > 0) {
     fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
-    // The other subscription profiles have copies of their own, with the same port, token and label in them.
-    const mirror = mirrorToProfiles('settings.json');
-    if (!mirror.ok) notifyMirrorFailed('settings.json', mirror.failed);
     diagLog('[hook-server] sync: re-pointed', changed, 'hook(s); migrated', migrated, 'legacy matchers; removed', removedLegacy, 'unused-event hook(s); port', port);
   }
 }
@@ -6092,7 +6105,9 @@ ipcMain.handle('hooks:configure', () => {
       if (exists) fs.copyFileSync(file, backupPath);
     } catch { /* backup is best-effort */ }
 
-    const { added, migrated, removed } = connectClaudesHooks(data, buildHookCommand(hookServerListenPort), {
+    // Where we're really listening, which isn't the usual port if something else had it.
+    const port = hookServerPort || hookServerListenPort;
+    const { added, migrated, removed } = connectClaudesHooks(data, buildHookCommand(port), {
       events: HOOK_EVENTS,
       removedEvents: REMOVED_HOOK_EVENTS,
       sentinel: CLAUDES_HOOK_SENTINEL
@@ -6100,7 +6115,7 @@ ipcMain.handle('hooks:configure', () => {
     writeClaudeSettings(file, data);
     const mirror = mirrorToProfiles('settings.json');
     if (!mirror.ok) notifyMirrorFailed('settings.json', mirror.failed);
-    return { ok: true, added, migrated, removed, port: hookServerListenPort };
+    return { ok: true, added, migrated, removed, port };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err) };
   }

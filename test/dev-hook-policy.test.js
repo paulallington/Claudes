@@ -124,14 +124,30 @@ test("somebody's own command beside ours in one group is never rewritten or remo
   } });
   const synced = make();
   assert.deepEqual(repointClaudesHooks(synced, NEW, conn), { changed: 2, migrated: 1, removedLegacy: 1 });
+  assert.deepEqual(repointClaudesHooks(synced, NEW, conn), { changed: 0, migrated: 0, removedLegacy: 0 }, 'once is enough');
   assert.deepEqual(synced.hooks, {
     Stop: [{ hooks: [cmd(NEW), cmd('my-own-notify.sh')] }],
     PreCompact: [{ matcher: 'manual', hooks: [cmd('save-notes.sh')] }],
-    SessionEnd: [{ hooks: [cmd(NEW), cmd('bye.sh')] }]
+    SessionEnd: [{ matcher: SENTINEL, hooks: [cmd('bye.sh')] }, { hooks: [cmd(NEW)] }] // theirs is as it was, and ours can run
   });
   const gone = make();
   assert.equal(removeClaudesHooks(gone, ['Stop', 'PreCompact', 'SessionEnd'], SENTINEL), 3);
-  assert.deepEqual(gone.hooks, { Stop: [{ hooks: [cmd('my-own-notify.sh')] }], PreCompact: [{ matcher: 'manual', hooks: [cmd('save-notes.sh')] }], SessionEnd: [{ hooks: [cmd('bye.sh')] }] });
+  assert.deepEqual(gone.hooks, { Stop: [{ hooks: [cmd('my-own-notify.sh')] }], PreCompact: [{ matcher: 'manual', hooks: [cmd('save-notes.sh')] }], SessionEnd: [{ matcher: SENTINEL, hooks: [cmd('bye.sh')] }] });
+});
+
+test('another local service with a token of its own is not ours', () => {
+  const theirs = { hooks: { Stop: [{ hooks: [cmd('curl http://127.0.0.1:9000/hooks/notify -H "X-Auth-Token: mine"')] }], PreCompact: [{ hooks: [cmd('curl http://127.0.0.1:9000/hook-me -H "X-Auth-Token: mine"')] }] } };
+  const before = JSON.stringify(theirs);
+  repointClaudesHooks(theirs, NEW, conn);
+  assert.equal(JSON.stringify(theirs), before);
+});
+
+test('Connect changes nothing when the settings are in a shape it does not know', () => {
+  for (const data of [{ hooks: { Stop: { hooks: [cmd(USER)] } } }, { hooks: [1] }, { hooks: 'x' }, [], null]) {
+    const before = JSON.stringify(data);
+    assert.throws(() => connectClaudesHooks(data, NEW, conn), /form Claudes/);
+    assert.equal(JSON.stringify(data), before);
+  }
 });
 
 test('a group or event of their own that is empty or odd is left as it was', () => {
@@ -160,14 +176,41 @@ test('main.js: PreCompact is never subscribed to, and the other profiles get wha
   const list = (name) => main.match(new RegExp('const ' + name + ' = \\[([^\\]]*)\\]'))[1];
   assert.doesNotMatch(list('HOOK_EVENTS'), /PreCompact/);
   assert.match(list('REMOVED_HOOK_EVENTS'), /PostToolUse[\s\S]*PreCompact/);
-  const sync = main.slice(main.indexOf('function syncHookPortInSettings('), main.indexOf('let _installedHooksRestored'));
-  assert.match(sync, /writeFileSync\(file[\s\S]*mirrorToProfiles\('settings\.json'\)/);
+  assert.match(main, /buildHookCommand\(port\), \{\n?\r?\n?\s*events: HOOK_EVENTS/);
+  assert.match(main, /const port = hookServerPort \|\| hookServerListenPort;/, 'Connect uses the port we really have');
   assert.doesNotMatch(main, /matcher\s*[:=]\s*CLAUDES_HOOK_SENTINEL/);
 });
 
 test("a subagent finishing, or a session outside Claudes, never says a column's turn is over", () => {
   const page = require('fs').readFileSync(require('path').join(__dirname, '..', 'renderer.js'), 'utf8');
   assert.doesNotMatch(page, /evtName === 'Stop' \|\| evtName === 'SubagentStop'/);
-  assert.match(page, /var notifType = notifIsOurs \?/);
-  assert.equal(page.match(/evtName === 'Notification' && voiceOwnsReply/g).length, 2);
+  assert.match(page, /var notifType = sidMatchesColumn \?/);
+  assert.equal(page.match(/evtName === 'Notification' && sidMatchesColumn/g).length, 2);
+});
+
+test("start-up puts each profile's own settings right, keeps the rest of them, and tries again next time", () => {
+  const fs = require('fs'), os = require('os'), path = require('path'), vm = require('vm');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const code = main.slice(main.indexOf('function syncHookPortInSettings('), main.indexOf('// Dev build + CLAUDES_DEV_HOOKS=1: the dev instance took over'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-')), at = (d) => path.join(home, d, 'settings.json');
+  const old = () => ({ Stop: [{ matcher: SENTINEL, hooks: [cmd(OLD)] }], PreCompact: [{ matcher: SENTINEL, hooks: [cmd(OLD)] }] });
+  const put = (d, text) => { fs.mkdirSync(path.join(home, d), { recursive: true }); fs.writeFileSync(at(d), text); };
+  try {
+    put('.claude', JSON.stringify({ theme: 'dark', hooks: { Stop: [{ hooks: [cmd(NEW)] }] } }));
+    put('work', JSON.stringify({ theme: 'light', model: 'mine', hooks: old() }));
+    put('broken', '{ not json');
+    const told = [];
+    const ctx = { fs, path, os: { homedir: () => home }, console: { error() {} }, diagLog() {}, repointClaudesHooks, buildHookCommand: () => NEW,
+      REMOVED_HOOK_EVENTS: ['PostToolUse', 'PreCompact'], CLAUDES_HOOK_SENTINEL: SENTINEL, notifyMirrorFailed: (f, names) => told.push(...names),
+      readProfiles: () => ({ profiles: [{ id: 'primary' }, { id: 'w', name: 'Work', configDir: path.join(home, 'work') }, { id: 'b', name: 'Broken', configDir: path.join(home, 'broken') }, { id: 'n', name: 'None', configDir: path.join(home, 'none') }] }) };
+    vm.runInNewContext(code + '\nsyncHookPortInSettings(1);', ctx);
+    assert.deepEqual(JSON.parse(fs.readFileSync(at('work'), 'utf8')), { theme: 'light', model: 'mine', hooks: { Stop: [{ hooks: [cmd(NEW)] }] } }, 'though Primary had nothing to change');
+    assert.equal(fs.readFileSync(at('broken'), 'utf8'), '{ not json');
+    assert.deepEqual(told, []);
+    put('work', JSON.stringify({ hooks: old() }));
+    vm.runInNewContext(code + '\nsyncHookPortInSettings(1);', { ...ctx, fs: { ...fs, existsSync: fs.existsSync, readFileSync: fs.readFileSync, writeFileSync() { throw new Error('locked'); } } });
+    assert.deepEqual(told, ['Work'], 'one that could not be written is said');
+    vm.runInNewContext(code + '\nsyncHookPortInSettings(1);', ctx);
+    assert.equal('PreCompact' in JSON.parse(fs.readFileSync(at('work'), 'utf8')).hooks, false, 'and put right the next time');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

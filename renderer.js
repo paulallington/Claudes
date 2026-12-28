@@ -13372,8 +13372,8 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
     }
     // Claude Code sends the Notification subtype as notification_type.
     // One from a session that isn't this column's own (a terminal outside Claudes, in the same folder) isn't about it.
-    var notifIsOurs = sidMatchesColumn || !(col && col.sessionId);
-    var notifType = notifIsOurs ? event.notification_type || event.matcher || '' : '';
+    // The column has always had its session id by then: from the launch, or from the first prompt.
+    var notifType = sidMatchesColumn ? event.notification_type || event.matcher || '' : '';
     if (notifType === 'idle_prompt' || notifType === 'permission_prompt') {
       // Only end a working spell: never clear an attention state already set.
       if (col && col.activityState === 'working') setColumnActivity(colId, 'waiting');
@@ -13979,8 +13979,8 @@ if (window.electronAPI && window.electronAPI.onVoiceHookEvent) {
     var eligible = false;
     switch (voiceSettings.mode) {
       case 'all': eligible = (evtName === 'Stop' && sidMatchesColumn); break;
-      case 'notify': eligible = (evtName === 'Notification' && voiceOwnsReply); break;
-      case 'active+notify': eligible = (evtName === 'Stop' && sidMatchesColumn && isActive) || (evtName === 'Notification' && voiceOwnsReply); break;
+      case 'notify': eligible = (evtName === 'Notification' && sidMatchesColumn); break;
+      case 'active+notify': eligible = (evtName === 'Stop' && sidMatchesColumn && isActive) || (evtName === 'Notification' && sidMatchesColumn); break;
       case 'active':
       default: eligible = (evtName === 'Stop' && sidMatchesColumn && isActive); break;
     }
