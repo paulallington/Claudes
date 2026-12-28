@@ -29,7 +29,6 @@ const isClaudesHookGroup = (g) => !!g && (g.matcher === SENTINEL ||
 const opts = {
   isClaudesHookGroup,
   removedEvents: ['PostToolUse'],
-  toolNameMatcherEvents: new Set(['PreToolUse', 'PostToolUse']),
   sentinel: SENTINEL
 };
 const OLD = 'curl http://127.0.0.1:53457/hook -H "X-Auth-Token: dev"';
@@ -42,7 +41,7 @@ test('repointClaudesHooks rewrites only Claudes-owned groups and counts them', (
     SessionEnd: [{ matcher: SENTINEL, hooks: [{ type: 'command', command: OLD }] }]
   } };
   const r = repointClaudesHooks(data, NEW, opts);
-  assert.deepEqual(r, { changed: 2, migrated: 0, removedLegacy: 0 });
+  assert.deepEqual(r, { changed: 2, migrated: 1, removedLegacy: 0 });
   assert.equal(data.hooks.Stop[0].hooks[0].command, NEW);
   assert.equal(data.hooks.Stop[1].hooks[0].command, USER);
   assert.equal(data.hooks.SessionEnd[0].hooks[0].command, NEW);
@@ -61,15 +60,19 @@ test('repointClaudesHooks removes Claudes groups from removed events, keeps user
   assert.equal('PostToolUse' in only.hooks, false);
 });
 
-test('repointClaudesHooks heals the sentinel matcher on tool events only', () => {
+test('repointClaudesHooks takes the sentinel matcher off every event, because Claude Code filters on it', () => {
+  // Tried for real with Claude Code 2.1.358: SessionStart and SessionEnd never ran with it, and did without it.
+  const user = { matcher: 'resume', hooks: [{ type: 'command', command: USER }] };
   const data = { hooks: {
     PreToolUse: [{ matcher: SENTINEL, hooks: [{ type: 'command', command: NEW }] }],
-    Stop: [{ matcher: SENTINEL, hooks: [{ type: 'command', command: NEW }] }]
+    SessionStart: [{ matcher: SENTINEL, hooks: [{ type: 'command', command: NEW }] }, user]
   } };
   const r = repointClaudesHooks(data, NEW, opts);
-  assert.deepEqual(r, { changed: 0, migrated: 1, removedLegacy: 0 });
+  assert.deepEqual(r, { changed: 0, migrated: 2, removedLegacy: 0 });
   assert.equal('matcher' in data.hooks.PreToolUse[0], false);
-  assert.equal(data.hooks.Stop[0].matcher, SENTINEL);
+  assert.equal('matcher' in data.hooks.SessionStart[0], false);
+  assert.equal(data.hooks.SessionStart[1].matcher, 'resume', "nobody else's is touched");
+  assert.deepEqual(repointClaudesHooks(data, NEW, opts), { changed: 0, migrated: 0, removedLegacy: 0 }, 'once is enough');
 });
 
 test('repointClaudesHooks is a no-op when commands already match', () => {
@@ -110,4 +113,10 @@ test('hooksPointAtPort: false for another port, non-Claudes hook, or bad data', 
   assert.equal(hooksPointAtPort({}, 9001, () => true), false);
   assert.equal(hooksPointAtPort({ hooks: { Stop: 'x' } }, 9001, () => true), false);
   assert.equal(hooksPointAtPort(data, undefined, () => true), false);
+});
+
+test('Connect never writes the sentinel matcher', () => {
+  const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
+  assert.doesNotMatch(main, /\.matcher = CLAUDES_HOOK_SENTINEL/);
+  assert.doesNotMatch(main, /TOOL_NAME_MATCHER_EVENTS/, 'and takes it off every event, not only the tool ones');
 });

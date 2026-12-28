@@ -120,7 +120,7 @@ test('wired up: an automation asked for from outside opens its page in the main 
   const at = main.indexOf("app.on('second-instance'");
   assert.match(main.slice(at, at + 1800), /parseOpenAutomation\(argv\)[\s\S]*mainWindow\.webContents\.send\('automation:open'/);
   assert.match(read('preload.js'), /onOpenAutomation: \(cb\) => ipcRenderer\.on\('automation:open'/);
-  assert.match(read('renderer.js'), /openAutomationPageById\(id, Object\.assign\(\{\}, at, \{ onlyIfOpen: true \}\)\)/); // never opens a project that would start chats
+  assert.match(read('renderer.js'), /openAutomationPageById\(id, Object\.assign\(\{\}, at, \{ openProject: true \}\)\)/); // the project it's in is opened if it isn't
   assert.match(read('preload.js'), /onOpenAutomation: \(cb\) => ipcRenderer\.on\('automation:open', \(_[a-z]*, id, at\) => cb\(id, at\)\)/); // which run has to get through as well
   const page = read('renderer.js');
   assert.equal(page.match(/^\s+if \(opts && opts\.runKey\) askForAutomationPageRun\(/gm).length, 2, 'whether its page is up already or not');
@@ -128,21 +128,25 @@ test('wired up: an automation asked for from outside opens its page in the main 
   assert.match(main.slice(at, at + 2200), /parseOpenRun\(argv\)[\s\S]*send\('automation:open', run\.automationId, \{ agentKey: run\.agentId, runKey: run\.startedAt \}\)/);
 });
 
-test('an automation in a project that is not open here says where it is, and starts nothing', async () => {
+test('an automation in a project that is not open yet opens it with its saved chats, and starts no new one', async () => {
   const code = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8').replaceAll('\r\n', '\n'), from = code.indexOf('function openAutomationPageById(');
   const go = async (project, states) => {
     const did = [];
     const ctx = { popoutMode: false, showToast: (m) => did.push(m), config: { projects: [project] }, projectStates: new Map(states), stateKey: (p) => p,
-      openAutomationPage: () => did.push('opened'),
+      setActiveProject: (i, startup, intent) => { did.push('project ' + i + ' ' + intent); return Promise.resolve(); }, showProjectEmptyHint: () => did.push('hint'),
+      openAutomationPage: () => { did.push('opened'); return true; },
       window: { AutomationSidebarView: { projectPathKey: (p) => p }, electronAPI: { getAutomations: async () => ({ automations: [{ id: 'auto_1', projectPath: 'p' }] }) } } };
     vm.runInNewContext(code.slice(from, code.indexOf('\n}', from) + 2), ctx);
-    await ctx.openAutomationPageById('auto_1', { onlyIfOpen: true });
+    await ctx.openAutomationPageById('auto_1', { openProject: true });
+    await new Promise(setImmediate);
     return did;
   };
-  const p = { path: 'p', name: 'Acme' }, live = [['p', { columns: new Map([[1, {}]]) }]], says = ['This automation is in Acme. Open that project here to see it.'];
+  const p = { path: 'p', name: 'Acme' }, live = [['p', { columns: new Map([[1, {}]]) }]], says = ['This automation is in Acme, which is open in its own window. Bring it back here to see it.'];
   assert.deepEqual(await go(p, live), ['opened']);
-  assert.deepEqual(await go(p, []), says);
-  assert.deepEqual(await go(p, [['p', { columns: new Map() }]]), says);
+  // 'spawn' puts the saved chats back and adds none of its own (restoreSessions' skipDefault), so what was saved is never lost.
+  assert.deepEqual(await go(p, [['p', { columns: new Map() }]]), ['project 0 spawn', 'opened', 'hint']);
+  assert.deepEqual(await go(p, [['p', { columns: new Map(), suppressAutoSpawn: true }]]), ['opened']);
+  assert.deepEqual(await go(p, []), ['project 0 spawn', 'opened']);
   assert.deepEqual(await go({ ...p, poppedOut: true }, live), says);
 });
 

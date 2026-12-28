@@ -3548,9 +3548,17 @@ function openAutomationPageById(automationId, opts) {
     if (index < 0) return fail();
     var project = config.projects[index];
     var state = projectStates.get(stateKey(project.path, project.activeWorkspaceId == null ? null : project.activeWorkspaceId));
-    if (opts && opts.onlyIfOpen && (project.poppedOut || !state || !(state.columns.size || state.suppressAutoSpawn))) {
-      showToast('This automation is in ' + project.name + '. Open that project here to see it.');
+    if (opts && opts.openProject && project.poppedOut) {
+      showToast('This automation is in ' + project.name + ', which is open in its own window. Bring it back here to see it.');
       return false;
+    }
+    if (opts && opts.openProject && !(state && (state.columns.size || state.suppressAutoSpawn))) {
+      // 'spawn' puts the saved chats back and adds none of its own. Showing the page over a project that was never restored
+      // would leave it looking empty, and the next chat opened there would be saved in place of them.
+      Promise.resolve(setActiveProject(index, false, 'spawn')).then(function () {
+        var now = projectStates.get(stateKey(project.path, project.activeWorkspaceId == null ? null : project.activeWorkspaceId));
+        if (now && now.columns.size === 0) showProjectEmptyHint(now);
+      }).catch(function () {});
     }
     return openAutomationPage(index, automationId, opts);
   }).catch(fail);
@@ -8872,8 +8880,8 @@ function openChatById(chatId) {
 }
 
 if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
-// The same for --open-automation=<id>. It only opens the page, and never a project that would start chats.
-if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id, at) { openAutomationPageById(id, Object.assign({}, at, { onlyIfOpen: true })); });
+// The same for --open-automation=<id>. A project that isn't open yet is opened with its saved chats, and no new one is started.
+if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id, at) { openAutomationPageById(id, Object.assign({}, at, { openProject: true })); });
 
 // Asked for from outside with --new-chat=<id> (see lib/new-chat.js): a new Claude chat in that project,
 // started as the Spawn button would, with the message typed in, and sent only if the request may.
@@ -13402,7 +13410,8 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       else if (notifType === 'idle_prompt') animId = 'idle';
     }
     else if (evtName === 'SessionEnd') {
-      if (sidMatchesColumn) animId = 'disconnected';
+      // /clear and /resume end one session to begin another, so the chat hasn't gone anywhere.
+      if (sidMatchesColumn && event.reason !== 'clear' && event.reason !== 'resume') animId = 'disconnected';
     }
     if (window.Clawd && window.Clawd.logHookEvent) {
       window.Clawd.logHookEvent({

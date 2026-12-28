@@ -5929,7 +5929,6 @@ function syncHookPortInSettings(port, token) {
   const { changed, migrated, removedLegacy } = repointClaudesHooks(data, wanted, {
     isClaudesHookGroup,
     removedEvents: REMOVED_HOOK_EVENTS,
-    toolNameMatcherEvents: TOOL_NAME_MATCHER_EVENTS,
     sentinel: CLAUDES_HOOK_SENTINEL
   });
   if (changed > 0 || migrated > 0 || removedLegacy > 0) {
@@ -5996,16 +5995,12 @@ const HOOK_EVENTS = [
 const REMOVED_HOOK_EVENTS = ['PostToolUse'];
 
 // Legacy sentinel matcher we *used* to write into `matcher` to identify our
-// own hook entries. Problem: Claude Code treats `matcher` as a tool-name
-// regex for PreToolUse/PostToolUse, so the sentinel value never matched any
-// real tool and our hooks never fired. New entries omit `matcher` (or set it
-// to a permissive wildcard for tool-use events). The sentinel is still
-// recognised for back-compat detection and migration.
+// own hook entries. Problem: Claude Code filters on `matcher`: the tool name for
+// PreToolUse/PostToolUse, and the kind of event for SessionStart, SessionEnd,
+// Notification, SubagentStop and PreCompact. The sentinel matched none of them,
+// so those hooks never fired. New entries have no `matcher` at all. The sentinel
+// is still recognised, so older entries are found and put right.
 const CLAUDES_HOOK_SENTINEL = '__claudes_inspector__';
-
-// Events whose `matcher` field is a regex matched against the tool name.
-// Empty/wildcard means "fire for every tool". For these we want no matcher.
-const TOOL_NAME_MATCHER_EVENTS = new Set(['PreToolUse', 'PostToolUse']);
 
 // Does this hook group belong to Claudes? Identifies via command URL pattern
 // (resilient to matcher changes and per-launch token rotation) or the legacy
@@ -6123,24 +6118,16 @@ ipcMain.handle('hooks:configure', () => {
     }
     for (const ev of HOOK_EVENTS) {
       if (!Array.isArray(data.hooks[ev])) data.hooks[ev] = [];
-      // Migrate any legacy Claudes groups: for tool-use events, the sentinel
-      // value sat in `matcher` and prevented the hook from firing (matcher is
-      // a tool-name regex there). Strip it; leave label-style sentinels alone
-      // for events where matcher is informational.
+      // Older Claudes groups carry the sentinel in `matcher`, which stops most
+      // events from firing. Take it off.
       for (const g of data.hooks[ev]) {
-        if (g && g.matcher === CLAUDES_HOOK_SENTINEL && TOOL_NAME_MATCHER_EVENTS.has(ev)) {
+        if (g && g.matcher === CLAUDES_HOOK_SENTINEL) {
           delete g.matcher;
           migrated++;
         }
       }
       if (data.hooks[ev].some(isClaudesHookGroup)) continue;
-      const group = { hooks: [{ type: 'command', command }] };
-      // For non-tool-use events Claude Code uses `matcher` as a label or
-      // event-subtype filter; including a recognisable string is harmless and
-      // helps users grep settings.json. Skip it for tool-use events so we
-      // actually match every tool.
-      if (!TOOL_NAME_MATCHER_EVENTS.has(ev)) group.matcher = CLAUDES_HOOK_SENTINEL;
-      data.hooks[ev].push(group);
+      data.hooks[ev].push({ hooks: [{ type: 'command', command }] });
       added++;
     }
     writeClaudeSettings(file, data);
