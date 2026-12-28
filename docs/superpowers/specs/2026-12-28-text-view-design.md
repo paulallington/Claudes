@@ -169,3 +169,15 @@ Independent review of the file reader, the two IPC handlers and the sending rule
 - Codex's server says when it's working. For Claude it's the status line on its own screen (`isWorking`): the column's activity light is
   guessed from output and stays on about four seconds too long.
 - It isn't shown while an answer is needed in Terminal. Opening Text part way through shows it without a time.
+
+## The / list (Claude columns)
+
+- Typing `/` lists Claude's own commands, skills and plugin commands for that folder and subscription. `lib/claude-commands.js` starts
+  Claude in the background, says hello and reads the list from its answer. No message is sent, and hooks and tool servers stay off. Kept two minutes.
+- Offered: every skill and custom command, the skills built into Claude, and `/compact`, `/init` and `/security-review`. Other built-ins
+  open a menu or answer only in Terminal. `/clear` is left out because it starts a new chat file, which a dev build doesn't notice.
+- The name is pasted first and the rest after it. As one paste, a long command becomes "[Pasted text]" and reaches Claude as plain words.
+- Enter is pressed only if Claude's box has the whole name, nothing but its own grey hint after it, and no list of its own open. A
+  partial name with that list open would run whatever is highlighted.
+- A name that wouldn't fit on one row of the column is refused before anything is typed.
+- Codex columns still send `/` to Terminal.

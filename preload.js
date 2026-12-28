@@ -196,6 +196,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readTextView: (o) => ipcRenderer.invoke('textView:read', o),
   readTextViewPicture: (o) => ipcRenderer.invoke('textView:picture', o),
   saveTextViewImage: (bytes) => ipcRenderer.invoke('textView:saveImage', bytes),
+  listTextViewCommands: (o) => ipcRenderer.invoke('textView:commands', o),
   setTextView: (key, on) => ipcRenderer.invoke('textView:set', { key, on }),
   onTextViewSettings: (cb) => ipcRenderer.on('textView:settings', (_e, settings) => cb(settings)),
   // Where a dropped or picked file is on disk; '' for one that only exists on the clipboard.

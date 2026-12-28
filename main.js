@@ -76,6 +76,7 @@ const CodexWatchLog = require('./lib/codex-watch-log');
 const CodexWatchTail = require('./lib/codex-watch-tail');
 const { CodexAppServerService, REMOTE_TOKEN_ENV_NAME } = require('./lib/codex-app-server');
 const { codexInput } = require('./lib/text-compose');
+const { listCommands } = require('./lib/claude-commands');
 const { createSpawnTicketStore } = require('./lib/codex-spawn-ticket');
 const { checkAttachmentPath, checkAttachmentOpenPath, checkAttachmentContainment } = require('./lib/attachment-file-guard');
 const FindingsStore = require('./lib/findings-store');
@@ -7118,6 +7119,34 @@ ipcMain.handle('textView:saveImage', async (event, bytes) => {
     return { ok: true, path: file };
   } catch (err) {
     return { ok: false, error: String((err && err.code) || 'write_failed') };
+  }
+});
+
+// The / commands the message box offers, for one folder and subscription. Asked for when somebody types a "/".
+const COMMANDS_KEEP_MS = 2 * 60 * 1000;
+const commandLists = new Map(); // folder and profile -> { at, list: Promise }
+ipcMain.handle('textView:commands', async (event, { cwd, profileId } = {}) => {
+  const on = textSettings.get();
+  if (!on.textView || !on.textViewTyping) return null;
+  try {
+    const folder = assertInsideAllowedRoots(cwd);
+    const key = JSON.stringify([folder, profileId || '']);
+    const kept = commandLists.get(key);
+    if (kept && Date.now() - kept.at < COMMANDS_KEEP_MS) return await kept.list;
+    const profile = resolveProfileFor({ columnProfileId: profileId || PRIMARY_ID });
+    const list = listCommands({
+      start: (args) => spawn(getClaudePath(), args, { cwd: folder, windowsHide: true, stdio: 'pipe', env: Object.assign({}, process.env, (profile && profile.env) || {}) }),
+      stop: (child) => {
+        if (process.platform === 'win32' && child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => { /* already gone */ });
+        else child.kill();
+      }
+    });
+    commandLists.set(key, { at: Date.now(), list });
+    const got = await list;
+    if (!got) commandLists.delete(key); // ask again next time
+    return got;
+  } catch {
+    return null;
   }
 });
 

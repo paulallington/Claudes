@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { readInput, isWorking, frameMessage, codexInput, holdsMessage, sendMessage } = require('../lib/text-compose');
+const { readInput, isWorking, parseCommand, frameMessage, codexInput, holdsMessage, sendMessage } = require('../lib/text-compose');
 // Captured from Claude Code 2.1.358 through ConPTY on 28 December 2026.
 const SCREENS = require('./fixtures/claude-input-screens.json');
 
@@ -238,4 +238,52 @@ test('Claude is working while its status line is there, typed over or not, and n
   for (const name of Object.keys(SCREENS)) assert.strictEqual(isWorking(terminal(screen(name).rows.map((r) => r.text))), /^working/.test(name), name);
   for (const row of ['✻ Osmosing…', '* Osmosing… (running Stop']) assert.strictEqual(isWorking(terminal([row, '❯'])), true, row);
   for (const row of ['✻ Sautéed for 16s · done 6:27 PM', '  * and so on… (more)', '● Reading… (1)']) assert.strictEqual(isWorking(terminal([row, '❯'])), false, row);
+});
+
+// Claude's box as it is after "/name " is pasted: the name in colour, then its hint in grey past the cursor.
+function commandBox(text, { cursorX = text.length + 2, hint = '', more = [], below = '  ⏵⏵ auto mode on (shift+tab to cycle)' } = {}) {
+  const rule = { text: '─'.repeat(60), style: Array(60).fill('#5f5f5f'), end: 60 };
+  const row = (t, from) => ({ text: t.trimEnd(), end: t.trimEnd().length, style: [...t].map((_, x) => (x >= from ? '#5f5f5f' : x > 1 ? '#4c4cee' : 'd')) });
+  const first = '> ' + text + (hint && ' ' + hint);
+  return { cursorX, cursorY: 1, rows: [rule, row(first, 2 + text.length), ...more.map((t) => row('  ' + t, 999)), rule, { text: below, style: [] }] };
+}
+
+function run(screens, message, command) {
+  const did = [];
+  let n = 0;
+  const io = { read: async () => readInput(screens[Math.min(n, screens.length - 1)]), still: () => true, alive: () => true, wait: async () => {},
+    paste: (t) => { did.push(t); n++; }, enter: () => { did.push('ENTER'); n++; } };
+  return sendMessage(io, message, command).then((r) => ({ ...r, did }));
+}
+
+test('a / command is its whole name, then its words', () => {
+  assert.deepStrictEqual(parseCommand('/commit'), { name: 'commit', rest: '' });
+  assert.deepStrictEqual(parseCommand(' /codex:review  --base main\nplease '), { name: 'codex:review', rest: '--base main\nplease' });
+  for (const text of ['/usr/bin is broken', '!dir', 'see /commit', '/', '\u200b/commit']) assert.strictEqual(parseCommand(text), null, text);
+  assert.strictEqual(frameMessage('', [], true), '');
+  assert.strictEqual(frameMessage('/src', ['C:\\a.txt'], true), '@"C:\\a.txt" /src');
+});
+
+test("Enter is pressed on a command only when its name stands alone, with nothing but Claude's grey hint after it", async () => {
+  const empty = commandBox('');
+  const sent = { ok: true, did: ['/compact ', 'ENTER'] };
+  assert.deepStrictEqual(await run([empty, commandBox('/compact '), empty], '', '/compact '), sent);
+  assert.deepStrictEqual(await run([empty, commandBox('/compact ', { hint: '<optional instructions>' }), empty], '', '/compact '), sent);
+  for (const [name, screen] of Object.entries({
+    'Claude is offering a list': commandBox('/compact ', { below: '    /compact-more   something else' }),
+    'Claude does not know it': commandBox('/compact ', { below: '  No commands match "/compact "' }),
+    'something else follows': commandBox('/compact now', { cursorX: 11 }),
+    'the name is different': commandBox('/compacts '),
+  })) assert.deepStrictEqual(await run([empty, screen], '', '/compact '), { ok: false, why: 'not-landed', did: ['/compact '] }, name);
+});
+
+test('the words of a command go in after its name, long ones too', async () => {
+  const empty = commandBox('');
+  const lines = 'one\ntwo\nthree';
+  for (const box of [commandBox('/docs one', { more: ['two', 'three'] }), commandBox('/docs [Pasted text #1 +2 lines]')]) {
+    assert.deepStrictEqual(await run([empty, commandBox('/docs '), box, empty], lines, '/docs '), { ok: true, did: ['/docs ', lines, 'ENTER'] });
+  }
+  const long = 'x'.repeat(55);
+  assert.strictEqual((await run([empty, commandBox('/docs '), commandBox('/docs', { more: [long] }), empty], long, '/docs ')).ok, true);
+  assert.strictEqual((await run([empty, commandBox('/docs '), commandBox('/docs one two')], 'one', '/docs ')).why, 'not-landed');
 });

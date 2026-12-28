@@ -12901,8 +12901,13 @@ function createTextComposer(id, col) {
     };
   }
 
+  function commands() {
+    return window.electronAPI.listTextViewCommands({ cwd: col.cwd || col.projectKey, profileId: col.profileId || null }).catch(function () { return null; });
+  }
+
   return window.TextComposer.create({
     who: codex ? 'Codex' : 'Claude',
+    commands: codex ? null : commands,
     draft: draft,
     changed: function () { if (col.textDraft === draft) textDraftFor(id, col); storeTextDraft(draft, draft.text); },
     send: async function (text, paths) {
@@ -12913,7 +12918,16 @@ function createTextComposer(id, col) {
       // Without it a line break in the message would be an Enter.
       if (!col.terminal.modes.bracketedPasteMode) return no('blocked');
       var message;
-      try { message = Compose.frameMessage(text, paths); } catch (e) { return no(e.message); }
+      var command = Compose.parseCommand(text);
+      if (command) {
+        // Only what Claude itself lists, by its whole name: anything less and Claude would choose for you.
+        var list = await commands();
+        if (!list) return no('no_list');
+        if (!list.some(function (c) { return c.name === command.name; })) return no('unlisted');
+        if (col.terminal.cols < command.name.length + 10) return no('narrow');
+      }
+      try { message = Compose.frameMessage(command ? command.rest : text, paths, !!command); } catch (e) { return no(e.message); }
+      command = command ? '/' + command.name + ' ' : '';
       var held = holdStill();
       var result = await Compose.sendMessage({
         read: look,
@@ -12923,9 +12937,9 @@ function createTextComposer(id, col) {
         paste: function (t) { held.type(function () { col.terminal.paste(t); }); },
         enter: function () { col.terminal.input('\r', true); },
         wait: wait
-      }, message);
-      if (result.ok && col.textView) col.textView.sent(message);
-      result.message = message;
+      }, message, command);
+      if (result.ok && col.textView) col.textView.sent(command + message, [], !!command);
+      result.message = command + message;
       return result;
     },
     moveTyped: async function (text) {
