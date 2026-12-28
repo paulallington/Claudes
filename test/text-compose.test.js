@@ -17,36 +17,50 @@ function screen(name) {
   };
 }
 
+// What the box holds, without how it's laid out.
+const seen = (s) => { const { box, ...rest } = readInput(s); return rest; };
+
 test('an empty input box is empty, with or without its greyed-out hint', () => {
-  for (const name of ['empty', 'working', 'declined']) assert.deepStrictEqual(readInput(screen(name)), { kind: 'empty' }, name);
+  for (const name of ['empty', 'working', 'declined']) assert.deepStrictEqual(seen(screen(name)), { kind: 'empty' }, name);
 });
 
 test('anything typed is text, wherever the cursor is in it', () => {
-  assert.deepStrictEqual(readInput(screen('typed')), { kind: 'text', text: 'half typed', movable: true });
-  assert.deepStrictEqual(readInput(screen('cursor-home')), { kind: 'text', text: 'half typed', movable: true });
-  assert.deepStrictEqual(readInput(screen('working-typed')), { kind: 'text', text: 'queued half', movable: true });
+  assert.deepStrictEqual(seen(screen('typed')), { kind: 'text', text: 'half typed', movable: true });
+  assert.deepStrictEqual(seen(screen('cursor-home')), { kind: 'text', text: 'half typed', movable: true });
+  assert.deepStrictEqual(seen(screen('working-typed')), { kind: 'text', text: 'queued half', movable: true });
   assert.strictEqual(readInput(screen('slash')).kind, 'text');
 });
 
 test('several rows, or a stand-in for a paste, are never offered to move: the screen has not got the real text', () => {
-  assert.deepStrictEqual(readInput(screen('multiline')), { kind: 'text', text: 'line one\nline two', movable: false });
+  assert.deepStrictEqual(seen(screen('multiline')), { kind: 'text', text: 'line one\nline two', movable: false });
   const s = screen('typed');
   s.rows[s.cursorY] = { text: '❯ [Pasted text #1 +3 lines]', style: Array(27).fill('d') };
   assert.strictEqual(readInput(s).movable, false);
 });
 
+test('spaces nobody can see are not an empty box, and a row that spills over is kept whole', () => {
+  const s = screen('empty');
+  s.cursorX = 4;
+  s.rows[s.cursorY] = { text: '❯', style: ['d'] };
+  assert.strictEqual(readInput(s).kind, 'text');
+  const w = screen('multiline');
+  const at = w.rows.findIndex((r) => /line two/.test(r.text));
+  w.rows[at] = { text: 'XYZ', style: ['d', 'd', 'd'] };
+  assert.strictEqual(readInput(w).text, 'line one\nXYZ');
+});
+
 test('a permission prompt, history search and shell mode are not an input box', () => {
-  for (const name of ['permission', 'history-search', 'bash']) assert.deepStrictEqual(readInput(screen(name)), { kind: 'blocked' }, name);
+  for (const name of ['permission', 'history-search', 'bash']) assert.deepStrictEqual(seen(screen(name)), { kind: 'blocked' }, name);
   assert.deepStrictEqual(readInput({ cursorX: 0, cursorY: 0, rows: [] }), { kind: 'blocked' });
 });
 
 test("started the ordinary Windows way, Claude draws '>' where a terminal that names itself gets '❯'", () => {
-  for (const name of ['plain empty', 'plain declined']) assert.deepStrictEqual(readInput(screen(name)), { kind: 'empty' }, name);
-  for (const name of ['plain typed', 'plain cursor-home']) assert.deepStrictEqual(readInput(screen(name)), { kind: 'text', text: 'half typed', movable: true }, name);
+  for (const name of ['plain empty', 'plain declined']) assert.deepStrictEqual(seen(screen(name)), { kind: 'empty' }, name);
+  for (const name of ['plain typed', 'plain cursor-home']) assert.deepStrictEqual(seen(screen(name)), { kind: 'text', text: 'half typed', movable: true }, name);
 });
 
 test("a menu's '>' is never taken for the input box", () => {
-  for (const name of ['plain bash', 'plain permission', 'plain permission, second option', 'plain file permission', 'plain question', 'plain plan approval', 'plain model picker']) assert.deepStrictEqual(readInput(screen(name)), { kind: 'blocked' }, name);
+  for (const name of ['plain bash', 'plain permission', 'plain permission, second option', 'plain file permission', 'plain question', 'plain plan approval', 'plain model picker']) assert.deepStrictEqual(seen(screen(name)), { kind: 'blocked' }, name);
 });
 
 test('a coloured slash command with the cursor at its start is not taken for the hint', () => {
@@ -64,7 +78,7 @@ test('vim normal mode is refused: a paste there is read as commands', () => {
 test('an existing draft in one colour is not taken for the hint unless the footer is that grey too', () => {
   const s = screen('cursor-home');
   s.rows[s.cursorY].style = s.rows[s.cursorY].style.map(() => 'p7');
-  assert.deepStrictEqual(readInput(s), { kind: 'text', text: 'half typed', movable: true });
+  assert.deepStrictEqual(seen(s), { kind: 'text', text: 'half typed', movable: true });
 });
 
 test('typed text in another colour of the footer is not the hint either', () => {
@@ -83,7 +97,7 @@ test('indentation survives a move', () => {
 });
 
 test('the box holds this message, or a stand-in for one with as many lines', () => {
-  const holds = (text, message) => holdsMessage({ kind: 'text', text }, message);
+  const holds = (text, message, width = 200, spaceAfter = true) => holdsMessage({ kind: 'text', text, box: { width, spaceAfter, ends: text.split('\n').map((l) => l.length + 2) } }, message);
   assert.ok(holds('wrapped at the\nedge of the box', 'wrapped at the edge of the box'));
   assert.ok(holds('Hi 👋 café 👨 ok    tab', 'Hi 👋🏽 cafe\u0301 👨‍👩‍👧 ok\ttab'));
   assert.ok(holds('[Pasted text #5 +4 lines]', '1\n2\n3\n4\n5'));
@@ -91,7 +105,16 @@ test('the box holds this message, or a stand-in for one with as many lines', () 
   assert.ok(holds('[Pasted text #1]', 'x'.repeat(1500)));
   assert.ok(!holds('/', 'a / b'));
   assert.ok(holds('one two\nthree', 'one two three'));
-  assert.ok(holds('a@x.co\nm b', 'a@x.com b'));
+  assert.ok(holds('a@x.co\nm b', 'a@x.com b', 10));
+  assert.ok(holds('one  two\n three', 'one  two   three'));
+  assert.ok(holds('a\n\n- b\n    c', 'a\n\n- b\n    c'));
+  assert.ok(holds('하나 둘 셋', '하나 둘 셋'.normalize('NFD')));
+  assert.ok(holds('1️⃣  ✔️  a 👍 b', '1️⃣ ✔️ a 👍 b'));
+  assert.ok(!holds('👍   b', '👍 b'));
+  // Differences that used to pass.
+  for (const [shown, message] of [['고', '가'], ['🇬🇷', '🇬🇧'], ['cafe', 'café'], ['a b.png', 'a  b.png'], ['a\nb', 'ab'], ['  review this', 'review this'], ['aXYZ', 'aZ'], ['a\nXYb', 'a b']]) assert.ok(!holds(shown, message, 20), message);
+  // Without the space after it, Enter would choose from the list of files.
+  assert.ok(!holds('see @src/ma', 'see @src/ma ', 200, false));
   for (const [shown, message] of [['go 👎', 'go 👍'], ['nowhere', 'now here'], ['now here', 'nowhere'], ['@"C:\\ab.png"', '@"C:\\a b.png"'], ['[Pasted text #4]', 'hi'], ['cafe', 'cafes'], ['go', 'go 👍'], ['', 'hi']]) assert.ok(!holds(shown, message), message);
   assert.ok(!holds('half', 'half of this message'));
   assert.ok(!holds('[Pasted text #1 +3 lines]', '1\n2\n3\n4\n5'));

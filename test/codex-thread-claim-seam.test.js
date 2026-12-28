@@ -355,7 +355,7 @@ test('respawn reattaches the YOLO conversation without changing its persisted pe
         }
       }
     },
-    fitTerminal() {}, bindColumnBaseUrl() {}, setColumnActivity(id, state) { col.activityState = state; },
+    fitTerminal() {}, bindColumnBaseUrl() {}, replaceProgram() {}, setColumnActivity(id, state) { col.activityState = state; },
     startCodexThreadState: (id) => watched.push(id),
     persistSessions: (projectKey, workspaceId) => persisted.push({
       projectKey, workspaceId,

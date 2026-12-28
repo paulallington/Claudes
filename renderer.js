@@ -1549,9 +1549,18 @@ function bindColumnBaseUrl(msg, ctx) {
   }
 }
 
+// What a terminal sends by itself: whether it has focus, where its cursor is, what it is.
+var TERMINAL_REPORT = /^\x1b\[(?:[IO]|[?>]?[\d;]*[cR]|\?[\d;]*\$y)$/;
+
 function wsSend(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(obj));
+    var col = allColumns.get(obj.id);
+    if (col && obj.type === 'write' && !TERMINAL_REPORT.test(obj.data)) col.typedInto = (col.typedInto || 0) + 1;
+    if (col && obj.type === 'create' && col.replacingProgram) {
+      col.replacingProgram = false;
+      col.terminal.write('\x1b[?2004l'); // until the new program says so itself, it isn't ready for a paste
+    }
   }
 }
 
@@ -1600,8 +1609,11 @@ function gatedWsSend(msg) {
   var hintTimer = setTimeout(function () {
     if (col && col.terminal) { try { col.terminal.write('\x1b[2m⧗ Waiting for the Headroom proxy to start…\x1b[0m\r\n'); } catch (e) { /* ignore */ } }
   }, 500);
+  var program = col && col.program;
   ensureHeadroomReady().then(function (ready) {
     clearTimeout(hintTimer);
+    // Restarted again, moved to another window or closed while this waited: it's no longer wanted.
+    if (col && (allColumns.get(msg.id) !== col || col.program !== program)) return;
     // headroomServicePort is refreshed asynchronously inside
     // ensureHeadroomReady — a non-default HEADROOM_PORT can mean the port we
     // gated on (the stale default) differs from the real one by the time the
@@ -2967,6 +2979,7 @@ async function collectColumnTransfer(state, projectPath) {
       title: col.customTitle || null,
       model: col.model || null,
       profileId: col.profileId || null,
+      textDraft: col.textDraft ? col.textDraft.text : '',
       isDiff: !!col.isDiff,
       // Not every saved chat is open here, so the other window has to keep the rest too.
       chatsUnopened: (state.restoringLayout || state.restoreFailed || (state.unopenedChats && state.unopenedChats.length))
@@ -3049,6 +3062,7 @@ function applyTransferredColumns(projIdx, transfer) {
       cwdSource: entry.cwdSource || null,
       model: entry.model || null,
       profileId: entry.profileId || null,
+      textDraft: entry.textDraft,
       isDiff: entry.isDiff,
       workspaceId: null // popouts are Primary-only
     });
@@ -4635,6 +4649,9 @@ function restoreSessions(projectPath, workspaceId, skipDefault, retry) {
         env: resumeRowOpts.env
       }, isLocalResume);
       resumeArgs = window.SpawnSession.planResumeArgs({ baseArgs: resumeArgs, sessionId: e.sessionId, exists: exists });
+      // A chat that never got going has no file, so this is a new one. What was typed for it comes along.
+      var unsent = window.TextComposer && e.sessionId && !exists && storedTextDraft(textDraftKey(e));
+      if (unsent) resumeRowOpts = Object.assign({}, resumeRowOpts, { textDraft: unsent });
       return { resumeArgs: resumeArgs, resumeRowOpts: resumeRowOpts };
     }
 
@@ -6736,7 +6753,8 @@ function addColumn(args, targetRow, opts) {
 
   // Extract session ID if resuming, or take from opts for a reattach transfer.
   var resumeSessionId = opts.sessionId || null;
-  for (var ai = 0; ai < claudeArgs.length - 1; ai++) {
+  // A column that arrives from another window says which chat it's on now; its arguments may name an earlier one.
+  for (var ai = 0; !resumeSessionId && ai < claudeArgs.length - 1; ai++) {
     if (claudeArgs[ai] === '--resume') { resumeSessionId = claudeArgs[ai + 1]; break; }
   }
   // Detect the model from --model flag or ANTHROPIC_MODEL env, so the ctx meter
@@ -6939,6 +6957,10 @@ function addColumn(args, targetRow, opts) {
     fetchAndSetSessionTitle(id, cwd, __plan.sessionId);
     ensureClawdTail(id);
     codexWatchMaybeStart();
+  }
+  if (opts.textDraft) {
+    colData.textDraft = window.TextComposer.newDraft(opts.textDraft);
+    textDraftFor(id, colData);
   }
 }
 
@@ -7688,6 +7710,8 @@ function detectSession(columnId, projectPath, preExistingIds, attempt) {
   setTimeout(function () {
     var preCol = allColumns.get(columnId);
     window.electronAPI.getRecentSessions(projectPath, preCol && preCol.profileId).then(function (sessions) {
+      var now = allColumns.get(columnId);
+      if (now && now.program && now.sessionId) return; // restarted on a chat of its own since
       var claimed = getClaimedSessionIds(columnId, preCol && preCol.profileId);
       console.log('[detectSession] col=' + columnId + ' attempt=' + attempt + ' projectPath=' + projectPath + ' got ' + sessions.length + ' sessions, ' + Object.keys(preExistingIds).length + ' preIds, ' + Object.keys(claimed).length + ' claimed');
       for (var i = 0; i < sessions.length; i++) {
@@ -7698,6 +7722,7 @@ function detectSession(columnId, projectPath, preExistingIds, attempt) {
           if (col) {
             console.log('[detectSession] col=' + columnId + ' MATCHED sessionId=' + sid);
             col.sessionId = sid;
+            if (col.textDraft) textDraftFor(columnId, col);
             col.voiceTranscriptPath = null; col.voicePreTurnUuid = undefined; col.lastSpokenUuid = undefined; col.lastSpokenText = undefined;
             col.sessionMtime = sessions[i].modified || 0;
             persistSessions(col.projectKey, col.workspaceId);
@@ -8337,10 +8362,17 @@ function migrateColumnToWorkspace(colId, targetWsId) {
   saveColumnCounts();
 }
 
+// The program in this column is about to be replaced. A Text message on its way mustn't be finished in the
+// next one, and none can start until that one has been asked for.
+function replaceProgram(col) {
+  col.program = (col.program || 0) + 1;
+  col.replacingProgram = !col.cmd;
+}
+
 async function restartColumn(id, ptyMissing) {
   var col = allColumns.get(id);
   if (!col || col.isDiff || col.codexRestarting) return;
-  col.textSendStop = (col.textSendStop || 0) + 1; // a Text message on its way mustn't be finished in the next program
+  replaceProgram(col);
   var hadExitOverlay = !!col.element.querySelector('.exit-overlay');
   var requestedId = col.codexRetryThreadId || col.codexThreadId;
   var remoteResumeArgs = null;
@@ -8397,6 +8429,8 @@ async function restartColumn(id, ptyMissing) {
     try {
       var stillExists = await window.electronAPI.sessionExists(window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey), col.sessionId, col.profileId || null);
       if (!stillExists) {
+        // Anything typed there moves to the new chat.
+        if (window.TextComposer) textDraftFor(id, col);
         col.sessionId = null;
         codexWatchCounts.delete(id);
         updateCodexWatchBadge(id);
@@ -8477,6 +8511,7 @@ function tryEndpointFailover(colId) {
   var col = allColumns.get(colId);
   if (!col || col.failedOver) return;
   if (!window.electronAPI || !window.electronAPI.endpointGet || !window.electronAPI.endpointGetEnv) return;
+  replaceProgram(col);
   window.electronAPI.endpointGet(col.endpointId).then(function (preset) {
     if (!preset || !preset.fallbackId) {
       // No fallback configured — fall through to the normal exit overlay path.
@@ -12738,7 +12773,7 @@ function createTextViewSwitch(id) {
 // a /clear. Picking another chat for the column puts it aside for the chat it was written in. The words,
 // not the files, survive a restart.
 var TEXT_DRAFT_KEY = 'claudes.textDraft.';
-var waitingTextDrafts = new Map(); // key -> the draft put aside for that chat
+var waitingTextDrafts = []; // drafts put aside, each for its own chat (key) and column
 
 function textDraftKey(col) {
   return col.sessionId ? (col.profileId ? col.profileId + '.' : '') + col.sessionId : '';
@@ -12762,13 +12797,14 @@ function textDraftFor(id, col) {
   var key = textDraftKey(col);
   var draft = col.textDraft;
   if (!draft) {
-    draft = waitingTextDrafts.get(key);
-    waitingTextDrafts.delete(key);
-    // Sent or changed from another column since it was put aside.
-    if (draft && draft.text !== storedTextDraft(key)) { window.TextComposer.dispose(draft); draft = null; }
-    draft = draft || window.TextComposer.newDraft(storedTextDraft(key));
-    draft.key = key;
-    draft.stored = draft.text;
+    var here = waitingTextDrafts.filter(function (d) { return key && d.key === key; });
+    draft = here.find(function (d) { return d.columnId === id; }) || here[0];
+    if (draft) waitingTextDrafts.splice(waitingTextDrafts.indexOf(draft), 1);
+    else {
+      draft = window.TextComposer.newDraft(storedTextDraft(key));
+      draft.key = key;
+      draft.stored = draft.text;
+    }
     draft.columnId = id;
     col.textDraft = draft;
   } else if (key && draft.key !== key) {
@@ -12776,27 +12812,26 @@ function textDraftFor(id, col) {
     storeTextDraft(draft, '');
     draft.key = key;
     if (draft.text) storeTextDraft(draft, draft.text);
-    else draft.text = draft.stored = storedTextDraft(key);
+    else if (!col.textView) draft.text = draft.stored = storedTextDraft(key);
   }
   return draft;
 }
 
 // You chose another chat for this column. Call before its session id changes.
 function putTextDraftAside(col) {
-  col.textSendStop = (col.textSendStop || 0) + 1;
+  replaceProgram(col);
   var draft = col.textDraft;
   col.textDraft = null;
   if (!draft) return;
-  var older = waitingTextDrafts.get(draft.key);
-  if (older) window.TextComposer.dispose(older);
-  if (draft.key) waitingTextDrafts.set(draft.key, draft);
+  if (draft.key) waitingTextDrafts.push(draft);
   else window.TextComposer.dispose(draft); // never saved as a chat, so there's nothing to come back to
 }
 
 function dropTextDrafts(id, col) {
   if (col.textDraft) window.TextComposer.dispose(col.textDraft);
-  waitingTextDrafts.forEach(function (draft, key) {
-    if (draft.columnId === id) { window.TextComposer.dispose(draft); waitingTextDrafts.delete(key); }
+  waitingTextDrafts = waitingTextDrafts.filter(function (draft) {
+    if (draft.columnId === id) window.TextComposer.dispose(draft);
+    return draft.columnId !== id;
   });
 }
 
@@ -12834,20 +12869,24 @@ function createTextComposer(id, col) {
   // True while everything is as it was at this moment: the same chat, program and connection, and the same
   // Text view still open. Opening Terminal stops a send, so Enter is never pressed while you're typing there.
   function holdStill() {
-    var was = { session: col.sessionId, stop: col.textSendStop, view: col.textView, ws: ws };
+    var was = { session: col.sessionId, program: col.program, typed: col.typedInto, view: col.textView, ws: ws };
     function alive() {
-      return allColumns.get(id) === col && col.textDraft === draft && col.activityState !== 'exited' && col.textSendStop === was.stop &&
+      return allColumns.get(id) === col && col.textDraft === draft && col.activityState !== 'exited' && col.program === was.program && !col.replacingProgram &&
         (col.sessionId === was.session || !was.session) && ws === was.ws && ws.readyState === WebSocket.OPEN;
     }
     return {
       alive: alive,
-      still: function () { return alive() && !!col.textView && col.textView === was.view && textViewTyping && col.terminal.modes.bracketedPasteMode; }
+      still: function () {
+        return alive() && !!col.textView && col.textView === was.view && textViewTyping && col.terminal.modes.bracketedPasteMode &&
+          col.typedInto === was.typed; // a snippet, a broadcast or a voice reply would become part of the message
+      },
+      type: function (write) { write(); was.typed = col.typedInto; }
     };
   }
 
   return window.TextComposer.create({
     draft: draft,
-    changed: function () { storeTextDraft(draft, draft.text); },
+    changed: function () { if (col.textDraft === draft) textDraftFor(id, col); storeTextDraft(draft, draft.text); },
     send: async function (text, paths) {
       function no(why) { return { ok: false, why: why }; }
       if (col.activityState === 'exited') return no('exited');
@@ -12862,11 +12901,12 @@ function createTextComposer(id, col) {
         still: held.still,
         alive: held.alive,
         // Both go the way typing does, so the column's status and alerts follow.
-        paste: function (t) { col.terminal.paste(t); },
+        paste: function (t) { held.type(function () { col.terminal.paste(t); }); },
         enter: function () { col.terminal.input('\r', true); },
         wait: wait
       }, message);
       if (result.ok && col.textView) col.textView.sent(message);
+      result.message = message;
       return result;
     },
     moveTyped: async function (text) {
@@ -13633,6 +13673,7 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       claimedBySibling: !!getClaimedSessionIds(colId, col && col.profileId)[sid],
     })) {
       col.sessionId = sid;
+      if (col.textDraft) textDraftFor(colId, col);
       col.sessionMtime = 0;
       if (typeof event.transcript_path === 'string' && event.transcript_path) {
         col.voiceTranscriptPath = event.transcript_path;

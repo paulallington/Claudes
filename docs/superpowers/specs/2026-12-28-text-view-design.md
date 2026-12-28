@@ -125,7 +125,28 @@ Not yet: `@` file suggestions, a `/` command list, recalling sent messages.
 - Pictures are held only near where you're reading, and a chat replaced by another starts clean.
 - Not changed: skipping an over-long record can start the next read mid-character. The leftover is never valid JSON, so it is ignored.
 - Two columns on one chat each keep their own draft; after a restart the last one typed is the one kept.
-- These fixes have not had an independent review. Nor has a hostile picture path or link, which the second review left out.
+
+### After Astra's third review (20261228-1208-1ad90f, 25 findings, BLOCKED)
+
+- A send belongs to the program running in the column. Restarting, failing over to another endpoint or picking another chat
+  ends it, none can start until the next program has been asked for, and only the last of several waiting restarts goes ahead.
+- Anything else typed into the column during a send stops it before Enter: a snippet, a broadcast, a voice reply.
+- The box is compared space for space. A new row has to be a line break, a wrap at a space, or a word too long to fit.
+  Unseen spaces count as text. A message ending in a space needs that space there, or Enter would pick from a file list.
+- Drafts belong to their column as well as their chat. They follow a chat that gets its id late, a pop-out and docking, and
+  a chat that never sent anything and so starts afresh after a restart.
+- A column arriving in another window says which chat it is on; its old arguments no longer decide.
+- Arabic and Hebrew are refused: Claude draws them right to left, so the box can't be matched. Nothing is sent.
+
+Astra declined the hostile-content half, so Claude tested that alone. Long odd lines could freeze the window (fixed, with a
+timed test). A picture path that is a link to another computer is refused without following it, as are odd Windows path
+forms. Link text that names one site and goes to another shows the real one. A picture that would unpack to gigabytes is
+refused by the browser.
+
+Found on the way, in the released app and not part of this work: findings 12, 22, 23, 24 and 25 (failover drops the
+profile; settings saves that can undo each other). Not fixed here.
+
+These fixes have not had an independent review.
 
 ## Before merging to master
 

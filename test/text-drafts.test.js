@@ -1,0 +1,72 @@
+// What's typed in the text view, and which program a send goes to, taken from renderer.js.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+const between = (from, to) => { const at = renderer.indexOf(from); return renderer.slice(at, renderer.indexOf(to, at)); };
+
+function app() {
+  const store = new Map();
+  const sent = [];
+  const ready = [];
+  const ctx = {
+    allColumns: new Map(), WebSocket: { OPEN: 1 }, ws: { readyState: 1, send: (m) => sent.push(JSON.parse(m)) },
+    localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
+    window: { TextComposer: { newDraft: (text) => ({ text: text || '', files: [] }), dispose: (d) => { d.gone = true; } } },
+    headroomServicePort: 1, ensureHeadroomReady: () => new Promise((r) => ready.push(r)), setTimeout: () => 0, clearTimeout() {},
+  };
+  vm.runInNewContext(between('var TERMINAL_REPORT', '\n// A Headroom-bound column') + between('function gatedWsSend(', '\n// ====') +
+    between('function replaceProgram(', '\nasync function restartColumn') + between('var TEXT_DRAFT_KEY', '\nfunction redrawTextView'), ctx);
+  ctx.column = (id, sessionId, more) => { const col = { sessionId, terminal: { write() {} }, ...more }; ctx.allColumns.set(id, col); return col; };
+  ctx.type = (id, text) => { const d = ctx.textDraftFor(id, ctx.allColumns.get(id)); d.text = text; ctx.storeTextDraft(d, text); return d; };
+  return Object.assign(ctx, { store, sent, ready });
+}
+
+test('two columns on one chat keep their own words when either goes to another chat and back', () => {
+  const a = app();
+  const one = a.column(1, 'A');
+  const two = a.column(2, 'A');
+  a.type(1, 'first');
+  a.type(2, 'second');
+  for (const col of [one, two]) { a.putTextDraftAside(col); col.sessionId = 'B'; }
+  assert.strictEqual(a.textDraftFor(1, one).text, '');
+  for (const col of [one, two]) { a.putTextDraftAside(col); col.sessionId = 'A'; }
+  assert.strictEqual(a.textDraftFor(1, one).text, 'first');
+  assert.strictEqual(a.textDraftFor(2, two).text, 'second');
+});
+
+test('words typed before a chat has its id, or before /clear gives it a new one, are saved under that id', () => {
+  const a = app();
+  const col = a.column(1, null, { profileId: 'pf' });
+  a.type(1, 'early');
+  assert.strictEqual(a.store.size, 0);
+  col.sessionId = 'S';
+  a.textDraftFor(1, col);
+  assert.deepStrictEqual([...a.store], [['claudes.textDraft.pf.S', 'early']]);
+  col.sessionId = 'T';
+  a.textDraftFor(1, col);
+  assert.deepStrictEqual([...a.store], [['claudes.textDraft.pf.T', 'early']]);
+});
+
+test('only the last of two restarts waiting for the proxy starts a program', async () => {
+  const a = app();
+  const col = a.column(1, 'B');
+  for (const chat of ['B', 'C']) { a.replaceProgram(col); a.gatedWsSend({ type: 'create', id: 1, chat, env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' } }); }
+  assert.strictEqual(col.replacingProgram, true);
+  a.ready.forEach((r) => r(true));
+  await new Promise(setImmediate);
+  assert.deepStrictEqual(a.sent.map((m) => m.chat), ['C']);
+  assert.strictEqual(col.replacingProgram, false);
+});
+
+test('anything typed into a column is noticed, and what its terminal says by itself is not', () => {
+  const a = app();
+  const col = a.column(1, 'A');
+  for (const data of ['\x1b[I', '\x1b[O', '\x1b[12;3R', '\x1b[?1;2c', '\x1b[>0;276;0c']) a.wsSend({ type: 'write', id: 1, data });
+  assert.strictEqual(col.typedInto, undefined);
+  for (const data of ['x', '\r', '\x1b[A']) a.wsSend({ type: 'write', id: 1, data });
+  assert.strictEqual(col.typedInto, 3);
+});

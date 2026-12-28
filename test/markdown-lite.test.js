@@ -80,3 +80,25 @@ test('a link to a file on this computer shows its name, and where it is', () => 
     assert.ok(parseInline(s).every((i) => i.type === 'text'), s);
   }
 });
+
+test('a long odd line is read at once', () => {
+  const long = (s) => s.repeat(100000 / s.length);
+  for (const s of ['# a' + long(' ') + 'x', '# a' + long('#') + 'x', 'http://a' + long('!') + 'a', '```' + long(' ') + '`', long('~') + '`', long(' ') + '```', '```\n' + long('~') + '\n```']) {
+    const began = Date.now();
+    parseMarkdown(s);
+    assert.ok(Date.now() - began < 1000, s.slice(0, 12));
+  }
+});
+
+test('headings keep a name that ends in #, and lose closing ones', () => {
+  const text = (s) => parseMarkdown(s)[0].children[0].text;
+  assert.strictEqual(text('# Learn C#'), 'Learn C#');
+  assert.strictEqual(text('## Title ##'), 'Title');
+});
+
+test('a link that reads as one site and goes to another says so', () => {
+  const text = (s) => parseMarkdown(s)[0].lines[0][0].text;
+  assert.strictEqual(text('[https://bank.com/in](https://evil.example/x)'), 'https://bank.com/in (evil.example)');
+  assert.strictEqual(text('[bank.com](https://evil.example)'), 'bank.com (evil.example)');
+  for (const s of ['[https://bank.com](https://www.bank.com/in)', '[README.md](https://github.com/a)', '[our guide](https://a.example)']) assert.strictEqual(text(s), s.slice(1, s.indexOf(']')));
+});

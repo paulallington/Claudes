@@ -26,6 +26,18 @@ test('an older copy of the settings cannot bring a switch back', () => {
   assert.deepStrictEqual(s.applyTo({ textViewTyping: true }), { textView: true });
 });
 
+test('a backup cannot turn typing on, or bring back the other switch', () => {
+  const d = disk({ textView: true });
+  d.busy = true; d.backup = { textView: true, textViewTyping: true };
+  const s = createTextSettings(d);
+  assert.deepStrictEqual(s.get(), { textView: true, textViewTyping: false });
+  d.busy = false;
+  s.get();
+  d.cfg.textViewTyping = true; // something else saved an old copy
+  assert.deepStrictEqual(s.set('textView', false), { textView: false, textViewTyping: false });
+  assert.deepStrictEqual(d.cfg, {});
+});
+
 test('a change that could not be saved has not happened', () => {
   const d = disk({ textView: true });
   const s = createTextSettings(d);

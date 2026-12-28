@@ -51,7 +51,7 @@ test('nothing said on its own leaves for a quiet project, whatever a window beli
 });
 
 test('a window with an old copy of the projects cannot turn a project back on', () => {
-  const ctx = { textSettings: { applyTo: (c) => c }, console, Map, Array, readConfig: () => ({ projects: [{ path: 'a' }, { path: 'b', voiceOn: true, voiceMuted: false }] }) };
+  const ctx = { console, Map, Array, readConfig: () => ({ projects: [{ path: 'a' }, { path: 'b', voiceOn: true, voiceMuted: false }] }) };
   vm.runInNewContext(cut(read('main.js'), 'function preserveManagedSettings(', '\n}'), ctx);
   const saved = ctx.preserveManagedSettings({ projects: [{ path: 'a', voiceOn: true, voiceMuted: true }, { path: 'b' }, { path: 'new', voiceOn: true }] });
   assert.deepEqual(JSON.parse(JSON.stringify(saved.projects)), [{ path: 'a' }, { path: 'b', voiceOn: true, voiceMuted: false }, { path: 'new' }]);

@@ -47,7 +47,7 @@ const { readTail, readSince } = require('./lib/transcript-tail');
 const { slimEntries } = require('./lib/text-view');
 const { slimCodex, codexTranscriptPath } = require('./lib/codex-transcript');
 const { pictureType, picturePath } = require('./lib/picture-type');
-const { isReallyInside, isPlainFolder } = require('./lib/real-path');
+const { isReallyInside, isPlainFolder, realLocalPath } = require('./lib/real-path');
 const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice-personality');
 const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
@@ -577,7 +577,7 @@ function readConfig() {
 function writeConfig(config) {
   ensureConfigDir();
   if (config && config._recovered) { try { delete config._recovered; } catch (e) {} } // never persist the transient flag
-  atomicWriteJson(CONFIG_FILE, config);
+  atomicWriteJson(CONFIG_FILE, textSettings.applyTo(config));
 }
 
 // The renderer calls saveProjects on every drag/resize/tab tweak, which previously
@@ -612,7 +612,7 @@ function preserveManagedSettings(cfg) {
       }
     }
   } catch (e) {}
-  return textSettings.applyTo(cfg);
+  return cfg;
 }
 
 function scheduleWriteConfig(config) {
@@ -7085,9 +7085,11 @@ ipcMain.handle('textView:set', (event, change) => {
 // only if the file really is a picture on this computer.
 ipcMain.handle('textView:picture', async (event, args) => {
   if (!textSettings.get().textView) return { ok: false, error: 'off' };
-  const file = picturePath(args && args.path, args && typeof args.cwd === 'string' ? args.cwd : '');
-  if (!file) return { ok: false, error: 'not_a_picture' };
+  const named = picturePath(args && args.path, args && typeof args.cwd === 'string' ? args.cwd : '');
+  if (!named) return { ok: false, error: 'not_a_picture' };
   try {
+    const file = await realLocalPath(named);
+    if (!file) return { ok: false, error: 'not_a_picture' };
     const st = await fs.promises.stat(file);
     if (!st.isFile() || st.size > 20 * 1024 * 1024) return { ok: false, error: 'not_a_picture' };
     const bytes = await fs.promises.readFile(file);
