@@ -594,3 +594,97 @@ test('a compaction without a server timestamp still signals a new context baseli
   service.handleNotification({ method: 'thread/compacted', params: { threadId } });
   assert.equal(service.getThreadState(threadId).compactedAt, 12345);
 });
+
+test('a message goes to the conversation it names, and only an answer from Codex says it did not', async () => {
+  const id = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {} });
+  const input = [{ type: 'text', text: 'hi', text_elements: [] }];
+  const calls = [];
+  let answer = async () => ({});
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'offline' });
+  service.client = { request: (method, params) => { calls.push([method, params]); return answer(); } };
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: true });
+  // Nothing about the model, folder or permissions, so the conversation keeps its own.
+  assert.deepStrictEqual(calls, [['turn/start', { threadId: id, input }]]);
+  answer = async () => { throw Object.assign(new Error('thread not found'), { code: -32600 }); };
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'refused', detail: 'thread not found' });
+  answer = async () => { throw new Error('timed out'); };
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'unsure' });
+  service.handleNotification({ method: 'item/commandExecution/requestApproval', id: 1, params: { threadId: id } });
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'waiting' });
+  assert.strictEqual(calls.length, 3);
+  await assert.rejects(service.sendMessage('nope', input));
+  await assert.rejects(service.sendMessage(id, []));
+});
+
+test('a picked model goes with a message, and compacting or reviewing never cuts off work', async () => {
+  const id = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {} });
+  const calls = [];
+  service.client = { request: async (method, params) => { calls.push([method, params]); return {}; } };
+  const input = [{ type: 'text', text: 'hi', text_elements: [] }];
+  await service.sendMessage(id, input, { model: 'm', effort: 'low', sandbox: 'danger' });
+  await service.runCommand(id, 'compact', '');
+  await service.runCommand(id, 'review', '');
+  await service.runCommand(id, 'review', 'the parser');
+  assert.deepStrictEqual(calls.splice(0), [
+    ['turn/start', { threadId: id, input, model: 'm', effort: 'low' }],
+    ['thread/compact/start', { threadId: id }],
+    ['review/start', { threadId: id, target: { type: 'uncommittedChanges' } }],
+    ['review/start', { threadId: id, target: { type: 'custom', instructions: 'the parser' } }]
+  ]);
+  service.handleNotification({ method: 'thread/status/changed', params: { threadId: id, status: { type: 'active', activeFlags: [] } } });
+  assert.deepStrictEqual(await service.runCommand(id, 'compact', ''), { ok: false, why: 'busy' });
+  assert.deepStrictEqual(await service.runCommand(id, 'review', ''), { ok: false, why: 'busy' });
+  await assert.rejects(service.runCommand('nope', 'compact', ''));
+  assert.strictEqual(calls.length, 0);
+});
+
+test("Codex's list has its commands, its models and each skill once, the folder's own ahead of another by that name", () => {
+  const { codexCommands } = require('../lib/codex-app-server');
+  const skill = (name, scope, more) => ({ name, scope, path: 'C:\\' + scope + '\\' + name, description: 'Long\n words', enabled: true, ...more });
+  const list = codexCommands({ data: [{ skills: [
+    skill('docs', 'user'), skill('docs', 'repo'), skill('off', 'user', { enabled: false }), skill('compact', 'repo'), skill('bad name', 'user'), null,
+    skill('pdf:pdf', 'user', { interface: { shortDescription: 'Read PDFs' } })
+  ] }] }, [{ id: 'gpt', description: 'd', defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'l' }, { reasoningEffort: 'high', description: 'h' }] }]);
+  const terminal = list.filter((c) => c.terminal);
+  assert.ok(terminal.some((c) => c.name === 'status') && terminal.every((c) => c.description && !c.path && !c.project));
+  list.splice(list.length - terminal.length);
+  assert.ok(!list.some((c) => c.terminal));
+  assert.deepStrictEqual(list.map((c) => [c.name, c.project, c.path || '']), [['compact', false, ''], ['new', false, ''], ['clear', false, ''], ['review', false, ''], ['model', false, ''], ['docs', true, 'C:\\repo\\docs'], ['pdf:pdf', false, 'C:\\user\\pdf:pdf']]);
+  assert.deepStrictEqual(list.slice(5).map((c) => c.description), ['Long words', 'Read PDFs']);
+  assert.deepStrictEqual(list[4].choices[0].choices.map((e) => [e.name, e.usual]), [['low', false], ['high', true]]);
+  assert.deepStrictEqual(codexCommands(null, []).filter((c) => !c.terminal).map((c) => c.name), ['compact', 'new', 'clear', 'review']);
+});
+
+test("a folder's chats are listed with their names, or how they began", async () => {
+  const id = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {}, platform: 'win32' });
+  assert.deepStrictEqual(await service.listThreads('C:/w'), []);
+  let asked;
+  service.client = { request: async (method, params) => { asked = [method, params.cwd]; return { data: [{ id, name: null, preview: 'Fix\n the  bug', updatedAt: 5 }, { id, name: 'Named', preview: 'x' }, { id: '../x' }, null] }; } };
+  assert.deepStrictEqual(await service.listThreads('C:/w'), [{ id, title: 'Fix the bug', at: 5000 }, { id, title: 'Named', at: 0 }]);
+  assert.deepStrictEqual(asked, ['thread/list', 'C:\\w']);
+});
+
+test('a new chat is only ever the one its own terminal started', async () => {
+  const claimed = [];
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {}, platform: 'win32', onThreadClaimed: (c) => claimed.push(c.threadId) });
+  service.ensureStarted = async () => ({ request: async () => { throw Object.assign(new Error('no rollout found for thread id'), { code: -32600 }); } });
+  const id = (n) => '0198f064-8ec4-7a21-82db-0cc0f67c961' + n;
+  const started = (n, more) => service.handleNotification({ method: 'thread/started', params: { thread: { id: id(n), cwd: 'C:\\w', status: { type: 'idle' }, ...more } } });
+  const one = await service.prepareThread({ cwd: 'C:\\w' });
+  started(1, { ephemeral: true });          // the hidden one that writes titles
+  started(2, { forkedFromId: id(9) });
+  started(3, { parentThreadId: id(9) });
+  assert.deepStrictEqual(claimed, []);
+  started(4, { ephemeral: false, forkedFromId: null, parentThreadId: null });
+  assert.deepStrictEqual(claimed, [id(4)]);
+  assert.strictEqual(one.mode, 'fresh');
+  // Given up before its terminal started: the next one isn't held up, or told the project is stuck.
+  const two = await service.prepareThread({ cwd: 'C:\\w' });
+  service.releaseFreshClaim(two.claimId);
+  assert.strictEqual((await service.prepareThread({ cwd: 'C:\\w' })).mode, 'fresh');
+  service.stop();
+  await assert.rejects(service.prepareThread({ cwd: 'C:\\w', threadId: id(5), mustExist: true }));
+});

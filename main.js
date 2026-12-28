@@ -44,6 +44,11 @@ const { buildHeadroomProxyArgs } = require('./lib/headroom-env');
 const { chooseInstallCommand, FALLBACK_INSTALL_COMMAND } = require('./lib/headroom-install-hint');
 const { planHeadroomWatchdog } = require('./lib/headroom-watchdog');
 const { columnTranscriptPath, resolveTranscriptPath, isUnderProjectsRoot } = require('./lib/voice-transcript-path');
+const { readTail, readSince } = require('./lib/transcript-tail');
+const { slimEntries, clearedFrom } = require('./lib/text-view');
+const { slimCodex, codexTranscriptPath } = require('./lib/codex-transcript');
+const { pictureType, picturePath } = require('./lib/picture-type');
+const { isReallyInside, isPlainFolder, realLocalPath } = require('./lib/real-path');
 const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice-personality');
 const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
@@ -72,6 +77,8 @@ const CodexWatchJobs = require('./lib/codex-watch-jobs');
 const CodexWatchLog = require('./lib/codex-watch-log');
 const CodexWatchTail = require('./lib/codex-watch-tail');
 const { CodexAppServerService, REMOTE_TOKEN_ENV_NAME } = require('./lib/codex-app-server');
+const { codexInput } = require('./lib/text-compose');
+const { listCommands, isTrusted } = require('./lib/claude-commands');
 const { createSpawnTicketStore } = require('./lib/codex-spawn-ticket');
 const { checkAttachmentPath, checkAttachmentOpenPath, checkAttachmentContainment } = require('./lib/attachment-file-guard');
 const FindingsStore = require('./lib/findings-store');
@@ -574,7 +581,7 @@ function readConfig() {
 function writeConfig(config) {
   ensureConfigDir();
   if (config && config._recovered) { try { delete config._recovered; } catch (e) {} } // never persist the transient flag
-  atomicWriteJson(CONFIG_FILE, config);
+  atomicWriteJson(CONFIG_FILE, textSettings.applyTo(config));
 }
 
 // The renderer calls saveProjects on every drag/resize/tab tweak, which previously
@@ -583,6 +590,8 @@ function writeConfig(config) {
 const CONFIG_WRITE_DEBOUNCE_MS = 400;
 let pendingConfig = null;
 let pendingConfigTimer = null;
+
+const textSettings = require('./lib/text-settings').createTextSettings({ read: readConfig, write: writeConfig });
 
 // voice + terminal are written immediately by their own IPC handlers; the renderer's
 // projects config holds a stale copy, so a debounced projects/layout save would clobber
@@ -2053,6 +2062,7 @@ function debounceFindingsStickyBounds(win) {
 }
 
 function broadcastConfigUpdated(config) {
+  textSettings.applyTo(config);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('config:updated', config);
   }
@@ -2084,7 +2094,7 @@ ipcMain.handle('config:getProjects', () => {
   // round-trip: config:saveProjects -> scheduleWriteConfig -> preserveManagedSettings
   // re-reads the authoritative `voice` from disk before writing, so the keyless
   // object the renderer sends back never clobbers the stored key.
-  const cfg = readConfig();
+  const cfg = textSettings.applyTo(readConfig());
   return (cfg && cfg.voice)
     ? Object.assign({}, cfg, { voice: redactVoiceSettings(cfg.voice) })
     : cfg;
@@ -6960,6 +6970,128 @@ ipcMain.handle('handoff:readTranscript', async (event, args) => {
   }
 });
 
+// The text view (experimental, config.textView): one stretch of a column's transcript, reduced to
+// questions, replies and which tools ran. Tool output stays here. Same path checks as the handoff.
+//   {} the latest lines, { before } the ones ahead of an offset, { after } the ones written since
+ipcMain.handle('textView:read', async (event, args) => {
+  const a = args || {};
+  try {
+    if (!textSettings.get().textView) return { ok: false, error: 'off' };
+    const codex = a.codexThreadId !== undefined;
+    const root = codex ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions') : path.join(claudeRootFor(a.profileId), 'projects');
+    const thePath = codex ? await codexTranscriptPath(root, a.codexThreadId) : resolveColumnTranscriptPath(a);
+    if (!thePath || (!codex && !isUnderProjectsRoot(claudeRootFor(a.profileId), thePath))) return { ok: false, error: 'no_transcript' };
+    if (!await isReallyInside(thePath, root)) return { ok: false, error: 'no_transcript' };
+    const offset = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+    // A compressed chat is finished. If it's resumed, Codex writes a plain file again and this carries on from there.
+    if (offset(a.after) !== null && thePath.endsWith('.zst')) return { ok: true, entries: [], start: a.after, end: a.after, mark: typeof a.mark === 'string' ? a.mark : '', reset: false };
+    const r = offset(a.after) !== null
+      ? await readSince(thePath, a.after, { withMark: true, mark: typeof a.mark === 'string' ? a.mark : '' })
+      : await readTail(thePath, offset(a.before) !== null ? { before: a.before } : { withMark: true });
+    return { ok: true, entries: (codex ? slimCodex : slimEntries)(r.content), start: r.start, end: r.end, mark: r.mark || '', reset: !!r.reset, clearedFrom: codex || r.start ? '' : clearedFrom(r.content) };
+  } catch (err) {
+    return { ok: false, error: String((err && err.code) || 'read_failed') };
+  }
+});
+
+// Either of the text view's switches (lib/text-settings.js). Every window hears about it at once.
+ipcMain.handle('textView:set', (event, change) => {
+  const now = textSettings.set(change && change.key, !!(change && change.on));
+  if (!now) return false;
+  for (const win of [mainWindow, ...popoutWindows.values()]) {
+    if (win && !win.isDestroyed()) win.webContents.send('textView:settings', now);
+  }
+  return true;
+});
+
+// A picture somebody named in the conversation, to show in the text view. It's read as it is now, and
+// only if the file really is a picture on this computer.
+ipcMain.handle('textView:picture', async (event, args) => {
+  if (!textSettings.get().textView) return { ok: false, error: 'off' };
+  const named = picturePath(args && args.path, args && typeof args.cwd === 'string' ? args.cwd : '');
+  if (!named) return { ok: false, error: 'not_a_picture' };
+  try {
+    const file = await realLocalPath(named);
+    if (!file) return { ok: false, error: 'not_a_picture' };
+    const st = await fs.promises.stat(file);
+    if (!st.isFile() || st.size > 20 * 1024 * 1024) return { ok: false, error: 'not_a_picture' };
+    const bytes = await fs.promises.readFile(file);
+    const type = pictureType(bytes);
+    if (!type) return { ok: false, error: 'not_a_picture' };
+    return { ok: true, src: 'data:image/' + (type === 'jpg' ? 'jpeg' : type) + ';base64,' + bytes.toString('base64') };
+  } catch (err) {
+    return { ok: false, error: String((err && err.code) || 'read_failed') };
+  }
+});
+
+// A picture pasted into the text view's message box has no file for Claude to open, so it gets one.
+// The renderer chooses neither the name nor the place, and only real pictures are written.
+const TEXT_VIEW_IMAGES_DIR = path.join(CONFIG_DIR, 'text-view-images');
+ipcMain.handle('textView:saveImage', async (event, bytes) => {
+  const on = textSettings.get();
+  if (!on.textView || !on.textViewTyping) return { ok: false, error: 'off' };
+  const ext = bytes instanceof Uint8Array && bytes.length <= 20 * 1024 * 1024 ? pictureType(bytes) : null;
+  if (!ext) return { ok: false, error: 'not_a_picture' };
+  try {
+    await fs.promises.mkdir(TEXT_VIEW_IMAGES_DIR, { recursive: true });
+    if (!isPlainFolder(TEXT_VIEW_IMAGES_DIR)) return { ok: false, error: 'linked_folder' };
+    const file = path.join(TEXT_VIEW_IMAGES_DIR, 'image-' + crypto.randomUUID() + '.' + ext);
+    await fs.promises.writeFile(file, bytes, { flag: 'wx' });
+    return { ok: true, path: file };
+  } catch (err) {
+    return { ok: false, error: String((err && err.code) || 'write_failed') };
+  }
+});
+
+// The / commands the message box offers, for one folder and subscription. Asked for when somebody types a "/".
+const COMMANDS_KEEP_MS = 2 * 60 * 1000;
+const commandLists = new Map(); // folder and profile -> { at, list: Promise }
+ipcMain.handle('textView:commands', async (event, { cwd, profileId } = {}) => {
+  const on = textSettings.get();
+  if (!on.textView || !on.textViewTyping) return null;
+  try {
+    const folder = assertInsideAllowedRoots(cwd);
+    const profile = resolveProfileFor({ columnProfileId: profileId || PRIMARY_ID });
+    const env = Object.assign({}, process.env, (profile && profile.env) || {});
+    let trusted = false;
+    try { trusted = isTrusted(folder, JSON.parse(await fs.promises.readFile(path.join(env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json'), 'utf8'))); } catch { /* not known to be */ }
+    const key = JSON.stringify([folder, profileId || '', trusted]);
+    const kept = commandLists.get(key);
+    if (kept && Date.now() - kept.at < COMMANDS_KEEP_MS) return await kept.list;
+    const list = listCommands({
+      trusted,
+      start: (args) => spawn(getClaudePath(), args, { cwd: folder, windowsHide: true, stdio: 'pipe', env }),
+      stop: (child) => {
+        if (process.platform === 'win32' && child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => { /* already gone */ });
+        else child.kill();
+      }
+    });
+    for (const [other, old] of commandLists) if (Date.now() - old.at >= COMMANDS_KEEP_MS) commandLists.delete(other);
+    commandLists.set(key, { at: Date.now(), list });
+    const got = await list;
+    if (!got) commandLists.delete(key); // ask again next time
+    return got;
+  } catch {
+    return null;
+  }
+});
+
+// Claude reads a picture when the message is sent, so these are only kept as long as pasted ones.
+function pruneTextViewImages() {
+  if (!isPlainFolder(TEXT_VIEW_IMAGES_DIR)) return; // never tidy a folder that's really somewhere else
+  let names;
+  try { names = fs.readdirSync(TEXT_VIEW_IMAGES_DIR); } catch { return; }
+  const cutoff = Date.now() - PASTED_KEEP_DAYS * 24 * 60 * 60 * 1000;
+  for (const name of names) {
+    if (!/^image-[0-9a-f-]{36}\.(png|jpg|gif|webp)$/.test(name)) continue;
+    const file = path.join(TEXT_VIEW_IMAGES_DIR, name);
+    try {
+      const st = fs.lstatSync(file);
+      if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(file);
+    } catch { /* leave it */ }
+  }
+}
+
 // Cheap peek: report the last assistant message uuid and whether there is any
 // speakable text, without synthesizing. Lets the renderer record a baseline
 // uuid before a turn starts so it can poll for a newer message afterwards.
@@ -8648,7 +8780,8 @@ ipcMain.handle('codex:prepareThread', async (event, opts) => {
     const safeCwd = assertInsideAllowedRoots(opts && opts.cwd);
     const prepared = await service.prepareThread({
       cwd: safeCwd,
-      threadId: opts && opts.threadId
+      threadId: opts && opts.threadId,
+      mustExist: !!(opts && opts.mustExist)
     });
     const identity = prepared.mode === 'fresh'
       ? { claimId: prepared.claimId }
@@ -8682,6 +8815,45 @@ ipcMain.handle('codex:prepareThread', async (event, opts) => {
     diagLog('[codex-bridge] prepare failed:', err && err.message);
     return { ok: false, error: String(err && err.message || err) };
   }
+});
+
+ipcMain.handle('codex:releaseClaim', (event, claimId) => { if (codexAppServer) codexAppServer.releaseFreshClaim(claimId); });
+
+// A message typed in the text view, for the Codex conversation that column is on.
+// `command` is a "/" command's name, with `text` the words after it. `use` is a model picked for this message on.
+ipcMain.handle('codex:sendMessage', async (event, { threadId, text, paths, command, cwd, use } = {}) => {
+  const on = textSettings.get();
+  if (!on.textView || !on.textViewTyping) return { ok: false, why: 'off' };
+  if (!codexAppServer) return { ok: false, why: 'offline' };
+  if (typeof text !== 'string') return { ok: false, why: 'refused' };
+  const files = Array.isArray(paths) ? paths : [];
+  const picked = use && [use.model, use.effort].every((v) => /^[\w.-]{1,120}$/.test(v)) ? use : null;
+  let input;
+  try {
+    if (!command) input = codexInput(text, files);
+    else if (command === 'compact' || command === 'review') {
+      if (files.length) return { ok: false, why: 'no_files' };
+      const words = String(text || '').trim();
+      if (command === 'compact' && words) return { ok: false, why: 'no_words' };
+      return await codexAppServer.runCommand(threadId, command, words && codexInput(words, [], true)[0].text);
+    } else {
+      const skill = ((await codexAppServer.listCommands(assertInsideAllowedRoots(cwd))) || []).find((c) => c.name === command && c.path);
+      if (!skill) return { ok: false, why: 'unlisted' };
+      input = codexInput(('$' + command + ' ' + text).trim(), files).concat({ type: 'skill', name: skill.name, path: skill.path });
+    }
+  } catch (err) { return { ok: false, why: err.message }; }
+  return codexAppServer.sendMessage(threadId, input, picked);
+});
+
+ipcMain.handle('codex:listThreads', async (event, cwd) => {
+  if (!codexAppServer || !textSettings.get().textViewTyping) return [];
+  try { return await codexAppServer.listThreads(assertInsideAllowedRoots(cwd)); } catch { return []; }
+});
+
+ipcMain.handle('codex:listCommands', async (event, cwd) => {
+  const on = textSettings.get();
+  if (!on.textView || !on.textViewTyping || !codexAppServer) return null;
+  try { return await codexAppServer.listCommands(assertInsideAllowedRoots(cwd)); } catch { return null; }
 });
 
 ipcMain.handle('codex:getThreadState', (event, threadId) => {
@@ -11055,6 +11227,7 @@ if (!gotLock) {
     seedAuthorizedProjectRoots(); // authorize pre-existing project roots BEFORE the renderer can persist new ones
     reconcileInterruptedHeadlessRuns();
     setTimeout(prunePastedImages, 60 * 1000).unref();
+    setTimeout(pruneTextViewImages, 60 * 1000).unref();
     await startPtyServer();
     startHookServer();
     createTray();

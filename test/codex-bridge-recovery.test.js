@@ -100,7 +100,7 @@ test('failed resume parks a retryable column and a wake-up retry uses the same t
       ctx.globalColumnId = 1;
     },
     persistSessions() { saved.push(CodexSpawn.codexColumnIntent(allColumns.get(1))); },
-    fitTerminal() {}, bindColumnBaseUrl() {}, setColumnActivity() {}, startCodexThreadState() {},
+    fitTerminal() {}, bindColumnBaseUrl() {}, setColumnActivity() {}, startCodexThreadState() {}, replaceProgram() {},
     wsSend: msg => sent.push(msg), gatedWsSend: msg => sent.push(msg),
     showCodexRetry(id, col) { col.codexRetryThreadId = col.codexThreadId || col.codexRetryThreadId; }
   };
