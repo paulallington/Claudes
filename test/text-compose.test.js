@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { readInput, frameMessage, holdsMessage, sendMessage } = require('../lib/text-compose');
+const { readInput, frameMessage, codexInput, holdsMessage, sendMessage } = require('../lib/text-compose');
 // Captured from Claude Code 2.1.358 through ConPTY on 28 December 2026.
 const SCREENS = require('./fixtures/claude-input-screens.json');
 
@@ -217,4 +217,18 @@ test('sending: stops without Enter when the chat, view or connection changes', a
   // Only the view was closed, after Enter: it still sees the message go.
   io = fake(['empty', 'hi', 'empty'], (did) => did.length === 2, () => false);
   assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: true });
+});
+
+test('Codex is given pictures as pictures, other files by name, and the words as they are', () => {
+  assert.deepStrictEqual(codexInput('look\r\nمرحبا\x1b', ['C:\\a b\\one.PNG', 'C:\\a b\\notes.txt']), [
+    { type: 'text', text: '"C:\\a b\\notes.txt" look\nمرحبا', text_elements: [] },
+    { type: 'localImage', path: 'C:\\a b\\one.PNG' },
+  ]);
+  assert.deepStrictEqual(codexInput(' ', ['C:\\one.png']), [{ type: 'localImage', path: 'C:\\one.png' }]);
+});
+
+test('Codex is held to the same limits: no commands, no odd file names, nothing too long', () => {
+  for (const text of ['/compact', ' \u200b!dir']) assert.throws(() => codexInput(text, []), /command/);
+  assert.throws(() => codexInput('hi', ['C:\\a"b.png']), /bad_path/);
+  assert.throws(() => codexInput('é'.repeat(100001), []), /too_long/);
 });

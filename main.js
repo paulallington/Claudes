@@ -75,6 +75,7 @@ const CodexWatchJobs = require('./lib/codex-watch-jobs');
 const CodexWatchLog = require('./lib/codex-watch-log');
 const CodexWatchTail = require('./lib/codex-watch-tail');
 const { CodexAppServerService, REMOTE_TOKEN_ENV_NAME } = require('./lib/codex-app-server');
+const { codexInput } = require('./lib/text-compose');
 const { createSpawnTicketStore } = require('./lib/codex-spawn-ticket');
 const { checkAttachmentPath, checkAttachmentOpenPath, checkAttachmentContainment } = require('./lib/attachment-file-guard');
 const FindingsStore = require('./lib/findings-store');
@@ -8858,6 +8859,16 @@ ipcMain.handle('codex:prepareThread', async (event, opts) => {
     diagLog('[codex-bridge] prepare failed:', err && err.message);
     return { ok: false, error: String(err && err.message || err) };
   }
+});
+
+// A message typed in the text view, for the Codex conversation that column is on.
+ipcMain.handle('codex:sendMessage', async (event, { threadId, text, paths } = {}) => {
+  const on = textSettings.get();
+  if (!on.textView || !on.textViewTyping) return { ok: false, why: 'off' };
+  if (!codexAppServer) return { ok: false, why: 'offline' };
+  let input;
+  try { input = codexInput(text, Array.isArray(paths) ? paths : []); } catch (err) { return { ok: false, why: err.message }; }
+  return codexAppServer.sendMessage(threadId, input);
 });
 
 ipcMain.handle('codex:getThreadState', (event, threadId) => {

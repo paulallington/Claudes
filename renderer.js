@@ -12776,6 +12776,7 @@ var TEXT_DRAFT_KEY = 'claudes.textDraft.';
 var waitingTextDrafts = []; // drafts put aside, each for its own chat (key) and column
 
 function textDraftKey(col) {
+  if (col.cmd === 'codex') return col.codexThreadId || '';
   return col.sessionId ? (col.profileId ? col.profileId + '.' : '') + col.sessionId : '';
 }
 
@@ -12842,8 +12843,24 @@ function redrawTextView(id) {
   showTextView(id, true);
 }
 
+// Codex has a server that takes a message for one conversation by its id, so nothing is typed into its
+// terminal and what's on screen there doesn't matter.
+async function sendToCodex(col, text, paths) {
+  function no(why) { return { ok: false, why: why }; }
+  if (col.activityState === 'exited') return no('exited');
+  if (!col.codexThreadId) return no(col.codexManaged ? 'starting' : 'not_connected');
+  var chat = col.codexThreadId;
+  var result = await window.electronAPI.codexSendMessage({ threadId: chat, text: text, paths: paths });
+  if (result.ok && col.textView && col.codexThreadId === chat) {
+    var input = window.TextCompose.codexInput(text, paths);
+    col.textView.sent(input[0].text || '', input.filter(function (i) { return i.path; }).map(function (i) { return i.path; }));
+  }
+  return result;
+}
+
 function createTextComposer(id, col) {
   var Compose = window.TextCompose;
+  var codex = col.cmd === 'codex';
   var draft = textDraftFor(id, col);
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
@@ -12885,9 +12902,11 @@ function createTextComposer(id, col) {
   }
 
   return window.TextComposer.create({
+    who: codex ? 'Codex' : 'Claude',
     draft: draft,
     changed: function () { if (col.textDraft === draft) textDraftFor(id, col); storeTextDraft(draft, draft.text); },
     send: async function (text, paths) {
+      if (codex) return sendToCodex(col, text, paths);
       function no(why) { return { ok: false, why: why }; }
       if (col.activityState === 'exited') return no('exited');
       if (!ws || ws.readyState !== WebSocket.OPEN) return no('offline');
@@ -12939,7 +12958,7 @@ function showTextView(id, on) {
     var codex = col.cmd === 'codex';
     col.textView = window.TextViewPanel.create({
       who: codex ? 'Codex' : 'Claude',
-      composer: textViewTyping && !codex ? createTextComposer(id, col) : null,
+      composer: textViewTyping ? createTextComposer(id, col) : null,
       source: function () { return String((codex ? col.codexThreadId : col.sessionId) || ''); },
       read: function (range) {
         if (codex) {

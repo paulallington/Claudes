@@ -70,3 +70,28 @@ test('anything typed into a column is noticed, and what its terminal says by its
   for (const data of ['x', '\r', '\x1b[A']) a.wsSend({ type: 'write', id: 1, data });
   assert.strictEqual(col.typedInto, 3);
 });
+
+test("a Codex column's words are kept under its Codex chat", () => {
+  const a = app();
+  const col = a.column(1, null, { cmd: 'codex' });
+  a.type(1, 'early');
+  col.codexThreadId = 'X';
+  a.textDraftFor(1, col);
+  assert.deepStrictEqual([...a.store], [['claudes.textDraft.X', 'early']]);
+});
+
+test('a Codex message goes to the chat the column is on, and nowhere without one', async () => {
+  const went = [];
+  const ctx = { window: { TextCompose: require('../lib/text-compose'), electronAPI: { codexSendMessage: async (m) => { went.push(m); return { ok: true }; } } } };
+  vm.runInNewContext(between('async function sendToCodex(', '\nfunction createTextComposer'), ctx);
+  const why = async (col) => (await ctx.sendToCodex(col, 'hi', [])).why;
+  assert.strictEqual(await why({ codexThreadId: 'X', activityState: 'exited' }), 'exited');
+  assert.strictEqual(await why({ codexManaged: true }), 'starting');
+  assert.strictEqual(await why({}), 'not_connected');
+  assert.strictEqual(went.length, 0);
+  const shown = [];
+  const result = await ctx.sendToCodex({ codexThreadId: 'X', textView: { sent: (...a) => shown.push(JSON.stringify(a)) } }, 'hi', ['C:\\p.png']);
+  assert.strictEqual(result.ok, true);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(went)), [{ threadId: 'X', text: 'hi', paths: ['C:\\p.png'] }]);
+  assert.deepStrictEqual(shown, ['["hi",["C:\\\\p.png"]]']);
+});

@@ -124,6 +124,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   hasCodex: () => ipcRenderer.invoke('config:hasCodex'),
   codexGetCatalog: () => ipcRenderer.invoke('codex:getCatalog'),
   codexPrepareThread: (opts) => ipcRenderer.invoke('codex:prepareThread', opts),
+  codexSendMessage: (o) => ipcRenderer.invoke('codex:sendMessage', o),
   codexGetThreadState: (threadId) => ipcRenderer.invoke('codex:getThreadState', threadId),
   onCodexThreadState: (cb) => ipcRenderer.on('codex:threadState', (_e, state) => cb(state)),
   onCodexBridgeLost: (cb) => {

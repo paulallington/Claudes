@@ -107,7 +107,7 @@ Not yet: `@` file suggestions, a `/` command list, recalling sent messages.
 
 ## Codex and following the newest words (fourth round, same day)
 
-- Codex columns have the switch too, for reading. Typing stays in Terminal: Codex's screen would need its own rules.
+- Codex columns have the switch too, for reading. Typing came later (see the end).
 - `lib/codex-transcript.js` turns a Codex rollout file into the same entries Claude's reader makes, so there is one panel.
   Command output and file contents are dropped before anything reaches the window. Codex compresses chats after about ten
   days; those are unpacked in memory (512 MB at most).
@@ -151,3 +151,13 @@ These fixes have not had an independent review.
 ## Before merging to master
 
 Independent review of the file reader, the two IPC handlers and the sending rules (Astra), and Ashley's verdict on the trial.
+
+## Typing in Codex columns (fifth round, same day)
+
+- Nothing is typed into Codex's terminal. Claudes already runs Codex's own server for these columns, and its `turn/start` takes a
+  message for one conversation by id, so the message can't land in another chat, and half-typed text in Terminal doesn't matter.
+- The message names only the chat and the words. Model, effort and permissions are whatever the chat has, including a change just
+  made in Terminal. Sent while Codex is working, it joins that work.
+- Pictures go as pictures; other files are named, in quotes, ahead of the words. `/` and `!` still need Terminal.
+- It refuses while Codex is waiting for an answer. Only an error from Codex counts as "not sent"; no answer is "check Terminal".
+- A column that isn't connected to its chat (direct fallback, or a trust question at the start) can't send, and says so.

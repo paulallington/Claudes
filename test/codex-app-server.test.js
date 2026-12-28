@@ -594,3 +594,24 @@ test('a compaction without a server timestamp still signals a new context baseli
   service.handleNotification({ method: 'thread/compacted', params: { threadId } });
   assert.equal(service.getThreadState(threadId).compactedAt, 12345);
 });
+
+test('a message goes to the conversation it names, and only an answer from Codex says it did not', async () => {
+  const id = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {} });
+  const input = [{ type: 'text', text: 'hi', text_elements: [] }];
+  const calls = [];
+  let answer = async () => ({});
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'offline' });
+  service.client = { request: (method, params) => { calls.push([method, params]); return answer(); } };
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: true });
+  // Nothing about the model, folder or permissions, so the conversation keeps its own.
+  assert.deepStrictEqual(calls, [['turn/start', { threadId: id, input }]]);
+  answer = async () => { throw Object.assign(new Error('thread not found'), { code: -32600 }); };
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'refused', detail: 'thread not found' });
+  answer = async () => { throw new Error('timed out'); };
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'unsure' });
+  service.handleNotification({ method: 'item/commandExecution/requestApproval', id: 1, params: { threadId: id } });
+  assert.deepStrictEqual(await service.sendMessage(id, input), { ok: false, why: 'waiting' });
+  assert.strictEqual(calls.length, 3);
+  await assert.rejects(service.sendMessage('nope', input));
+});
