@@ -229,7 +229,7 @@ test('a respawn waits for the old tree to go, in order, and never shows the old 
   ws.msg({ type: 'kill', id: 1 });
   ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
   ws.msg({ type: 'resize', id: 1, cols: 90, rows: 20 });
-  ws.msg({ type: 'create', id: 2, cmd: 'x', cwd: 'C:/repo' });
+  ws.msg({ type: 'create', id: 2, cmd: 'x', cwd: 'C:/other' });
   assert.equal(spawned.length, 2, 'another column is not held up');
   spawned[0].dataCbs.forEach((cb) => cb('old'));
   assert.equal(ws.sent.filter((m) => m.type === 'data').length, 0);
@@ -259,4 +259,46 @@ test('off Windows a kill is immediate and needs no taskkill', () => {
   ws.msg({ type: 'kill', id: 1 });
   assert.equal(spawned[0].kills, 1);
   assert.equal(taskkills.length, 0);
+});
+
+// The Run tab restarts under a new column id, and the old server must have let go of its port first.
+test('the same command in the same folder waits too, under any id, and its own messages wait with it', () => {
+  const { sandbox, spawned, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'npm', cwd: 'C:/repo' });
+  ws.msg({ type: 'kill', id: 1 });
+  ws.msg({ type: 'create', id: 2, cmd: 'npm', cwd: 'C:/repo' });
+  ws.msg({ type: 'resize', id: 2, cols: 90, rows: 20 });
+  ws.msg({ type: 'create', id: 3, cmd: 'npm', cwd: 'C:/other' });
+  ws.msg({ type: 'create', id: 4, cwd: 'C:/repo' });
+  assert.equal(spawned.length, 3, 'another folder, and a Claude chat, are not held up');
+  taskkills[0].done(null);
+  assert.equal(spawned.length, 4);
+  assert.deepEqual(spawned[3].resizes, [[90, 20]]);
+  ws.msg({ type: 'write', id: 2, data: 'x' });
+  assert.deepEqual(spawned[3].writes, ['x'], 'nothing waits once it is done');
+});
+
+test('one waiting message that throws does not lose the next', () => {
+  const { sandbox, spawned, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.msg({ type: 'kill', id: 1 });
+  ws.msg({ type: 'reattach', id: 1 });
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  const send = ws.send;
+  ws.send = (m) => { if (m.includes('reattach-failed')) throw new Error('closing'); send(m); };
+  taskkills[0].done(null);
+  assert.equal(spawned.length, 2);
+});
+
+test('a chat left behind by a closed window ends its tree when its time is up', () => {
+  const { sandbox, spawned, timers, taskkills } = loadSandbox({ platform: 'win32' });
+  const ws = connect(sandbox);
+  ws.msg({ type: 'create', id: 1, cmd: 'x', cwd: 'C:/repo' });
+  ws.emit('close');
+  timers.filter((t) => !t.cleared && t.ms > 60000).forEach((t) => t.fn());
+  assert.equal(taskkills.length, 1);
+  taskkills[0].done(null);
+  assert.equal(spawned[0].kills, 1);
 });

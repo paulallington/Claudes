@@ -102,11 +102,20 @@ breadcrumb('server-start', { pid: process.pid, port: parseInt(process.env.PTY_PO
 // the port. taskkill /T walks the tree from pid, so p.kill() has to wait until
 // it has finished: ending the process first leaves taskkill answering "process
 // not found", and every connector that ignores its input closing (Trello's
-// does) runs on for good. p.kill() then does the conpty/handle cleanup and
-// drives onExit. No-op tree-kill off Windows.
-// Messages for an id wait here while its old tree goes (about half a second),
-// so a respawn never overlaps the chat it replaces.
-const closingPtys = new Map(); // id -> functions to run, in order, once it's gone
+// does) runs on for good. p.kill() then covers a taskkill that failed or timed
+// out. No-op tree-kill off Windows.
+// Messages for an id wait while its old tree goes (about half a second), so a
+// respawn never overlaps the chat it replaces. So does a create of the same
+// command in the same folder: the Run tab restarts under a new id, and the old
+// server has to let go of its port first.
+const closingPtys = new Map(); // id -> { cmd, cwd, waiting: functions to run, in order, once it's gone }
+function closingFor(msg) {
+  const same = closingPtys.get(msg.id);
+  if (same || msg.type !== 'create' || !msg.cmd || ptys.has(msg.id)) return same;
+  for (const c of closingPtys.values()) {
+    if (c.cmd === msg.cmd && c.cwd === msg.cwd) { closingPtys.set(msg.id, c); return c; } // its later messages wait with it
+  }
+}
 function killPtyTree(id, p) {
   if (!p) return;
   const end = () => {
@@ -115,12 +124,14 @@ function killPtyTree(id, p) {
   if (process.platform !== 'win32' || !p.pid) { end(); return; }
   // The id may be respawned: nothing the old chat still prints belongs to it.
   if (p._dataDisposable) p._dataDisposable.dispose();
-  const waiting = [];
-  closingPtys.set(id, waiting);
+  const closing = { cmd: p._cmd, cwd: p._cwd, waiting: [] };
+  closingPtys.set(id, closing);
   const done = () => {
     end();
-    closingPtys.delete(id);
-    for (const run of waiting) run();
+    for (const [k, c] of closingPtys) if (c === closing) closingPtys.delete(k);
+    for (const run of closing.waiting) {
+      try { run(); } catch (err) { console.error('[pty-server] a message that waited for a kill failed:', err && err.message); }
+    }
   };
   try { execFile('taskkill', ['/PID', String(p.pid), '/T', '/F'], { timeout: 5000, windowsHide: true }, done); } catch { done(); }
 }
@@ -639,9 +650,9 @@ function handleConnection(ws, req) {
       return;
     }
 
-    const closing = msg && closingPtys.get(msg.id);
+    const closing = msg && closingFor(msg);
     if (closing) {
-      closing.push(() => { if (ws.readyState === 1 /* OPEN */) ws.emit('message', raw); });
+      closing.waiting.push(() => { if (ws.readyState === 1 /* OPEN */) ws.emit('message', raw); });
       return;
     }
 
@@ -660,7 +671,7 @@ function handleConnection(ws, req) {
         // Reject if global or per-connection caps would be exceeded. Without
         // these, an authenticated peer can fork-bomb the host by looping
         // 'create' messages.
-        if (ptys.size >= MAX_PTYS_GLOBAL || connectionPtys.size >= MAX_PTYS_PER_CONNECTION) {
+        if (ptys.size + closingPtys.size >= MAX_PTYS_GLOBAL || connectionPtys.size >= MAX_PTYS_PER_CONNECTION) {
           try { ws.send(JSON.stringify({ type: 'exit', id, exitCode: 1 })); } catch { /* ws closed */ }
           break;
         }
@@ -767,6 +778,8 @@ function handleConnection(ws, req) {
         ptys.set(id, p);
         ptyOwners.set(id, ws);
         p._createdAt = Date.now();
+        p._cmd = cmd;
+        p._cwd = cwd;
         breadcrumb('spawned', { id, pid: p.pid });
         p._prefilled = !!prefilled;
         attachPty(id, p);
