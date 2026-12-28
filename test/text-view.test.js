@@ -52,8 +52,14 @@ test('slash commands show as typed, compaction and interruptions as notes', () =
   assert.deepStrictEqual(t[0].segments.map((s) => s.type), ['reply', 'note', 'note']);
 });
 
+test('the tags Claude puts round a long paste are not shown', () => {
+  assert.strictEqual(turns(ask('<pasted_content id="e448">\nlong\n</pasted_content id="e448">'))[0].question.text, 'long');
+});
+
 test('an image on its own still counts as a question', () => {
   assert.strictEqual(turns(line({ type: 'user', message: { content: [{ type: 'image', source: {} }] } }))[0].question.text, '[Image]');
+  const pasted = turns(line({ type: 'user', message: { content: [{ type: 'text', text: '[Image #1] hm' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }, { type: 'image', source: { type: 'base64', media_type: 'image/svg+xml', data: 'AAAA' } }] } }))[0].question;
+  assert.deepStrictEqual(pasted.pictures, ['data:image/png;base64,AAAA']);
 });
 
 test('the same record twice appears once', () => {

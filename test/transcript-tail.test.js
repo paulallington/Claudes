@@ -73,6 +73,31 @@ test('reading on returns only new whole lines', async (t) => {
   assert.strictEqual((await readSince(p, 8, {})).content, 'three\n');
 });
 
+test('two long lines side by side can both be reached, from either direction', async (t) => {
+  const a = 'a'.repeat(900) + '\n';
+  const b = 'b'.repeat(900);
+  const p = file(t, a + b);
+  const opts = { maxBytes: 100, maxLineBytes: 1000 };
+  const first = await readTail(p, opts);
+  assert.strictEqual((await readTail(p, { ...opts, before: first.start })).content, a);
+  fs.appendFileSync(p, '\n');
+  assert.strictEqual((await readSince(p, first.end, opts)).content, b + '\n');
+});
+
+test('a file replaced by another, as long or longer, asks for a fresh start', async (t) => {
+  const p = file(t, 'one\ntwo\n');
+  const { end, mark } = await readTail(p, { withMark: true });
+  assert.strictEqual((await readSince(p, end, { mark })).reset, undefined);
+  fs.appendFileSync(p, 'three\n');
+  const more = await readSince(p, end, { mark, withMark: true });
+  assert.strictEqual(more.content, 'three\n');
+  assert.strictEqual((await readSince(p, more.end, { mark: more.mark })).reset, undefined);
+  for (const other of ['uno\ndos\ntres!\n', 'something much longer than before\nand more\n']) {
+    fs.writeFileSync(p, other);
+    assert.strictEqual((await readSince(p, more.end, { mark: more.mark })).reset, true);
+  }
+});
+
 test('a file that shrank asks for a fresh start', async (t) => {
   const p = file(t, 'one\n');
   assert.strictEqual((await readSince(p, 99, {})).reset, true);

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { readInput, frameMessage, showMentions, sendMessage } = require('../lib/text-compose');
+const { readInput, frameMessage, holdsMessage, sendMessage } = require('../lib/text-compose');
 // Captured from Claude Code 2.1.358 through ConPTY on 28 December 2026.
 const SCREENS = require('./fixtures/claude-input-screens.json');
 
@@ -61,6 +61,36 @@ test('vim normal mode is refused: a paste there is read as commands', () => {
   assert.strictEqual(readInput(s).kind, 'blocked');
 });
 
+test('an existing draft in one colour is not taken for the hint unless the footer is that grey too', () => {
+  const s = screen('cursor-home');
+  s.rows[s.cursorY].style = s.rows[s.cursorY].style.map(() => 'p7');
+  assert.deepStrictEqual(readInput(s), { kind: 'text', text: 'half typed', movable: true });
+});
+
+test('indentation survives a move', () => {
+  const s = screen('typed');
+  s.rows[s.cursorY] = { text: '❯     return value', style: Array(18).fill('d') };
+  assert.strictEqual(readInput(s).text, '    return value');
+});
+
+test('the box holds this message, or a stand-in for one with as many lines', () => {
+  const holds = (text, message) => holdsMessage({ kind: 'text', text }, message);
+  assert.ok(holds('wrapped at the\nedge of the box', 'wrapped at the edge of the box'));
+  assert.ok(holds('Hi 👋 café 👨 ok    tab', 'Hi 👋🏽 cafe\u0301 👨‍👩‍👧 ok\ttab'));
+  assert.ok(holds('[Pasted text #5 +4 lines]', '1\n2\n3\n4\n5'));
+  assert.ok(holds('[Pasted text #6 +1 line]', 'x'.repeat(900) + '\ny'));
+  assert.ok(holds('[Pasted text #1]', 'x'.repeat(1500)));
+  assert.ok(!holds('/', 'a / b'));
+  assert.ok(!holds('half', 'half of this message'));
+  assert.ok(!holds('[Pasted text #1 +3 lines]', '1\n2\n3\n4\n5'));
+  assert.ok(!holdsMessage({ kind: 'blocked' }, ''));
+});
+
+test('a message bigger than one terminal write is refused, counted in bytes', () => {
+  assert.throws(() => frameMessage('日'.repeat(90000), []), /too_long/);
+  assert.ok(frameMessage('日'.repeat(60000), []));
+});
+
 test('commands and shell lines are refused, ordinary text is not', () => {
   for (const t of ['/clear', '  /model', '!dir', '\n!dir']) assert.throws(() => frameMessage(t, []), /^Error: command$/, t);
   for (const t of ['hello', 'a / b', '& so', '# note']) assert.strictEqual(frameMessage(t, []), t);
@@ -88,45 +118,59 @@ test('a message that ends in a mention gets a space, so Enter sends it and does 
   assert.strictEqual(frameMessage('mail me@example.com', []), 'mail me@example.com');
 });
 
-test('a sent message is shown with file names, not paths', () => {
-  assert.strictEqual(showMentions('@"C:\\a b\\x.png" @"/tmp/y.png" What is this?'), '[x.png] [y.png] What is this?');
-  assert.strictEqual(showMentions('@"C:\\i\\image-f4c1a1a9-fe15-4aac-918b-95a00931d8ea.png" Hm'), '[Pasted image] Hm');
-  assert.strictEqual(showMentions('see @"C:\\x.png"'), 'see @"C:\\x.png"');
-});
-
-// A pretend terminal: `states` is what the box shows on each look, the last one repeating.
-function fake(states) {
+// A pretend terminal: `looks` is what the box shows each time it is read, the last one repeating.
+function fake(looks, stop) {
   const did = [];
   let i = 0;
-  return { did, read: () => { const s = states[Math.min(i++, states.length - 1)]; return typeof s === 'string' ? { kind: s } : s; }, paste: (t) => did.push('paste ' + t), enter: () => did.push('enter'), wait: async () => {} };
+  return {
+    did,
+    read: async () => { const s = looks[Math.min(i++, looks.length - 1)]; return s === 'empty' || s === 'blocked' ? { kind: s } : { kind: 'text', text: s }; },
+    paste: (t) => did.push('paste ' + t), enter: () => did.push('enter'), wait: async () => {},
+    still: () => !(stop && stop(did, i)),
+  };
 }
 
 test('sending: paste, see it arrive, then Enter, then see it leave', async () => {
-  const io = fake(['empty', 'empty', 'text', 'text', 'empty']);
+  const io = fake(['empty', 'empty', 'hi', 'hi', 'empty']);
   assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: true });
   assert.deepStrictEqual(io.did, ['paste hi', 'enter']);
 });
 
 test('sending: nothing is written unless the box is there and empty', async () => {
-  for (const kind of ['blocked', 'text']) {
-    const io = fake([{ kind, text: 'x' }]);
-    const r = await sendMessage(io, 'hi');
-    assert.strictEqual(r.ok, false);
-    assert.strictEqual(r.why, kind);
+  for (const [look, why] of [['blocked', 'blocked'], ['other', 'text']]) {
+    const io = fake([look]);
+    assert.strictEqual((await sendMessage(io, 'hi')).why, why);
     assert.deepStrictEqual(io.did, []);
   }
 });
 
-test('sending: Enter is never pressed unless the text is seen in the box', async () => {
-  for (const after of ['empty', 'blocked']) {
+test('sending: Enter is never pressed on anything but this message', async () => {
+  for (const after of ['empty', 'blocked', '/', 'something else']) {
     const io = fake(['empty', after]);
-    assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: false, why: 'not-landed' });
-    assert.deepStrictEqual(io.did, ['paste hi']);
+    assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: false, why: 'not-landed' }, after);
+    assert.deepStrictEqual(io.did, ['paste hi'], after);
   }
 });
 
 test('sending: text still in the box after Enter is reported, and Enter is pressed once', async () => {
-  const io = fake(['empty', 'text']);
+  const io = fake(['empty', 'hi']);
   assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: false, why: 'not-sent' });
   assert.deepStrictEqual(io.did, ['paste hi', 'enter']);
+});
+
+test('sending: only an empty box counts as sent; anything else is said to be unsure', async () => {
+  for (const after of ['blocked', 'half a redraw']) {
+    assert.deepStrictEqual(await sendMessage(fake(['empty', 'hi', after]), 'hi'), { ok: false, why: 'unsure' }, after);
+  }
+});
+
+test('sending: stops without Enter when the chat, view or connection changes', async () => {
+  let io = fake(['empty'], () => true);
+  assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: false, why: 'changed' });
+  assert.deepStrictEqual(io.did, []);
+  io = fake(['empty', 'hi'], (did) => did.length === 1);
+  assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: false, why: 'stopped' });
+  assert.deepStrictEqual(io.did, ['paste hi']);
+  io = fake(['empty', 'hi', 'empty'], (did) => did.length === 2);
+  assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: false, why: 'unsure' });
 });

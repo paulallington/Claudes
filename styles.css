@@ -9971,6 +9971,13 @@ html[data-text-view] .col-view-switch {
 .tv-tool { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, Menlo, 'DejaVu Sans Mono', monospace; font-size: 12px; }
 .tv-state { flex-shrink: 0; }
 .tv-failed .tv-state { color: var(--accent); }
+.tv-pictures { display: flex; flex-wrap: wrap; gap: 8px; }
+.tv-picture { min-height: 1px; max-width: 100%; }
+.text-view .tv-picture button { display: block; max-width: 100%; margin: 4px 0; padding: 0; border-radius: 8px; overflow: hidden; background: none; cursor: zoom-in; }
+.tv-picture img { display: block; max-width: 100%; max-height: 280px; }
+.tv-picture-full { margin: auto; padding: 0; border: 0; background: none; cursor: zoom-out; }
+.tv-picture-full img { display: block; max-width: 94vw; max-height: 92vh; border-radius: 8px; }
+.tv-picture-full::backdrop { background: rgb(0 0 0 / 0.75); }
 .tv-note { margin: 10px 0; font-size: 12px; color: var(--text-muted); }
 .tv-new { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; font-size: 12px; color: var(--accent); }
 .tv-new::before, .tv-new::after { content: ''; flex: 1; border-top: 1px solid currentColor; opacity: 0.5; }

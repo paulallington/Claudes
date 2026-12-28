@@ -45,7 +45,8 @@ const { planHeadroomWatchdog } = require('./lib/headroom-watchdog');
 const { columnTranscriptPath, resolveTranscriptPath, isUnderProjectsRoot } = require('./lib/voice-transcript-path');
 const { readTail, readSince } = require('./lib/transcript-tail');
 const { slimEntries } = require('./lib/text-view');
-const { pictureType } = require('./lib/picture-type');
+const { pictureType, picturePath } = require('./lib/picture-type');
+const { isReallyInside, isPlainFolder } = require('./lib/real-path');
 const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice-personality');
 const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
@@ -631,6 +632,9 @@ function scheduleWriteConfig(config) {
     }
   }, CONFIG_WRITE_DEBOUNCE_MS);
 }
+
+// The settings as they stand, including a change still waiting to be written.
+function currentConfig() { return pendingConfig || readConfig(); }
 
 function flushPendingConfig() {
   if (pendingConfigTimer) { clearTimeout(pendingConfigTimer); pendingConfigTimer = null; }
@@ -2113,6 +2117,12 @@ ipcMain.handle('config:saveProjects', (event, config) => {
   // A pop-out's copy of the project list may be older than the main window's.
   for (const [path, win] of popoutWindows) {
     if (!win.isDestroyed() && win.webContents === event.sender) config = fromPopout(pendingConfig || readConfig(), config, path);
+  }
+
+  // Only textView:set changes these two.
+  const now = currentConfig();
+  if (config && !now._recovered) {
+    for (const key of ['textView', 'textViewTyping']) { if (key in now) config[key] = now[key]; else delete config[key]; }
   }
 
   // The renderer doesn't manage sync state — those fields are written via
@@ -7048,14 +7058,45 @@ ipcMain.handle('handoff:readTranscript', async (event, args) => {
 ipcMain.handle('textView:read', async (event, args) => {
   const a = args || {};
   try {
-    if (readConfig().textView !== true) return { ok: false, error: 'off' };
+    if (currentConfig().textView !== true) return { ok: false, error: 'off' };
     const thePath = resolveColumnTranscriptPath(a);
     if (!thePath || !isUnderProjectsRoot(claudeRootFor(a.profileId), thePath)) return { ok: false, error: 'no_transcript' };
+    if (!await isReallyInside(thePath, path.join(claudeRootFor(a.profileId), 'projects'))) return { ok: false, error: 'no_transcript' };
     const offset = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
     const r = offset(a.after) !== null
-      ? await readSince(thePath, a.after)
-      : await readTail(thePath, offset(a.before) !== null ? { before: a.before } : {});
-    return { ok: true, entries: slimEntries(r.content), start: r.start, end: r.end, reset: !!r.reset };
+      ? await readSince(thePath, a.after, { withMark: true, mark: typeof a.mark === 'string' ? a.mark : '' })
+      : await readTail(thePath, offset(a.before) !== null ? { before: a.before } : { withMark: true });
+    return { ok: true, entries: slimEntries(r.content), start: r.start, end: r.end, mark: r.mark || '', reset: !!r.reset };
+  } catch (err) {
+    return { ok: false, error: String((err && err.code) || 'read_failed') };
+  }
+});
+
+// The two settings are kept here, not in each window's copy of the config: a pop-out with an old copy
+// can't turn typing back on, and every window hears about a change at once.
+ipcMain.handle('textView:set', (event, settings) => {
+  const cfg = Object.assign({}, currentConfig(), { textView: !!(settings && settings.textView), textViewTyping: !!(settings && settings.textViewTyping) });
+  if (cfg._recovered) return false; // read from a backup because the file was busy: don't save over the real one
+  scheduleWriteConfig(cfg);
+  for (const win of [mainWindow, ...popoutWindows.values()]) {
+    if (win && !win.isDestroyed()) win.webContents.send('textView:settings', { textView: cfg.textView, textViewTyping: cfg.textViewTyping });
+  }
+  return true;
+});
+
+// A picture somebody named in the conversation, to show in the text view. It's read as it is now, and
+// only if the file really is a picture on this computer.
+ipcMain.handle('textView:picture', async (event, args) => {
+  if (currentConfig().textView !== true) return { ok: false, error: 'off' };
+  const file = picturePath(args && args.path, args && typeof args.cwd === 'string' ? args.cwd : '');
+  if (!file) return { ok: false, error: 'not_a_picture' };
+  try {
+    const st = await fs.promises.stat(file);
+    if (!st.isFile() || st.size > 20 * 1024 * 1024) return { ok: false, error: 'not_a_picture' };
+    const bytes = await fs.promises.readFile(file);
+    const type = pictureType(bytes);
+    if (!type) return { ok: false, error: 'not_a_picture' };
+    return { ok: true, src: 'data:image/' + (type === 'jpg' ? 'jpeg' : type) + ';base64,' + bytes.toString('base64') };
   } catch (err) {
     return { ok: false, error: String((err && err.code) || 'read_failed') };
   }
@@ -7065,12 +7106,13 @@ ipcMain.handle('textView:read', async (event, args) => {
 // The renderer chooses neither the name nor the place, and only real pictures are written.
 const TEXT_VIEW_IMAGES_DIR = path.join(CONFIG_DIR, 'text-view-images');
 ipcMain.handle('textView:saveImage', async (event, bytes) => {
-  const cfg = readConfig();
+  const cfg = currentConfig();
   if (cfg.textView !== true || cfg.textViewTyping !== true) return { ok: false, error: 'off' };
   const ext = bytes instanceof Uint8Array && bytes.length <= 20 * 1024 * 1024 ? pictureType(bytes) : null;
   if (!ext) return { ok: false, error: 'not_a_picture' };
   try {
     await fs.promises.mkdir(TEXT_VIEW_IMAGES_DIR, { recursive: true });
+    if (!isPlainFolder(TEXT_VIEW_IMAGES_DIR)) return { ok: false, error: 'linked_folder' };
     const file = path.join(TEXT_VIEW_IMAGES_DIR, 'image-' + crypto.randomUUID() + '.' + ext);
     await fs.promises.writeFile(file, bytes, { flag: 'wx' });
     return { ok: true, path: file };
@@ -7081,6 +7123,7 @@ ipcMain.handle('textView:saveImage', async (event, bytes) => {
 
 // Claude reads a picture when the message is sent, so these are only kept as long as pasted ones.
 function pruneTextViewImages() {
+  if (!isPlainFolder(TEXT_VIEW_IMAGES_DIR)) return; // never tidy a folder that's really somewhere else
   let names;
   try { names = fs.readdirSync(TEXT_VIEW_IMAGES_DIR); } catch { return; }
   const cutoff = Date.now() - PASTED_KEEP_DAYS * 24 * 60 * 60 * 1000;

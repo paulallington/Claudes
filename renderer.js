@@ -3097,6 +3097,7 @@ function disposeColumnLocalOnly(id) {
 
   if (col.wrapResizeDisconnect) col.wrapResizeDisconnect();
   if (col.textView) col.textView.close();
+  if (col.textDraft) dropTextDrafts(id, col);
   releaseWebglForColumn(id);
   if (col.terminal) col.terminal.dispose();
   allColumns.delete(id);
@@ -6474,7 +6475,8 @@ function addColumn(args, targetRow, opts) {
       // xterm with both modes at defaults, but running Claude won't re-send
       // the init sequences — re-apply them here so the reattached terminal
       // matches what Claude expects.
-      terminal.write('\x1b[?25l\x1b[?1004h');
+      // Bracketed paste (\e[?2004h) is the same: without it a pasted line break is an Enter.
+      terminal.write('\x1b[?25l\x1b[?1004h' + (cmd ? '' : '\x1b[?2004h'));
       // Reattach rebinds a live pty (no respawn), but a LATER respawn of this column
       // reads col.hasMcp to keep MCP inlined under Headroom. The create path sets it;
       // reattach returns early, so populate it async here (non-blocking) too.
@@ -8162,6 +8164,7 @@ function removeColumn(id) {
 
   if (col.wrapResizeDisconnect) col.wrapResizeDisconnect();
   if (col.textView) col.textView.close();
+  if (col.textDraft) dropTextDrafts(id, col);
   releaseWebglForColumn(id);
   if (col.terminal) col.terminal.dispose();
   allColumns.delete(id);
@@ -12692,16 +12695,18 @@ function applyTextViewSetting(value, typing) {
 
 if (textViewToggle) {
   textViewToggle.addEventListener('change', function () {
-    config.textView = textViewToggle.checked;
-    saveConfig();
-    applyTextViewSetting(config.textView, config.textViewTyping);
+    window.electronAPI.setTextView({ textView: textViewToggle.checked, textViewTyping: textViewTyping });
   });
 }
 if (textViewTypingToggle) {
   textViewTypingToggle.addEventListener('change', function () {
-    config.textViewTyping = textViewTypingToggle.checked;
-    saveConfig();
-    applyTextViewSetting(config.textView, config.textViewTyping);
+    window.electronAPI.setTextView({ textView: textViewEnabled, textViewTyping: textViewTypingToggle.checked });
+  });
+}
+if (window.electronAPI && window.electronAPI.onTextViewSettings) {
+  window.electronAPI.onTextViewSettings(function (settings) {
+    if (config) Object.assign(config, settings);
+    applyTextViewSetting(settings.textView, settings.textViewTyping);
   });
 }
 
@@ -12726,53 +12731,120 @@ function createTextViewSwitch(id) {
   return group;
 }
 
-// The message box in the text view. What you've typed belongs to the column, so it survives switching
-// to Terminal; the words (not the files) are also kept per conversation, so they survive a restart.
+// The message box in the text view. What you've typed belongs to the conversation: it survives switching
+// to Terminal, waits if the column is moved to another chat, and the words (not the files) survive a restart.
 var TEXT_DRAFT_KEY = 'claudes.textDraft.';
+var waitingTextDrafts = new Map(); // session id -> a draft whose column is on another conversation now
+
+function storedTextDraft(sid) {
+  try { return localStorage.getItem(TEXT_DRAFT_KEY + sid) || ''; } catch (e) { return ''; }
+}
+
+function storeTextDraft(draft) {
+  if (!draft.sid) return;
+  try {
+    if (draft.text) localStorage.setItem(TEXT_DRAFT_KEY + draft.sid, draft.text);
+    else localStorage.removeItem(TEXT_DRAFT_KEY + draft.sid);
+  } catch (e) { /* kept in memory */ }
+}
+
+// The draft for the conversation a column is on now.
+function textDraftFor(id, col) {
+  var sid = col.sessionId || '';
+  var draft = col.textDraft;
+  if (draft && draft.sid === sid) return draft;
+  // An id comes or goes for a chat that has only just started, or never got going: still the same chat.
+  if (draft && (!sid || !draft.sid) && (draft.text || draft.files.length || draft.busy || draft.saving)) {
+    draft.sid = sid;
+    storeTextDraft(draft);
+    return draft;
+  }
+  if (draft && draft.sid) waitingTextDrafts.set(draft.sid, draft);
+  draft = waitingTextDrafts.get(sid) || window.TextComposer.newDraft(sid && storedTextDraft(sid));
+  waitingTextDrafts.delete(sid);
+  draft.sid = sid;
+  draft.columnId = id;
+  return (col.textDraft = draft);
+}
+
+function dropTextDrafts(id, col) {
+  if (col.textDraft) window.TextComposer.dispose(col.textDraft);
+  waitingTextDrafts.forEach(function (draft, sid) {
+    if (draft.columnId === id) { window.TextComposer.dispose(draft); waitingTextDrafts.delete(sid); }
+  });
+}
+
+function replaceTextViewIfMoved(id, col) {
+  var shown = col.textView && col.textView.draft;
+  if (!shown || textDraftFor(id, col) === shown) return false;
+  var focused = col.textView.el.contains(document.activeElement);
+  showTextView(id, false);
+  showTextView(id, true);
+  if (focused) col.textView.focus();
+  return true;
+}
 
 function createTextComposer(id, col) {
   var Compose = window.TextCompose;
-  if (!col.textDraft) {
-    col.textDraft = { text: '', files: [] };
-    try { col.textDraft.text = (col.sessionId && localStorage.getItem(TEXT_DRAFT_KEY + col.sessionId)) || ''; } catch (e) { /* starts empty */ }
-  }
-  function look() { return Compose.readInput(Compose.readScreen(col.terminal)); }
+  var draft = textDraftFor(id, col);
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function openTerminal() { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); }
+
+  // Output can be waiting in two places, the batcher and xterm's own queue. Looking at the screen
+  // before both are drawn could miss a permission prompt that has already arrived.
+  async function look() {
+    var terminal = col.terminal;
+    if (outputBatcher) outputBatcher.flush(id);
+    var drawn = await Promise.race([
+      new Promise(function (r) { terminal.write('', function () { r(true); }); }),
+      wait(1000).then(function () { return false; })
+    ]);
+    return !drawn || col.permissionAsked ? { kind: 'blocked' } : Compose.readInput(Compose.readScreen(terminal));
+  }
+
+  // True while everything is as it was at this moment: the same chat, connection and terminal, with Text
+  // still open. Opening Terminal stops a send, so Enter is never pressed while you're at the keyboard there.
+  function holdStill() {
+    var was = [col.sessionId, col.terminal, ws];
+    return function () {
+      return allColumns.get(id) === col && col.textDraft === draft && !!col.textView && textViewTyping && col.activityState !== 'exited' &&
+        (col.sessionId === was[0] || !was[0]) && col.terminal === was[1] && ws === was[2] && ws.readyState === WebSocket.OPEN;
+    };
+  }
+
   return window.TextComposer.create({
-    draft: col.textDraft,
-    changed: function () {
-      if (!col.sessionId) return;
-      try {
-        if (col.textDraft.text) localStorage.setItem(TEXT_DRAFT_KEY + col.sessionId, col.textDraft.text);
-        else localStorage.removeItem(TEXT_DRAFT_KEY + col.sessionId);
-      } catch (e) { /* kept in memory */ }
-    },
-    send: function (text, paths) {
-      function no(why) { return Promise.resolve({ ok: false, why: why }); }
+    draft: draft,
+    changed: function () { storeTextDraft(draft); },
+    send: async function (text, paths) {
+      function no(why) { return { ok: false, why: why }; }
+      if (replaceTextViewIfMoved(id, col)) return no('changed');
       if (col.activityState === 'exited') return no('exited');
       if (!ws || ws.readyState !== WebSocket.OPEN) return no('offline');
       // Without it a line break in the message would be an Enter.
       if (!col.terminal.modes.bracketedPasteMode) return no('blocked');
       var message;
       try { message = Compose.frameMessage(text, paths); } catch (e) { return no(e.message); }
-      return Compose.sendMessage({
+      var result = await Compose.sendMessage({
         read: look,
+        still: holdStill(),
         // Both go the way typing does, so the column's status and alerts follow.
         paste: function (t) { col.terminal.paste(t); },
         enter: function () { col.terminal.input('\r', true); },
         wait: wait
-      }, message).then(function (result) {
-        if (result.ok && col.textView) col.textView.sent(message);
-        return result;
-      });
+      }, message);
+      if (result.ok && col.textView) col.textView.sent(message);
+      return result;
     },
     moveTyped: async function (text) {
-      var now = look();
-      if (now.kind !== 'text' || now.text !== text) return false;
+      var still = holdStill();
+      var now = await look();
+      if (!still() || now.kind !== 'text' || now.text !== text) return false;
       col.terminal.input('\x05', true);   // to the end of the line, then clear it
       col.terminal.input('\x15', true);
-      for (var i = 0; i < 25; i++) { await wait(60); if (look().kind === 'empty') return true; }
+      for (var i = 0; i < 25; i++) {
+        await wait(60);
+        now = await look();
+        if (now.kind === 'empty') return true;
+      }
       return false;
     },
     pathFor: function (file) { return window.electronAPI.pathForFile(file); },
@@ -12781,7 +12853,7 @@ function createTextComposer(id, col) {
       if (!saved || !saved.ok) throw new Error((saved && saved.error) || 'failed');
       return saved.path;
     },
-    openTerminal: openTerminal
+    openTerminal: function () { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); }
   });
 }
 
@@ -12791,6 +12863,7 @@ function showTextView(id, on) {
   if (on) {
     col.textView = window.TextViewPanel.create({
       composer: textViewTyping ? createTextComposer(id, col) : null,
+      moved: function () { return replaceTextViewIfMoved(id, col); },
       source: function () { return String(col.sessionId || ''); },
       read: function (range) {
         return window.electronAPI.readTextView(Object.assign({
@@ -12798,6 +12871,7 @@ function showTextView(id, on) {
           sessionId: col.sessionId, profileId: col.profileId || null
         }, range));
       },
+      picture: function (path) { return window.electronAPI.readTextViewPicture({ path: path, cwd: col.cwd || col.projectKey }); },
       mark: function () { return Math.max(col.textLeftAt || 0, col.textSeenAt || 0) || null; },
       attended: function () { return lastFocusedColumnId === id && document.hasFocus(); },
       state: function () { return { permission: !!col.permissionAsked, working: col.activityState === 'working', exited: col.activityState === 'exited' }; },

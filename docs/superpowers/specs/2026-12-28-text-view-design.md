@@ -85,6 +85,26 @@ default and only offered while the text view is on.
 
 Not yet: `@` file suggestions, a `/` command list, recalling sent messages.
 
+### After Astra's review (20261228-1104-4a4dab, 19 findings)
+
+- Enter is pressed only when the box holds this exact message, or Claude's `[Pasted text #1 +3 lines]` for one
+  as long. Only an empty box counts as sent; anything else says it couldn't be confirmed and keeps the draft.
+- Before every look, output already received is drawn first (the batcher and xterm's queue).
+- One send per draft. It stops, without Enter, if the chat, the connection, the switch or the view changes.
+- A draft belongs to its conversation, not to the column or the open box.
+- Messages over 200,000 bytes are refused: pty-server drops a write over 256 KB without saying so.
+- The two settings are written only by `textView:set`, so a pop-out with an old copy can't turn typing on.
+- Transcripts and the picture folder are checked by where they really are, so a link can't lead outside.
+
+## Pictures (third round, same day)
+
+- Pictures you send show under your question, and pictures a reply names show under the paragraph naming
+  them. Click for full size. `lib/picture-refs.js` finds them; `textView:picture` reads them.
+- Only PNG, JPEG, GIF and WebP, by their bytes, up to 20 MB, on this computer. **Never a network path:**
+  looking at one makes Windows sign in to whoever's computer it names.
+- They're read as they are now, so an old message shows a changed file's new picture. A missing file says so
+  under a question and shows nothing in a reply. A picture the reply doesn't name isn't shown.
+
 ## Before merging to master
 
 Independent review of the file reader, the two IPC handlers and the sending rules (Astra), and Ashley's verdict on the trial.

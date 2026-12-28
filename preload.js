@@ -193,7 +193,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   peekColumn: (o) => ipcRenderer.invoke('voice:peekColumn', o),
   readColumnTranscript: (o) => ipcRenderer.invoke('handoff:readTranscript', o),
   readTextView: (o) => ipcRenderer.invoke('textView:read', o),
+  readTextViewPicture: (o) => ipcRenderer.invoke('textView:picture', o),
   saveTextViewImage: (bytes) => ipcRenderer.invoke('textView:saveImage', bytes),
+  setTextView: (settings) => ipcRenderer.invoke('textView:set', settings),
+  onTextViewSettings: (cb) => ipcRenderer.on('textView:settings', (_e, settings) => cb(settings)),
   // Where a dropped or picked file is on disk; '' for one that only exists on the clipboard.
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   synthesizeVoiceFreshFromColumn: (o) => ipcRenderer.invoke('voice:synthesizeFreshFromColumn', o),
