@@ -557,7 +557,7 @@ html[data-style="modern"] #codex-limits-mini:not(.hidden) + #plan-limits-mini {
 /* Settings and Usage tabs: sentence case, and Settings wraps instead of scrolling. */
 html[data-style="modern"] .settings-tabs {
   flex-wrap: wrap;
-  overflow-x: visible;
+  overflow: visible;
   padding: 4px 12px 0;
   row-gap: 0;
 }
