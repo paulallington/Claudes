@@ -14,7 +14,8 @@ const crypto = require('crypto');
 const { detectCrossings: detectPlanLimitCrossings } = require('./lib/plan-limit-thresholds');
 const { isValidHookToken } = require('./lib/hook-token');
 const { fromPopout } = require('./lib/project-groups');
-const { devHookPolicy, repointClaudesHooks, hooksPointAtPort } = require('./lib/dev-hook-policy');
+const { devHookPolicy, hasClaudesCommand } = require('./lib/dev-hook-policy');
+const { createHookSettings } = require('./lib/hook-settings');
 const { nextPollDelay } = require('./lib/poll-backoff');
 const { isRelevantRootEvent } = require('./lib/fs-watch-filter');
 const { sanitizeRendererLag, formatMainLag, formatRendererLag, MAIN_LAG_RESOLUTION_MS } = require('./lib/perf-line');
@@ -52,6 +53,7 @@ const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice
 const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
 const { tagBackgroundEvent } = require('./lib/voice-background');
+const { createHeadlessCheck } = require('./lib/outside-headless');
 const { projectIsQuiet } = require('./lib/voice-projects');
 const { resolveProjectMcpSpawn, matchesProjectScope } = require('./lib/mcp-project');
 const { parseMcpListOutput, buildMcpAllowlist, mergeSettingsKey, isConnectorName, connectorLabels, cleanConnectorLabel } = require('./lib/mcp-connectors');
@@ -5767,6 +5769,12 @@ let hookServerHeartbeat = null;     // periodic liveness-check interval
 const HOOK_SERVER_RESTART_DELAY_MS = 2000;
 const HOOK_SERVER_HEARTBEAT_MS = 15000;
 
+// Every Claude folder there is: the main one and each profile's.
+const startedElsewhere = createHeadlessCheck(() => {
+  const ids = [PRIMARY_ID, ...(readProfiles().profiles || []).map((p) => p && p.id).filter(Boolean)];
+  return [...new Set(ids.map((id) => claudeRootFor(id)))];
+});
+
 function handleHookRequest(req, res) {
   // DNS-rebinding mitigation: only accept Host headers that name the loopback
   // address with the right port. A browser tab that has a DNS name resolving
@@ -5814,7 +5822,7 @@ function handleHookRequest(req, res) {
       if (aborted) return;
       try {
         const event = JSON.parse(body);
-        tagBackgroundEvent(event, backgroundSessionIds);
+        tagBackgroundEvent(event, backgroundSessionIds, startedElsewhere);
         incrPerfHook();
         mainWindow?.webContents.send('hook:event', event);
         // Also broadcast to every window (incl. popouts) on a dedicated channel
@@ -5926,26 +5934,22 @@ function bindHookServer(port) {
   });
 }
 
-function syncHookPortInSettings(port, token) {
-  const file = path.join(os.homedir(), '.claude', 'settings.json');
-  if (!fs.existsSync(file)) return;  // no settings = nothing to sync
-  let data;
-  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch { return; }  // malformed — leave alone
-  if (!data || !data.hooks) return;
-  const wanted = buildHookCommand(port, token);
-  // Strips Claudes groups from unsubscribed events (e.g. PostToolUse), heals
-  // legacy sentinel matchers, and re-points every Claudes command at `wanted`.
-  const { changed, migrated, removedLegacy } = repointClaudesHooks(data, wanted, {
-    isClaudesHookGroup,
-    removedEvents: REMOVED_HOOK_EVENTS,
-    toolNameMatcherEvents: TOOL_NAME_MATCHER_EVENTS,
-    sentinel: CLAUDES_HOOK_SENTINEL
-  });
-  if (changed > 0 || migrated > 0 || removedLegacy > 0) {
-    fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
-    diagLog('[hook-server] sync: re-pointed', changed, 'hook(s); migrated', migrated, 'legacy matchers; removed', removedLegacy, 'unused-event hook(s); port', port);
-  }
+// Every subscription profile has a settings.json of its own, with our hooks in it. Each is changed by itself
+// (lib/hook-settings.js), and a profile that couldn't be written is put right at the next start.
+function hookHomes() {
+  return [{ name: 'Primary', file: path.join(os.homedir(), '.claude', 'settings.json') }]
+    .concat(readProfiles().profiles.filter((p) => p.configDir).map((p) => ({ name: p.name, file: path.join(p.configDir, 'settings.json') })));
+}
+let _hookSettings = null;
+function hookSettings() {
+  return _hookSettings || (_hookSettings = createHookSettings({
+    homes: hookHomes, events: HOOK_EVENTS, removedEvents: REMOVED_HOOK_EVENTS, sentinel: CLAUDES_HOOK_SENTINEL,
+    log: (line) => diagLog('[hook-server]', line)
+  }));
+}
+function syncHookPortInSettings(port) {
+  const { failed } = hookSettings().sync(buildHookCommand(port));
+  if (failed.length) notifyMirrorFailed('settings.json', failed);
 }
 
 // Dev build + CLAUDES_DEV_HOOKS=1: the dev instance took over the installed
@@ -5955,23 +5959,14 @@ let _installedHooksRestored = false;
 function restoreInstalledHooksOnQuit() {
   if (_installedHooksRestored || !HOOK_POLICY.restoreOnQuit) return;
   try {
-    // Only reclaim hooks this instance still owns (another dev instance or a
-    // manual reconnect may have re-pointed them since).
-    let cur = null;
-    try { cur = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')); } catch {}
-    if (!hooksPointAtPort(cur, lastBoundHookPort, isClaudesHookGroup)) {
-      diagLog('[hook-server] dev quit: settings.json hooks no longer point at this instance (port', lastBoundHookPort + '); not restoring');
-      return;
-    }
+    // Only where a profile's hooks still point at this instance: another dev instance or a manual
+    // reconnect may have re-pointed them since.
     let token;
     try { token = fs.readFileSync(path.join(CONFIG_DIR, 'hook-token'), 'utf8').trim(); } catch { token = ''; }
-    if (!isValidHookToken(token)) {
-      diagLog('[hook-server] dev quit: no valid packaged hook-token file; leaving ~/.claude/settings.json hooks alone');
-      return;
-    }
-    _installedHooksRestored = true; // latch only once the checks passed, so skipped calls stay retryable
-    syncHookPortInSettings(PACKAGED_HOOK_PORT, token);
-    diagLog('[hook-server] dev quit: restored hooks to the packaged instance (port', PACKAGED_HOOK_PORT + ')');
+    const fallback = isValidHookToken(token) ? buildHookCommand(PACKAGED_HOOK_PORT, token) : '';
+    const { restored, failed } = hookSettings().handBack(lastBoundHookPort, hookServerListenPort, fallback);
+    if (!failed.length) _installedHooksRestored = true; // a profile that failed can be tried again by the next backstop
+    diagLog('[hook-server] dev quit: hooks handed back in', restored, 'profile(s)');
   } catch (err) {
     diagLog('[hook-server] dev quit: hook restore failed:', err && err.message);
   }
@@ -6001,36 +5996,22 @@ ipcMain.handle('hooks:getPort', () => hookServerPort);
 const HOOK_EVENTS = [
   'PreToolUse', 'UserPromptSubmit',
   'Stop', 'SubagentStop', 'Notification',
-  'SessionStart', 'SessionEnd', 'PreCompact'
+  'SessionStart', 'SessionEnd'
 ];
-const REMOVED_HOOK_EVENTS = ['PostToolUse'];
+// PreCompact must stay out: nothing here uses it, and after a compaction Claude Code prints the whole
+// command of each one that ran in the chat, access token and all.
+const REMOVED_HOOK_EVENTS = ['PostToolUse', 'PreCompact'];
 
 // Legacy sentinel matcher we *used* to write into `matcher` to identify our
-// own hook entries. Problem: Claude Code treats `matcher` as a tool-name
-// regex for PreToolUse/PostToolUse, so the sentinel value never matched any
-// real tool and our hooks never fired. New entries omit `matcher` (or set it
-// to a permissive wildcard for tool-use events). The sentinel is still
-// recognised for back-compat detection and migration.
+// own hook entries. Problem: Claude Code filters on `matcher`: the tool name for
+// PreToolUse/PostToolUse, and the kind of event for SessionStart, SessionEnd,
+// Notification, SubagentStop and PreCompact. The sentinel matched none of them,
+// so those hooks never fired. New entries have no `matcher` at all. The sentinel
+// is still recognised, so older entries are found and put right.
 const CLAUDES_HOOK_SENTINEL = '__claudes_inspector__';
 
-// Events whose `matcher` field is a regex matched against the tool name.
-// Empty/wildcard means "fire for every tool". For these we want no matcher.
-const TOOL_NAME_MATCHER_EVENTS = new Set(['PreToolUse', 'PostToolUse']);
-
-// Does this hook group belong to Claudes? Identifies via command URL pattern
-// (resilient to matcher changes and per-launch token rotation) or the legacy
-// sentinel matcher.
-function isClaudesHookGroup(g) {
-  if (!g) return false;
-  if (g.matcher === CLAUDES_HOOK_SENTINEL) return true;
-  if (!Array.isArray(g.hooks)) return false;
-  return g.hooks.some((h) =>
-    h && h.type === 'command' &&
-    typeof h.command === 'string' &&
-    /127\.0\.0\.1:\d+\/hook/.test(h.command) &&
-    /X-Auth-Token:/i.test(h.command)
-  );
-}
+// Is there a command of ours in this group? Other people's can be beside it (lib/dev-hook-policy.js).
+const isClaudesHookGroup = (g) => hasClaudesCommand(g, CLAUDES_HOOK_SENTINEL);
 
 function buildHookCommand(port, token) {
   if (token === undefined) token = HOOK_AUTH_TOKEN;
@@ -6061,10 +6042,6 @@ function readClaudeSettings() {
     if (err && err.code === 'ENOENT') return { file, data: {} };
     throw err;
   }
-}
-
-function writeClaudeSettings(file, data) {
-  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
 }
 
 // "Configured" means EVERY event in HOOK_EVENTS has the Claudes sentinel.
@@ -6107,56 +6084,16 @@ ipcMain.handle('hooks:status', () => {
 ipcMain.handle('hooks:configure', () => {
   if (!HOOK_POLICY.allowWrite) return { ok: false, error: DEV_HOOKS_REFUSAL };
   try {
-    const { file, data } = readClaudeSettings();
-    // Backup the current file (always — even if data was empty, mark the moment).
-    try {
-      const backupPath = file + '.claudes-bak.' + Date.now();
-      const exists = fs.existsSync(file);
-      if (exists) fs.copyFileSync(file, backupPath);
-    } catch { /* backup is best-effort */ }
-
-    if (!data.hooks) data.hooks = {};
-    const command = buildHookCommand(hookServerListenPort);
-    let added = 0;
-    let migrated = 0;
-    let removed = 0;
-    // Strip any Claudes-owned groups for events we no longer subscribe to.
-    // Saves a curl fork per matching tool call on busy turns.
-    for (const ev of REMOVED_HOOK_EVENTS) {
-      const groups = data.hooks[ev];
-      if (!Array.isArray(groups)) continue;
-      const kept = groups.filter((g) => {
-        if (isClaudesHookGroup(g)) { removed++; return false; }
-        return true;
-      });
-      if (kept.length) data.hooks[ev] = kept; else delete data.hooks[ev];
-    }
-    for (const ev of HOOK_EVENTS) {
-      if (!Array.isArray(data.hooks[ev])) data.hooks[ev] = [];
-      // Migrate any legacy Claudes groups: for tool-use events, the sentinel
-      // value sat in `matcher` and prevented the hook from firing (matcher is
-      // a tool-name regex there). Strip it; leave label-style sentinels alone
-      // for events where matcher is informational.
-      for (const g of data.hooks[ev]) {
-        if (g && g.matcher === CLAUDES_HOOK_SENTINEL && TOOL_NAME_MATCHER_EVENTS.has(ev)) {
-          delete g.matcher;
-          migrated++;
-        }
-      }
-      if (data.hooks[ev].some(isClaudesHookGroup)) continue;
-      const group = { hooks: [{ type: 'command', command }] };
-      // For non-tool-use events Claude Code uses `matcher` as a label or
-      // event-subtype filter; including a recognisable string is harmless and
-      // helps users grep settings.json. Skip it for tool-use events so we
-      // actually match every tool.
-      if (!TOOL_NAME_MATCHER_EVENTS.has(ev)) group.matcher = CLAUDES_HOOK_SENTINEL;
-      data.hooks[ev].push(group);
-      added++;
-    }
-    writeClaudeSettings(file, data);
-    const mirror = mirrorToProfiles('settings.json');
-    if (!mirror.ok) notifyMirrorFailed('settings.json', mirror.failed);
-    return { ok: true, added, migrated, removed, port: hookServerListenPort };
+    // Back up each file first. Best effort.
+    const stamp = Date.now();
+    hookHomes().forEach(({ file }) => {
+      try { if (fs.existsSync(file)) fs.copyFileSync(file, file + '.claudes-bak.' + stamp); } catch { /* best effort */ }
+    });
+    // Where we're really listening, which isn't the usual port if something else had it.
+    const port = hookServerPort || hookServerListenPort;
+    const { added, migrated, removed, failed } = hookSettings().connect(buildHookCommand(port));
+    if (failed.length) notifyMirrorFailed('settings.json', failed);
+    return { ok: true, added, migrated, removed, port };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err) };
   }
@@ -6165,24 +6102,8 @@ ipcMain.handle('hooks:configure', () => {
 ipcMain.handle('hooks:disconnect', () => {
   if (!HOOK_POLICY.allowWrite) return { ok: false, error: DEV_HOOKS_REFUSAL };
   try {
-    const { file, data } = readClaudeSettings();
-    if (!data || !data.hooks) return { ok: true, removed: 0 };
-    let removed = 0;
-    for (const ev of HOOK_EVENTS) {
-      const groups = data.hooks[ev];
-      if (!Array.isArray(groups)) continue;
-      const filtered = groups.filter((g) => {
-        if (isClaudesHookGroup(g)) { removed++; return false; }
-        return true;
-      });
-      data.hooks[ev] = filtered;
-      // Drop the array entirely if it became empty (keeps settings.json tidy).
-      if (data.hooks[ev].length === 0) delete data.hooks[ev];
-    }
-    if (Object.keys(data.hooks).length === 0) delete data.hooks;
-    writeClaudeSettings(file, data);
-    const mirror = mirrorToProfiles('settings.json');
-    if (!mirror.ok) notifyMirrorFailed('settings.json', mirror.failed);
+    const { removed, failed } = hookSettings().disconnect();
+    if (failed.length) notifyMirrorFailed('settings.json', failed);
     return { ok: true, removed };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err) };

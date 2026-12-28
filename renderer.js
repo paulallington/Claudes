@@ -3589,9 +3589,17 @@ function openAutomationPageById(automationId, opts) {
     if (index < 0) return fail();
     var project = config.projects[index];
     var state = projectStates.get(stateKey(project.path, project.activeWorkspaceId == null ? null : project.activeWorkspaceId));
-    if (opts && opts.onlyIfOpen && (project.poppedOut || !state || !(state.columns.size || state.suppressAutoSpawn))) {
-      showToast('This automation is in ' + project.name + '. Open that project here to see it.');
+    if (opts && opts.openProject && project.poppedOut) {
+      showToast('This automation is in ' + project.name + ', which is open in its own window. Bring it back here to see it.');
       return false;
+    }
+    if (opts && opts.openProject && !(state && (state.columns.size || state.suppressAutoSpawn))) {
+      // 'spawn' puts the saved chats back and adds none of its own. Showing the page over a project that was never restored
+      // would leave it looking empty, and the next chat opened there would be saved in place of them.
+      Promise.resolve(setActiveProject(index, false, 'spawn')).then(function () {
+        var now = projectStates.get(stateKey(project.path, project.activeWorkspaceId == null ? null : project.activeWorkspaceId));
+        if (now && now.columns.size === 0) showProjectEmptyHint(now);
+      }).catch(function () {});
     }
     return openAutomationPage(index, automationId, opts);
   }).catch(fail);
@@ -8963,8 +8971,8 @@ function openChatById(chatId) {
 }
 
 if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOpenChat(openChatById);
-// The same for --open-automation=<id>. It only opens the page, and never a project that would start chats.
-if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id, at) { openAutomationPageById(id, Object.assign({}, at, { onlyIfOpen: true })); });
+// The same for --open-automation=<id>. A project that isn't open yet is opened with its saved chats, and no new one is started.
+if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id, at) { openAutomationPageById(id, Object.assign({}, at, { openProject: true })); });
 
 // Asked for from outside with --new-chat=<id> (see lib/new-chat.js): a new Claude chat in that project,
 // started as the Spawn button would, with the message typed in, and sent only if the request may.
@@ -13922,11 +13930,10 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
     }
     // Genuine column hook (not a dropped automation): record receipt so the
     // stale-hook sweep knows live hooks ARE reaching this column.
-    if (col) {
-      col.lastHookAt = Date.now(); col.hookEverSeen = true;
-      // For the text view's footer: any later event means the prompt has been answered.
-      col.permissionAsked = evtName === 'Notification' && (event.notification_type || event.matcher) === 'permission_prompt';
-    }
+    // An alert from another terminal in the same folder says nothing about this one.
+    if (col && (evtName !== 'Notification' || sidMatchesColumn)) { col.lastHookAt = Date.now(); col.hookEverSeen = true; }
+    // For the text view's footer: any later event of this column's own means the prompt has been answered.
+    if (col && sidMatchesColumn) col.permissionAsked = evtName === 'Notification' && (event.notification_type || event.matcher) === 'permission_prompt';
     // SendUserFile: the terminal only prints `[image] <path> (41.4KB)` for
     // these, so surface the real files in the attachment strip. A no-op
     // (same array reference back) for every other event/tool. Wrapped —
@@ -13992,7 +13999,9 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       }
     }
     // Claude Code sends the Notification subtype as notification_type.
-    var notifType = event.notification_type || event.matcher || '';
+    // One from a session that isn't this column's own (a terminal outside Claudes, in the same folder) isn't about it.
+    // The column has always had its session id by then: from the launch, or from the first prompt.
+    var notifType = sidMatchesColumn ? event.notification_type || event.matcher || '' : '';
     if (notifType === 'idle_prompt' || notifType === 'permission_prompt') {
       // Only end a working spell: never clear an attention state already set.
       if (col && col.activityState === 'working') setColumnActivity(colId, 'waiting');
@@ -14020,10 +14029,10 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       }, 250);
       clawdPostToolPending.set(colId, { timer: pendingTimer });
     }
-    else if (evtName === 'Stop' || evtName === 'SubagentStop') {
-      // Only the primary-session Stop ends a turn for the widget. A
-      // subagent's SubagentStop firing while the parent is still working
-      // would otherwise briefly flip Clawd to idle.
+    else if (evtName === 'Stop') {
+      // Only the primary session's Stop ends a turn for the widget. A
+      // SubagentStop carries the parent's session id, so it can't be told
+      // apart that way, and the parent is still working when it comes.
       if (sidMatchesColumn) animId = 'idle';
     }
     else if (evtName === 'Notification') {
@@ -14031,7 +14040,8 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       else if (notifType === 'idle_prompt') animId = 'idle';
     }
     else if (evtName === 'SessionEnd') {
-      if (sidMatchesColumn) animId = 'disconnected';
+      // /clear and /resume end one session to begin another, so the chat hasn't gone anywhere.
+      if (sidMatchesColumn && event.reason !== 'clear' && event.reason !== 'resume') animId = 'disconnected';
     }
     if (window.Clawd && window.Clawd.logHookEvent) {
       window.Clawd.logHookEvent({
@@ -14597,8 +14607,8 @@ if (window.electronAPI && window.electronAPI.onVoiceHookEvent) {
     var eligible = false;
     switch (voiceSettings.mode) {
       case 'all': eligible = (evtName === 'Stop' && sidMatchesColumn); break;
-      case 'notify': eligible = (evtName === 'Notification'); break;
-      case 'active+notify': eligible = (evtName === 'Stop' && sidMatchesColumn && isActive) || evtName === 'Notification'; break;
+      case 'notify': eligible = (evtName === 'Notification' && sidMatchesColumn); break;
+      case 'active+notify': eligible = (evtName === 'Stop' && sidMatchesColumn && isActive) || (evtName === 'Notification' && sidMatchesColumn); break;
       case 'active':
       default: eligible = (evtName === 'Stop' && sidMatchesColumn && isActive); break;
     }
