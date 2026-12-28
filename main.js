@@ -587,6 +587,8 @@ const CONFIG_WRITE_DEBOUNCE_MS = 400;
 let pendingConfig = null;
 let pendingConfigTimer = null;
 
+const textSettings = require('./lib/text-settings').createTextSettings({ read: readConfig, write: writeConfig });
+
 // voice + terminal are written immediately by their own IPC handlers; the renderer's
 // projects config holds a stale copy, so a debounced projects/layout save would clobber
 // them. Re-read the authoritative on-disk values just before persisting.
@@ -610,7 +612,7 @@ function preserveManagedSettings(cfg) {
       }
     }
   } catch (e) {}
-  return cfg;
+  return textSettings.applyTo(cfg);
 }
 
 function scheduleWriteConfig(config) {
@@ -633,9 +635,6 @@ function scheduleWriteConfig(config) {
     }
   }, CONFIG_WRITE_DEBOUNCE_MS);
 }
-
-// The settings as they stand, including a change still waiting to be written.
-function currentConfig() { return pendingConfig || readConfig(); }
 
 function flushPendingConfig() {
   if (pendingConfigTimer) { clearTimeout(pendingConfigTimer); pendingConfigTimer = null; }
@@ -2059,6 +2058,7 @@ function debounceFindingsStickyBounds(win) {
 }
 
 function broadcastConfigUpdated(config) {
+  textSettings.applyTo(config);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('config:updated', config);
   }
@@ -2090,7 +2090,7 @@ ipcMain.handle('config:getProjects', () => {
   // round-trip: config:saveProjects -> scheduleWriteConfig -> preserveManagedSettings
   // re-reads the authoritative `voice` from disk before writing, so the keyless
   // object the renderer sends back never clobbers the stored key.
-  const cfg = readConfig();
+  const cfg = textSettings.applyTo(readConfig());
   return (cfg && cfg.voice)
     ? Object.assign({}, cfg, { voice: redactVoiceSettings(cfg.voice) })
     : cfg;
@@ -2118,12 +2118,6 @@ ipcMain.handle('config:saveProjects', (event, config) => {
   // A pop-out's copy of the project list may be older than the main window's.
   for (const [path, win] of popoutWindows) {
     if (!win.isDestroyed() && win.webContents === event.sender) config = fromPopout(pendingConfig || readConfig(), config, path);
-  }
-
-  // Only textView:set changes these two.
-  const now = currentConfig();
-  if (config && !now._recovered) {
-    for (const key of ['textView', 'textViewTyping']) { if (key in now) config[key] = now[key]; else delete config[key]; }
   }
 
   // The renderer doesn't manage sync state — those fields are written via
@@ -7059,7 +7053,7 @@ ipcMain.handle('handoff:readTranscript', async (event, args) => {
 ipcMain.handle('textView:read', async (event, args) => {
   const a = args || {};
   try {
-    if (currentConfig().textView !== true) return { ok: false, error: 'off' };
+    if (!textSettings.get().textView) return { ok: false, error: 'off' };
     const codex = a.codexThreadId !== undefined;
     const root = codex ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions') : path.join(claudeRootFor(a.profileId), 'projects');
     const thePath = codex ? await codexTranscriptPath(root, a.codexThreadId) : resolveColumnTranscriptPath(a);
@@ -7077,14 +7071,12 @@ ipcMain.handle('textView:read', async (event, args) => {
   }
 });
 
-// The two settings are kept here, not in each window's copy of the config: a pop-out with an old copy
-// can't turn typing back on, and every window hears about a change at once.
-ipcMain.handle('textView:set', (event, settings) => {
-  const cfg = Object.assign({}, currentConfig(), { textView: !!(settings && settings.textView), textViewTyping: !!(settings && settings.textViewTyping) });
-  if (cfg._recovered) return false; // read from a backup because the file was busy: don't save over the real one
-  scheduleWriteConfig(cfg);
+// Either of the text view's switches (lib/text-settings.js). Every window hears about it at once.
+ipcMain.handle('textView:set', (event, change) => {
+  const now = textSettings.set(change && change.key, !!(change && change.on));
+  if (!now) return false;
   for (const win of [mainWindow, ...popoutWindows.values()]) {
-    if (win && !win.isDestroyed()) win.webContents.send('textView:settings', { textView: cfg.textView, textViewTyping: cfg.textViewTyping });
+    if (win && !win.isDestroyed()) win.webContents.send('textView:settings', now);
   }
   return true;
 });
@@ -7092,7 +7084,7 @@ ipcMain.handle('textView:set', (event, settings) => {
 // A picture somebody named in the conversation, to show in the text view. It's read as it is now, and
 // only if the file really is a picture on this computer.
 ipcMain.handle('textView:picture', async (event, args) => {
-  if (currentConfig().textView !== true) return { ok: false, error: 'off' };
+  if (!textSettings.get().textView) return { ok: false, error: 'off' };
   const file = picturePath(args && args.path, args && typeof args.cwd === 'string' ? args.cwd : '');
   if (!file) return { ok: false, error: 'not_a_picture' };
   try {
@@ -7111,8 +7103,8 @@ ipcMain.handle('textView:picture', async (event, args) => {
 // The renderer chooses neither the name nor the place, and only real pictures are written.
 const TEXT_VIEW_IMAGES_DIR = path.join(CONFIG_DIR, 'text-view-images');
 ipcMain.handle('textView:saveImage', async (event, bytes) => {
-  const cfg = currentConfig();
-  if (cfg.textView !== true || cfg.textViewTyping !== true) return { ok: false, error: 'off' };
+  const on = textSettings.get();
+  if (!on.textView || !on.textViewTyping) return { ok: false, error: 'off' };
   const ext = bytes instanceof Uint8Array && bytes.length <= 20 * 1024 * 1024 ? pictureType(bytes) : null;
   if (!ext) return { ok: false, error: 'not_a_picture' };
   try {

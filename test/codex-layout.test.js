@@ -18,7 +18,7 @@ const loadSavedChats = (() => {
 test('a queued project save preserves newer layout changes and deletions by project path', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const layouts = [{ name: 'pair', layout: { rows: [{ columns: [{ kind: 'codex', codexThreadId: threadId }] }] } }];
-  const ctx = { readConfig: () => ({ projects: [{ path: 'a', layouts }, { path: 'b', layouts: [] }] }) };
+  const ctx = { textSettings: { applyTo: (c) => c }, readConfig: () => ({ projects: [{ path: 'a', layouts }, { path: 'b', layouts: [] }] }) };
   vm.runInNewContext(main.slice(main.indexOf('function preserveManagedSettings('),
     main.indexOf('function scheduleWriteConfig(')), ctx);
   const result = ctx.preserveManagedSettings({ projects: [

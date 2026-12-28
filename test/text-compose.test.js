@@ -67,6 +67,15 @@ test('an existing draft in one colour is not taken for the hint unless the foote
   assert.deepStrictEqual(readInput(s), { kind: 'text', text: 'half typed', movable: true });
 });
 
+test('typed text in another colour of the footer is not the hint either', () => {
+  for (const colour of ['#804c00', 'p3']) {
+    const s = screen('cursor-home');
+    s.rows[s.cursorY].style = s.rows[s.cursorY].style.map(() => colour);
+    s.rows[s.cursorY + 2].style[2] = colour;
+    assert.strictEqual(readInput(s).kind, 'text', colour);
+  }
+});
+
 test('indentation survives a move', () => {
   const s = screen('typed');
   s.rows[s.cursorY] = { text: '❯     return value', style: Array(18).fill('d') };
@@ -81,6 +90,9 @@ test('the box holds this message, or a stand-in for one with as many lines', () 
   assert.ok(holds('[Pasted text #6 +1 line]', 'x'.repeat(900) + '\ny'));
   assert.ok(holds('[Pasted text #1]', 'x'.repeat(1500)));
   assert.ok(!holds('/', 'a / b'));
+  assert.ok(holds('one two\nthree', 'one two three'));
+  assert.ok(holds('a@x.co\nm b', 'a@x.com b'));
+  for (const [shown, message] of [['go 👎', 'go 👍'], ['nowhere', 'now here'], ['now here', 'nowhere'], ['@"C:\\ab.png"', '@"C:\\a b.png"'], ['[Pasted text #4]', 'hi'], ['cafe', 'cafes'], ['go', 'go 👍'], ['', 'hi']]) assert.ok(!holds(shown, message), message);
   assert.ok(!holds('half', 'half of this message'));
   assert.ok(!holds('[Pasted text #1 +3 lines]', '1\n2\n3\n4\n5'));
   assert.ok(!holdsMessage({ kind: 'blocked' }, ''));
@@ -119,14 +131,14 @@ test('a message that ends in a mention gets a space, so Enter sends it and does 
 });
 
 // A pretend terminal: `looks` is what the box shows each time it is read, the last one repeating.
-function fake(looks, stop) {
+function fake(looks, stop, gone = stop) {
   const did = [];
   let i = 0;
   return {
     did,
     read: async () => { const s = looks[Math.min(i++, looks.length - 1)]; return s === 'empty' || s === 'blocked' ? { kind: s } : { kind: 'text', text: s }; },
     paste: (t) => did.push('paste ' + t), enter: () => did.push('enter'), wait: async () => {},
-    still: () => !(stop && stop(did, i)),
+    still: () => !(stop && stop(did, i)), alive: () => !(gone && gone(did, i)),
   };
 }
 
@@ -142,6 +154,12 @@ test('sending: nothing is written unless the box is there and empty', async () =
     assert.strictEqual((await sendMessage(io, 'hi')).why, why);
     assert.deepStrictEqual(io.did, []);
   }
+});
+
+test('sending: a box caught half drawn is looked at again before refusing', async () => {
+  const io = fake(['blocked', 'blocked', 'empty', 'hi', 'empty']);
+  assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: true });
+  assert.deepStrictEqual(io.did, ['paste hi', 'enter']);
 });
 
 test('sending: Enter is never pressed on anything but this message', async () => {
@@ -173,4 +191,7 @@ test('sending: stops without Enter when the chat, view or connection changes', a
   assert.deepStrictEqual(io.did, ['paste hi']);
   io = fake(['empty', 'hi', 'empty'], (did) => did.length === 2);
   assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: false, why: 'unsure' });
+  // Only the view was closed, after Enter: it still sees the message go.
+  io = fake(['empty', 'hi', 'empty'], (did) => did.length === 2, () => false);
+  assert.deepStrictEqual(await sendMessage(io, 'hi'), { ok: true });
 });

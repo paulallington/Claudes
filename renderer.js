@@ -1229,6 +1229,7 @@ function handleColumnData(id, data) {
   if (col) {
     col.terminal.write(data);
     col.drew = true;
+    col.writes = (col.writes || 0) + 1;
     if (!col.codexManaged && !resizeSuppressed.has(id) && data && col.hasUserInput) {
       // Focused columns deliver chunk by chunk; unfocused ones get a 50 ms batch here.
       var trimmed = data.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trimEnd();
@@ -8339,6 +8340,7 @@ function migrateColumnToWorkspace(colId, targetWsId) {
 async function restartColumn(id, ptyMissing) {
   var col = allColumns.get(id);
   if (!col || col.isDiff || col.codexRestarting) return;
+  col.textSendStop = (col.textSendStop || 0) + 1; // a Text message on its way mustn't be finished in the next program
   var hadExitOverlay = !!col.element.querySelector('.exit-overlay');
   var requestedId = col.codexRetryThreadId || col.codexThreadId;
   var remoteResumeArgs = null;
@@ -9147,6 +9149,7 @@ function showColumnSessionPicker(colId, clientX, clientY) {
       item.textContent = s.sessionId.slice(0, 8) + '  ·  ' + when.toLocaleString();
       item.addEventListener('click', function () {
         // Swap to the chosen session and restart in place.
+        putTextDraftAside(col);
         col.sessionId = s.sessionId;
         // The `since` filter belongs to the session the column was previously
         // bound to; every entry in the resumed transcript predates it, so
@@ -9162,6 +9165,7 @@ function showColumnSessionPicker(colId, clientX, clientY) {
         codexWatchMaybeStart();
         restartColumn(colId);
         persistSessions(col.projectKey, col.workspaceId);
+        redrawTextView(colId);
         close();
       });
       menu.appendChild(item);
@@ -12685,7 +12689,7 @@ function applyTextViewSetting(value, typing) {
   if (textViewTyping !== (typing === true)) {
     textViewTyping = typing === true;
     // Rebuild any open panel, so the message box comes or goes with the setting.
-    allColumns.forEach(function (col, id) { if (col.textView) { showTextView(id, false); showTextView(id, true); } });
+    allColumns.forEach(function (col, id) { redrawTextView(id); });
   }
   if (textViewTypingToggle) textViewTypingToggle.checked = textViewTyping;
   document.documentElement.toggleAttribute('data-text-view', textViewEnabled);
@@ -12693,16 +12697,15 @@ function applyTextViewSetting(value, typing) {
   if (!textViewEnabled) allColumns.forEach(function (col, id) { showTextView(id, false); });
 }
 
-if (textViewToggle) {
-  textViewToggle.addEventListener('change', function () {
-    window.electronAPI.setTextView({ textView: textViewToggle.checked, textViewTyping: textViewTyping });
+[[textViewToggle, 'textView'], [textViewTypingToggle, 'textViewTyping']].forEach(function (t) {
+  if (!t[0]) return;
+  t[0].addEventListener('change', async function () {
+    var saved = await window.electronAPI.setTextView(t[1], t[0].checked).catch(function () { return false; });
+    if (saved) return;
+    t[0].checked = t[1] === 'textView' ? textViewEnabled : textViewTyping;
+    showToast("Couldn't save that setting. Try again.", { kind: 'warn' });
   });
-}
-if (textViewTypingToggle) {
-  textViewTypingToggle.addEventListener('change', function () {
-    window.electronAPI.setTextView({ textView: textViewEnabled, textViewTyping: textViewTypingToggle.checked });
-  });
-}
+});
 if (window.electronAPI && window.electronAPI.onTextViewSettings) {
   window.electronAPI.onTextViewSettings(function (settings) {
     if (config) Object.assign(config, settings);
@@ -12731,57 +12734,77 @@ function createTextViewSwitch(id) {
   return group;
 }
 
-// The message box in the text view. What you've typed belongs to the conversation: it survives switching
-// to Terminal, waits if the column is moved to another chat, and the words (not the files) survive a restart.
+// The message box in the text view. What you've typed stays with the column, through Terminal and back and
+// a /clear. Picking another chat for the column puts it aside for the chat it was written in. The words,
+// not the files, survive a restart.
 var TEXT_DRAFT_KEY = 'claudes.textDraft.';
-var waitingTextDrafts = new Map(); // session id -> a draft whose column is on another conversation now
+var waitingTextDrafts = new Map(); // key -> the draft put aside for that chat
 
-function storedTextDraft(sid) {
-  try { return localStorage.getItem(TEXT_DRAFT_KEY + sid) || ''; } catch (e) { return ''; }
+function textDraftKey(col) {
+  return col.sessionId ? (col.profileId ? col.profileId + '.' : '') + col.sessionId : '';
 }
 
-function storeTextDraft(draft) {
-  if (!draft.sid) return;
+function storedTextDraft(key) {
+  try { return (key && localStorage.getItem(TEXT_DRAFT_KEY + key)) || ''; } catch (e) { return ''; }
+}
+
+// Two columns can be on one chat, so only clear away what this draft put there itself.
+function storeTextDraft(draft, text) {
+  if (!draft.key) return;
   try {
-    if (draft.text) localStorage.setItem(TEXT_DRAFT_KEY + draft.sid, draft.text);
-    else localStorage.removeItem(TEXT_DRAFT_KEY + draft.sid);
+    if (text) localStorage.setItem(TEXT_DRAFT_KEY + draft.key, text);
+    else if (storedTextDraft(draft.key) === draft.stored) localStorage.removeItem(TEXT_DRAFT_KEY + draft.key);
   } catch (e) { /* kept in memory */ }
+  draft.stored = text;
 }
 
-// The draft for the conversation a column is on now.
 function textDraftFor(id, col) {
-  var sid = col.sessionId || '';
+  var key = textDraftKey(col);
   var draft = col.textDraft;
-  if (draft && draft.sid === sid) return draft;
-  // An id comes or goes for a chat that has only just started, or never got going: still the same chat.
-  if (draft && (!sid || !draft.sid) && (draft.text || draft.files.length || draft.busy || draft.saving)) {
-    draft.sid = sid;
-    storeTextDraft(draft);
-    return draft;
+  if (!draft) {
+    draft = waitingTextDrafts.get(key);
+    waitingTextDrafts.delete(key);
+    // Sent or changed from another column since it was put aside.
+    if (draft && draft.text !== storedTextDraft(key)) { window.TextComposer.dispose(draft); draft = null; }
+    draft = draft || window.TextComposer.newDraft(storedTextDraft(key));
+    draft.key = key;
+    draft.stored = draft.text;
+    draft.columnId = id;
+    col.textDraft = draft;
+  } else if (key && draft.key !== key) {
+    // The chat has its id now, or a new one after /clear.
+    storeTextDraft(draft, '');
+    draft.key = key;
+    if (draft.text) storeTextDraft(draft, draft.text);
+    else draft.text = draft.stored = storedTextDraft(key);
   }
-  if (draft && draft.sid) waitingTextDrafts.set(draft.sid, draft);
-  draft = waitingTextDrafts.get(sid) || window.TextComposer.newDraft(sid && storedTextDraft(sid));
-  waitingTextDrafts.delete(sid);
-  draft.sid = sid;
-  draft.columnId = id;
-  return (col.textDraft = draft);
+  return draft;
+}
+
+// You chose another chat for this column. Call before its session id changes.
+function putTextDraftAside(col) {
+  col.textSendStop = (col.textSendStop || 0) + 1;
+  var draft = col.textDraft;
+  col.textDraft = null;
+  if (!draft) return;
+  var older = waitingTextDrafts.get(draft.key);
+  if (older) window.TextComposer.dispose(older);
+  if (draft.key) waitingTextDrafts.set(draft.key, draft);
+  else window.TextComposer.dispose(draft); // never saved as a chat, so there's nothing to come back to
 }
 
 function dropTextDrafts(id, col) {
   if (col.textDraft) window.TextComposer.dispose(col.textDraft);
-  waitingTextDrafts.forEach(function (draft, sid) {
-    if (draft.columnId === id) { window.TextComposer.dispose(draft); waitingTextDrafts.delete(sid); }
+  waitingTextDrafts.forEach(function (draft, key) {
+    if (draft.columnId === id) { window.TextComposer.dispose(draft); waitingTextDrafts.delete(key); }
   });
 }
 
-function replaceTextViewIfMoved(id, col) {
-  var shown = col.textView && col.textView.draft;
-  if (!shown || textDraftFor(id, col) === shown) return false;
-  var focused = col.textView.el.contains(document.activeElement);
+function redrawTextView(id) {
+  var col = allColumns.get(id);
+  if (!col || !col.textView) return;
   showTextView(id, false);
   showTextView(id, true);
-  if (focused) col.textView.focus();
-  return true;
 }
 
 function createTextComposer(id, col) {
@@ -12793,39 +12816,51 @@ function createTextComposer(id, col) {
   // before both are drawn could miss a permission prompt that has already arrived.
   async function look() {
     var terminal = col.terminal;
-    if (outputBatcher) outputBatcher.flush(id);
-    var drawn = await Promise.race([
-      new Promise(function (r) { terminal.write('', function () { r(true); }); }),
-      wait(1000).then(function () { return false; })
-    ]);
-    return !drawn || col.permissionAsked ? { kind: 'blocked' } : Compose.readInput(Compose.readScreen(terminal));
+    for (var i = 0; i < 20; i++) {
+      if (outputBatcher) outputBatcher.flush(id);
+      var writes = col.writes;
+      var drawn = await Promise.race([
+        new Promise(function (r) { terminal.write('', function () { r(true); }); }),
+        wait(1000).then(function () { return false; })
+      ]);
+      if (!drawn) break;
+      // More can arrive while that was drawn. Read only once there's nothing left to draw.
+      if (outputBatcher) outputBatcher.flush(id);
+      if (col.writes === writes) return col.permissionAsked ? { kind: 'blocked' } : Compose.readInput(Compose.readScreen(terminal));
+    }
+    return { kind: 'blocked' };
   }
 
-  // True while everything is as it was at this moment: the same chat, connection and terminal, with Text
-  // still open. Opening Terminal stops a send, so Enter is never pressed while you're at the keyboard there.
+  // True while everything is as it was at this moment: the same chat, program and connection, and the same
+  // Text view still open. Opening Terminal stops a send, so Enter is never pressed while you're typing there.
   function holdStill() {
-    var was = [col.sessionId, col.terminal, ws];
-    return function () {
-      return allColumns.get(id) === col && col.textDraft === draft && !!col.textView && textViewTyping && col.activityState !== 'exited' &&
-        (col.sessionId === was[0] || !was[0]) && col.terminal === was[1] && ws === was[2] && ws.readyState === WebSocket.OPEN;
+    var was = { session: col.sessionId, stop: col.textSendStop, view: col.textView, ws: ws };
+    function alive() {
+      return allColumns.get(id) === col && col.textDraft === draft && col.activityState !== 'exited' && col.textSendStop === was.stop &&
+        (col.sessionId === was.session || !was.session) && ws === was.ws && ws.readyState === WebSocket.OPEN;
+    }
+    return {
+      alive: alive,
+      still: function () { return alive() && !!col.textView && col.textView === was.view && textViewTyping && col.terminal.modes.bracketedPasteMode; }
     };
   }
 
   return window.TextComposer.create({
     draft: draft,
-    changed: function () { storeTextDraft(draft); },
+    changed: function () { storeTextDraft(draft, draft.text); },
     send: async function (text, paths) {
       function no(why) { return { ok: false, why: why }; }
-      if (replaceTextViewIfMoved(id, col)) return no('changed');
       if (col.activityState === 'exited') return no('exited');
       if (!ws || ws.readyState !== WebSocket.OPEN) return no('offline');
       // Without it a line break in the message would be an Enter.
       if (!col.terminal.modes.bracketedPasteMode) return no('blocked');
       var message;
       try { message = Compose.frameMessage(text, paths); } catch (e) { return no(e.message); }
+      var held = holdStill();
       var result = await Compose.sendMessage({
         read: look,
-        still: holdStill(),
+        still: held.still,
+        alive: held.alive,
         // Both go the way typing does, so the column's status and alerts follow.
         paste: function (t) { col.terminal.paste(t); },
         enter: function () { col.terminal.input('\r', true); },
@@ -12835,7 +12870,7 @@ function createTextComposer(id, col) {
       return result;
     },
     moveTyped: async function (text) {
-      var still = holdStill();
+      var still = holdStill().still;
       var now = await look();
       if (!still() || now.kind !== 'text' || now.text !== text) return false;
       col.terminal.input('\x05', true);   // to the end of the line, then clear it
@@ -12865,7 +12900,6 @@ function showTextView(id, on) {
     col.textView = window.TextViewPanel.create({
       who: codex ? 'Codex' : 'Claude',
       composer: textViewTyping && !codex ? createTextComposer(id, col) : null,
-      moved: function () { return replaceTextViewIfMoved(id, col); },
       source: function () { return String((codex ? col.codexThreadId : col.sessionId) || ''); },
       read: function (range) {
         if (codex) {
@@ -12877,6 +12911,7 @@ function showTextView(id, on) {
           sessionId: col.sessionId, profileId: col.profileId || null
         }, range));
       },
+      cwd: col.cwd || col.projectKey,
       picture: function (path) { return window.electronAPI.readTextViewPicture({ path: path, cwd: col.cwd || col.projectKey }); },
       mark: function () { return Math.max(col.textLeftAt || 0, col.textSeenAt || 0) || null; },
       attended: function () { return lastFocusedColumnId === id && document.hasFocus(); },

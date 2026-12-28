@@ -92,7 +92,7 @@ test('a file replaced by another, as long or longer, asks for a fresh start', as
   const more = await readSince(p, end, { mark, withMark: true });
   assert.strictEqual(more.content, 'three\n');
   assert.strictEqual((await readSince(p, more.end, { mark: more.mark })).reset, undefined);
-  for (const other of ['uno\ndos\ntres!\n', 'something much longer than before\nand more\n']) {
+  for (const other of ['uno\ndos\ntres!\n', 'red\ntwo\nthree\nand on\n', 'something much longer than before\nand more\n']) {
     fs.writeFileSync(p, other);
     assert.strictEqual((await readSince(p, more.end, { mark: more.mark })).reset, true);
   }

@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
-const { splitQuestion, picturesIn, sameFile } = require('../lib/picture-refs');
+const { splitQuestion, picturesIn, fileKey } = require('../lib/picture-refs');
 const { parseMarkdown } = require('../lib/markdown-lite');
 const { picturePath } = require('../lib/picture-type');
 
@@ -25,11 +25,16 @@ test('web addresses, patterns and other files are not pictures to show', () => {
   assert.deepStrictEqual(found('`*.png` `https://x.com/a.png` ![a](https://x.com/a.png) https://x.com/b.png `a.svg` `.png.txt` file.png'), []);
 });
 
-test('one file written two ways is one picture', () => {
-  assert.ok(sameFile('C:\\x\\out\\a.png', './out/a.png'));
-  assert.ok(sameFile('a.png', 'C:/x/A.png'));
-  assert.ok(!sameFile('C:\\x\\ba.png', 'a.png'));
-  assert.ok(!sameFile('x/a.png', 'y/a.png'));
+test('one file written two ways is one picture, and two files are two', () => {
+  const key = (p) => fileKey(p, 'C:\\x');
+  assert.strictEqual(key('C:\\x\\out\\a.png'), key('./out/A.png'));
+  assert.strictEqual(key('C:/x/a.png'), key('a.png'));
+  assert.notStrictEqual(key('icons/logo.png'), key('logo.png'));
+});
+
+test('paths in a sentence end where they should', () => {
+  assert.deepStrictEqual(found('See C:\\p\\plot.png.'), ['C:\\p\\plot.png']);
+  assert.deepStrictEqual(found('First C:\\p\\a.png. Next C:\\p\\b c.png, from C:\\p\\d.txt and C:\\p\\e.png'), ['C:\\p\\a.png', 'C:\\p\\b c.png', 'C:\\p\\e.png']);
 });
 
 test('only a path on this computer is ever opened', () => {
