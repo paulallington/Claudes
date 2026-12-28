@@ -45,6 +45,7 @@ const { planHeadroomWatchdog } = require('./lib/headroom-watchdog');
 const { columnTranscriptPath, resolveTranscriptPath, isUnderProjectsRoot } = require('./lib/voice-transcript-path');
 const { readTail, readSince } = require('./lib/transcript-tail');
 const { slimEntries } = require('./lib/text-view');
+const { pictureType } = require('./lib/picture-type');
 const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice-personality');
 const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
@@ -7060,6 +7061,39 @@ ipcMain.handle('textView:read', async (event, args) => {
   }
 });
 
+// A picture pasted into the text view's message box has no file for Claude to open, so it gets one.
+// The renderer chooses neither the name nor the place, and only real pictures are written.
+const TEXT_VIEW_IMAGES_DIR = path.join(CONFIG_DIR, 'text-view-images');
+ipcMain.handle('textView:saveImage', async (event, bytes) => {
+  const cfg = readConfig();
+  if (cfg.textView !== true || cfg.textViewTyping !== true) return { ok: false, error: 'off' };
+  const ext = bytes instanceof Uint8Array && bytes.length <= 20 * 1024 * 1024 ? pictureType(bytes) : null;
+  if (!ext) return { ok: false, error: 'not_a_picture' };
+  try {
+    await fs.promises.mkdir(TEXT_VIEW_IMAGES_DIR, { recursive: true });
+    const file = path.join(TEXT_VIEW_IMAGES_DIR, 'image-' + crypto.randomUUID() + '.' + ext);
+    await fs.promises.writeFile(file, bytes, { flag: 'wx' });
+    return { ok: true, path: file };
+  } catch (err) {
+    return { ok: false, error: String((err && err.code) || 'write_failed') };
+  }
+});
+
+// Claude reads a picture when the message is sent, so these are only kept as long as pasted ones.
+function pruneTextViewImages() {
+  let names;
+  try { names = fs.readdirSync(TEXT_VIEW_IMAGES_DIR); } catch { return; }
+  const cutoff = Date.now() - PASTED_KEEP_DAYS * 24 * 60 * 60 * 1000;
+  for (const name of names) {
+    if (!/^image-[0-9a-f-]{36}\.(png|jpg|gif|webp)$/.test(name)) continue;
+    const file = path.join(TEXT_VIEW_IMAGES_DIR, name);
+    try {
+      const st = fs.lstatSync(file);
+      if (st.isFile() && st.mtimeMs < cutoff) fs.unlinkSync(file);
+    } catch { /* leave it */ }
+  }
+}
+
 // Cheap peek: report the last assistant message uuid and whether there is any
 // speakable text, without synthesizing. Lets the renderer record a baseline
 // uuid before a turn starts so it can poll for a newer message afterwards.
@@ -11155,6 +11189,7 @@ if (!gotLock) {
     seedAuthorizedProjectRoots(); // authorize pre-existing project roots BEFORE the renderer can persist new ones
     reconcileInterruptedHeadlessRuns();
     setTimeout(prunePastedImages, 60 * 1000).unref();
+    setTimeout(pruneTextViewImages, 60 * 1000).unref();
     await startPtyServer();
     startHookServer();
     createTray();

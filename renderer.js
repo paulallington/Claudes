@@ -2782,7 +2782,7 @@ function loadProjects() {
     // Legacy/unset configs land here too.
     setThemePreference(config.theme || 'auto');
     applyUiStyle(config.uiStyle);
-    applyTextViewSetting(config.textView);
+    applyTextViewSetting(config.textView, config.textViewTyping);
     if (config.sidebarWidth) {
       applySidebarWidth(config.sidebarWidth);
     }
@@ -2854,7 +2854,7 @@ if (window.electronAPI && window.electronAPI.onConfigUpdated) {
     // Keep every window on the same style when it is switched in another one.
     // Before the project list re-renders, so cards are built for the new style.
     if (typeof applyUiStyle === 'function') applyUiStyle(newCfg.uiStyle);
-    if (typeof applyTextViewSetting === 'function') applyTextViewSetting(newCfg.textView);
+    if (typeof applyTextViewSetting === 'function') applyTextViewSetting(newCfg.textView, newCfg.textViewTyping);
     if (popoutMode) {
       var p = config.projects.find(function (x) { return x.path === popoutProjectKey; });
       if (p) {
@@ -12673,10 +12673,18 @@ function updateTitleBarOverlay() {
 // Text view (experimental, off by default): reads a Claude column's transcript and lays it over the
 // live terminal. The switch and every other trace of it is hidden until config.textView is true.
 var textViewEnabled = false;
+var textViewTyping = false;
 var textViewToggle = document.getElementById('text-view-toggle');
+var textViewTypingToggle = document.getElementById('text-view-typing-toggle');
 
-function applyTextViewSetting(value) {
+function applyTextViewSetting(value, typing) {
   textViewEnabled = value === true;
+  if (textViewTyping !== (typing === true)) {
+    textViewTyping = typing === true;
+    // Rebuild any open panel, so the message box comes or goes with the setting.
+    allColumns.forEach(function (col, id) { if (col.textView) { showTextView(id, false); showTextView(id, true); } });
+  }
+  if (textViewTypingToggle) textViewTypingToggle.checked = textViewTyping;
   document.documentElement.toggleAttribute('data-text-view', textViewEnabled);
   if (textViewToggle) textViewToggle.checked = textViewEnabled;
   if (!textViewEnabled) allColumns.forEach(function (col, id) { showTextView(id, false); });
@@ -12686,7 +12694,14 @@ if (textViewToggle) {
   textViewToggle.addEventListener('change', function () {
     config.textView = textViewToggle.checked;
     saveConfig();
-    applyTextViewSetting(config.textView);
+    applyTextViewSetting(config.textView, config.textViewTyping);
+  });
+}
+if (textViewTypingToggle) {
+  textViewTypingToggle.addEventListener('change', function () {
+    config.textViewTyping = textViewTypingToggle.checked;
+    saveConfig();
+    applyTextViewSetting(config.textView, config.textViewTyping);
   });
 }
 
@@ -12711,11 +12726,72 @@ function createTextViewSwitch(id) {
   return group;
 }
 
+// The message box in the text view. What you've typed belongs to the column, so it survives switching
+// to Terminal; the words (not the files) are also kept per conversation, so they survive a restart.
+var TEXT_DRAFT_KEY = 'claudes.textDraft.';
+
+function createTextComposer(id, col) {
+  var Compose = window.TextCompose;
+  if (!col.textDraft) {
+    col.textDraft = { text: '', files: [] };
+    try { col.textDraft.text = (col.sessionId && localStorage.getItem(TEXT_DRAFT_KEY + col.sessionId)) || ''; } catch (e) { /* starts empty */ }
+  }
+  function look() { return Compose.readInput(Compose.readScreen(col.terminal)); }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function openTerminal() { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); }
+  return window.TextComposer.create({
+    draft: col.textDraft,
+    changed: function () {
+      if (!col.sessionId) return;
+      try {
+        if (col.textDraft.text) localStorage.setItem(TEXT_DRAFT_KEY + col.sessionId, col.textDraft.text);
+        else localStorage.removeItem(TEXT_DRAFT_KEY + col.sessionId);
+      } catch (e) { /* kept in memory */ }
+    },
+    send: function (text, paths) {
+      function no(why) { return Promise.resolve({ ok: false, why: why }); }
+      if (col.activityState === 'exited') return no('exited');
+      if (!ws || ws.readyState !== WebSocket.OPEN) return no('offline');
+      if (Compose.blockedStart(text) && !paths.length) return no('command');
+      // Without it a line break in the message would be an Enter.
+      if (!col.terminal.modes.bracketedPasteMode) return no('blocked');
+      var message;
+      try { message = Compose.frameMessage(text, paths); } catch (e) { return no(e.message); }
+      return Compose.sendMessage({
+        read: look,
+        // Both go the way typing does, so the column's status and alerts follow.
+        paste: function (t) { col.terminal.paste(t); },
+        enter: function () { col.terminal.input('\r', true); },
+        wait: wait
+      }, message).then(function (result) {
+        if (result.ok && col.textView) col.textView.sent(message);
+        return result;
+      });
+    },
+    moveTyped: async function (text) {
+      var now = look();
+      if (now.kind !== 'text' || now.text !== text) return false;
+      col.terminal.input('\x05', true);   // to the end of the line, then clear it
+      col.terminal.input('\x15', true);
+      for (var i = 0; i < 25; i++) { await wait(60); if (look().kind === 'empty') return true; }
+      return false;
+    },
+    pathFor: function (file) { return window.electronAPI.pathForFile(file); },
+    saveImage: async function (file) {
+      var saved = await window.electronAPI.saveTextViewImage(new Uint8Array(await file.arrayBuffer()));
+      if (!saved || !saved.ok) throw new Error((saved && saved.error) || 'failed');
+      return saved.path;
+    },
+    openTerminal: openTerminal
+  });
+}
+
 function showTextView(id, on) {
   var col = allColumns.get(id);
   if (!col || !col.terminal || !!col.textView === on || (on && !textViewEnabled)) return;
   if (on) {
     col.textView = window.TextViewPanel.create({
+      composer: textViewTyping ? createTextComposer(id, col) : null,
       source: function () { return String(col.sessionId || ''); },
       read: function (range) {
         return window.electronAPI.readTextView(Object.assign({

@@ -14,13 +14,13 @@ at the first reply you haven't read, with your question above it.
 - Off by default behind "Experimental text view" in the toolbar menu (`config.textView`). With it
   off, columns look and work exactly as before, and main refuses the read.
 - Text sits over the terminal. The process, its size and anything half typed are untouched.
-- Reading and copying only. Nothing in Text can write to the terminal.
+- Reading and copying only, unless typing is switched on too (below).
 - One line per stretch of activity ("Read 2 files, ran 1 command"), expandable. A result is shown
   only when the transcript records one.
 
 ## Not in this trial
 
-Codex columns, a message box, sending, presets, pinned conversations, remembering the chosen view
+Codex columns, presets, pinned conversations, remembering the chosen view
 across a restart or pop-out.
 
 ## Approaches
@@ -52,11 +52,36 @@ across a restart or pop-out.
 
 ## Known limits
 
+- With typing on, the words of an unsent message are kept in localStorage until sent or cleared.
 - The dev build has no hooks, so it can't confirm a permission prompt, and after `/clear` Text stays
   on the previous conversation. `CLAUDES_DEV_HOOKS=1` covers both, but takes hooks from the
   installed app while it runs.
 - Rewound turns still appear, because the transcript keeps them.
 
+## Typing in Text (second round, same day)
+
+Ashley asked for Helm's typing and image support. Its own switch, `config.textViewTyping`, off by
+default and only offered while the text view is on.
+
+- **Approach:** paste the message into the live session, as Helm's terminal composer does. Helm's chat
+  composer needs Claude restarted in another mode, which would interrupt running work.
+- `lib/text-compose.js` holds the rules and `lib/text-composer.js` the box. A message goes only if
+  Claude's input box is on screen, the cursor is in it and it is empty. It is pasted, seen to arrive,
+  and only then submitted. Any other screen refuses and nothing is written.
+- The empty box is recognised by its two rules, its `❯` and the cursor. Helm spotted the greyed-out hint
+  by its dim attribute, which Claude Code 2.1.358 doesn't set: it is a colour now. The real screens are in
+  `test/fixtures/claude-input-screens.json`. **If a Claude Code update changes the box, Text refuses to
+  send.** Capture new screens then.
+- Seen on 2.1.358: text pasted while a permission prompt is open goes into an input box Claude opens
+  under it, and Enter there queues the message. It didn't answer the prompt.
+- Messages starting with `/` or `!` are refused. Enter on a partial command runs whichever command is
+  highlighted, and `!` runs in the shell.
+- Files go as `@"path"`. A pasted picture is saved to `~/.claudes/text-view-images` first, checked by its
+  bytes and named by the app, and removed after 30 days. Other files are used where they are.
+- Approving a permission and answering Claude's questions stay in Terminal.
+
+Not yet: `@` file suggestions, a `/` command list, recalling sent messages.
+
 ## Before merging to master
 
-Independent review of the file reader and the IPC handler (Astra), and Ashley's verdict on the trial.
+Independent review of the file reader, the two IPC handlers and the sending rules (Astra), and Ashley's verdict on the trial.
