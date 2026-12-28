@@ -6494,7 +6494,7 @@ function addColumn(args, targetRow, opts) {
       // the init sequences — re-apply them here so the reattached terminal
       // matches what Claude expects.
       // Bracketed paste (\e[?2004h) is the same: without it a pasted line break is an Enter.
-      terminal.write('\x1b[?25l\x1b[?1004h' + (cmd ? '' : '\x1b[?2004h'));
+      terminal.write('\x1b[?25l\x1b[?1004h' + (cmd && cmd !== 'codex' ? '' : '\x1b[?2004h'));
       // Reattach rebinds a live pty (no respawn), but a LATER respawn of this column
       // reads col.hasMcp to keep MCP inlined under Headroom. The create path sets it;
       // reattach returns early, so populate it async here (non-blocking) too.
@@ -12911,10 +12911,14 @@ async function chatsToResume(id, col) {
 }
 
 // Resolves to a send's result, or null for a command that's sent like any other.
-async function runTextCommand(id, col, command, list) {
+async function runTextCommand(id, col, command, list, tools) {
   function no(why) { return { ok: false, why: why }; }
   var codex = col.cmd === 'codex';
   var known = list.find(function (c) { return c.name === command.name; });
+  // Restarting would throw away a question that's waiting for an answer.
+  var restarts = (command.name === 'resume' && known.choices) || (codex && (command.name === 'new' || command.name === 'clear'));
+  if (restarts && codex && col.codexThreadState && col.codexThreadState.status === 'needs-input') return no('waiting');
+  if (restarts && !codex && (await tools.look()).kind === 'blocked') return no('blocked');
   var working = codex ? !!col.codexThreadState && col.codexThreadState.status === 'running' : window.TextCompose.isWorking(col.terminal);
   if (command.name === 'resume' && known.choices) {
     if (!known.choices.some(function (c) { return c.name === command.rest; })) return no('unpicked');
@@ -12937,26 +12941,38 @@ async function runTextCommand(id, col, command, list) {
   }
   if (!codex || !known.terminal) return null;
 
-  // Codex's terminal: nothing is run unless its own list shows that command and its box holds only that.
+  return runInCodexTerminal(col, command, tools);
+}
+
+// Codex's terminal: nothing is run unless its own list shows that command and its box holds only that. An approval
+// question takes Enter as a yes, so everything is checked again with nothing left to draw, right before Enter.
+async function runInCodexTerminal(col, command, tools) {
+  function no(why) { return { ok: false, why: why }; }
+  function asked() { return !!col.codexThreadState && col.codexThreadState.status === 'needs-input'; }
   var Compose = window.TextCompose;
-  async function screen(until) {
-    for (var i = 0; i < 25; i++) {
-      await new Promise(function (r) { setTimeout(r, 60); });
-      if (outputBatcher) outputBatcher.flush(id);
-      if (until(Compose.readScreen(col.terminal))) return true;
+  var words;
+  try { words = Compose.frameMessage(command.rest, [], true).trim(); } catch (e) { return no(e.message); }
+  if (/[\n\t]/.test(words)) return no('one_line');
+  var held = tools.holdStill();
+  async function holds(rest) {
+    for (var i = 0; i < 25 && held.still() && !asked(); i++) {
+      await tools.wait(60);
+      var now = await tools.settled();
+      if (now && Compose.codexHolds(now, command.name, rest)) return held.still() && !asked();
     }
     return false;
   }
-  if (col.codexThreadState && col.codexThreadState.status === 'needs-input') return no('waiting');
-  if (!Compose.codexReady(Compose.readScreen(col.terminal))) return no('codex_box');
-  col.terminal.paste('/' + command.name);
-  var there = await screen(function (s) { return Compose.codexHolds(s, command.name, ''); });
-  if (there && command.rest) {
-    col.terminal.paste(' ' + command.rest);
-    there = await screen(function (s) { return Compose.codexHolds(s, command.name, command.rest); });
+  var at = await tools.settled();
+  if (asked()) return no('waiting');
+  if (!at || !held.still() || !Compose.codexReady(at)) return no('codex_box');
+  held.type(function () { col.terminal.paste('/' + command.name); });
+  if (!await holds('')) return no('codex_box');
+  if (words) {
+    held.type(function () { col.terminal.paste(' ' + words); });
+    if (!await holds(words)) return no('codex_box');
   }
-  if (there) col.terminal.input('\r', true);
-  return there ? { ok: true, openTerminal: true } : no('codex_box');
+  col.terminal.input('\r', true);
+  return { ok: true, openTerminal: true };
 }
 
 // /clear gives Claude a new chat file. Hooks say which, but not in a dev build and not until the next message, so
@@ -12997,7 +13013,7 @@ function createTextComposer(id, col) {
 
   // Output can be waiting in two places, the batcher and xterm's own queue. Looking at the screen
   // before both are drawn could miss a permission prompt that has already arrived.
-  async function look() {
+  async function settled() {
     var terminal = col.terminal;
     for (var i = 0; i < 20; i++) {
       if (outputBatcher) outputBatcher.flush(id);
@@ -13009,18 +13025,23 @@ function createTextComposer(id, col) {
       if (!drawn) break;
       // More can arrive while that was drawn. Read only once there's nothing left to draw.
       if (outputBatcher) outputBatcher.flush(id);
-      if (col.writes === writes) return col.permissionAsked ? { kind: 'blocked' } : Compose.readInput(Compose.readScreen(terminal));
+      if (col.writes === writes) return Compose.readScreen(terminal);
     }
-    return { kind: 'blocked' };
+    return null;
+  }
+
+  async function look() {
+    var screen = await settled();
+    return !screen || col.permissionAsked ? { kind: 'blocked' } : Compose.readInput(screen);
   }
 
   // True while everything is as it was at this moment: the same chat, program and connection, and the same
   // Text view still open. Opening Terminal stops a send, so Enter is never pressed while you're typing there.
   function holdStill() {
-    var was = { session: col.sessionId, program: col.program, typed: col.typedInto, view: col.textView, ws: ws };
+    var was = { session: col.sessionId, thread: col.codexThreadId, program: col.program, typed: col.typedInto, view: col.textView, ws: ws };
     function alive() {
       return allColumns.get(id) === col && col.textDraft === draft && col.activityState !== 'exited' && col.program === was.program && !col.replacingProgram &&
-        (col.sessionId === was.session || !was.session) && ws === was.ws && ws.readyState === WebSocket.OPEN;
+        (col.sessionId === was.session || !was.session) && (col.codexThreadId === was.thread || !was.thread) && ws === was.ws && ws.readyState === WebSocket.OPEN;
     }
     return {
       alive: alive,
@@ -13073,7 +13094,7 @@ function createTextComposer(id, col) {
         if (!known) return no('unlisted');
         if (paths.length && (known.terminal || known.name === 'resume' || known.name === 'new' || known.name === 'clear')) return no('no_files');
         if (allColumns.get(id) !== col || col.textDraft !== draft) return no('changed');
-        var ran = await runTextCommand(id, col, command, list);
+        var ran = await runTextCommand(id, col, command, list, { look: look, settled: settled, holdStill: holdStill, wait: wait });
         if (ran) { if (ran.openTerminal) openTerminal(); return ran; }
       }
       if (codex) return sendToCodex(col, text, paths, commands);

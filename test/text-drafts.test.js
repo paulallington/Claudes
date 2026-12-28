@@ -123,3 +123,29 @@ test('/model in a Codex column waits for the next message, and only what is list
   assert.deepStrictEqual([went[2].command, went[2].text, JSON.stringify(went[2].use)], ['docs', 'do it', use]);
   assert.deepStrictEqual(shown, ['["/compact",[],"compact"]', '["$docs do it",[]]']);
 });
+
+test("a command is never entered in Codex's terminal over an approval question, or typed without paste mode", async () => {
+  const compose = require('../lib/text-compose');
+  async function run(rest, on = {}) {
+    const typed = [];
+    let box = '', still = on.still !== false;
+    const col = { codexThreadState: { status: 'idle' }, terminal: { paste: (t) => { typed.push(t); box += t; if (on.pasted) on.pasted(col, typed); }, input: (t) => typed.push(t) } };
+    const ctx = { window: { TextCompose: compose } };
+    vm.runInNewContext(between('async function runInCodexTerminal(', '\n// /clear gives'), ctx);
+    const result = await ctx.runInCodexTerminal(col, { name: 'mcp', rest }, {
+      wait: async () => {},
+      settled: async () => (on.undrawn ? null : { cursorX: box ? 9 : 2, cursorY: 1, rows: [{ text: '\u203a /mcp  list tools' }, { text: '\u203a ' + box }] }),
+      holdStill: () => ({ still: () => still && !(on.moved && typed.length), type: (write) => write() }),
+    });
+    return [result.ok || result.why, typed];
+  }
+  assert.deepStrictEqual(await run(''), [true, ['/mcp', '\r']]);
+  assert.deepStrictEqual(await run('verb\x1b[201~\rose'.replace('\r', '')), [true, ['/mcp', ' verb[201~ose', '\r']]);
+  assert.deepStrictEqual(await run('a\nb'), ['one_line', []]);
+  assert.deepStrictEqual(await run('', { still: false }), ['codex_box', []]);
+  assert.deepStrictEqual(await run('', { undrawn: true }), ['codex_box', []]);
+  assert.deepStrictEqual(await run('', { moved: true }), ['codex_box', ['/mcp']]);
+  const ask = (col) => { col.codexThreadState.status = 'needs-input'; };
+  assert.deepStrictEqual(await run('', { pasted: ask }), ['codex_box', ['/mcp']]);
+  assert.deepStrictEqual(await run('verbose', { pasted: (col, typed) => typed.length === 2 && ask(col) }), ['codex_box', ['/mcp', ' verbose']]);
+});
