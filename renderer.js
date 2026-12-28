@@ -3977,6 +3977,7 @@ function buildProjectItem(project, index, leadsGroup) {
     addMenuItem(isHidden ? 'Show Project' : 'Hide Project', 'toggle-hide');
     addMenuItem(window.VoiceProjects.voiceMenu(project, voiceSettings).label, 'toggle-voice-mute');
     addMenuItem(project.exploreHaiku ? 'Explore: Haiku (on)' : 'Keep Explore on Haiku', 'toggle-explore-haiku');
+    addMenuItem(project.passOn ? 'Pass this on: offered' : 'Offer in Pass this on', 'toggle-pass-on');
     if (inGroup) {
       addMenuItem(leadsItsGroup(project) ? 'Not the main project of "' + groupKey + '"' : 'Make main project of "' + groupKey + '"', 'group-main');
       if (leadsItsGroup(project)) addMenuItem(groupMembers(groupKey).every(function (p) { return p.pinned; }) ? 'Unpin group' : 'Pin group to top', 'group-pin');
@@ -4082,6 +4083,9 @@ function buildProjectItem(project, index, leadsGroup) {
         config.projects[projIndex].hidden = !config.projects[projIndex].hidden;
         window.electronAPI.saveProjects(config);
         renderProjectList();
+      } else if (action === 'toggle-pass-on') {
+        config.projects[projIndex].passOn = !config.projects[projIndex].passOn;
+        window.electronAPI.saveProjects(config);
       } else if (action === 'toggle-explore-haiku') {
         var enabled = !config.projects[projIndex].exploreHaiku;
         config.projects[projIndex].exploreHaiku = enabled;
@@ -9563,6 +9567,9 @@ function showColumnOverflowMenu(id, x, y) {
     addRow('↖', 'Teleport to claude.ai', function () {
       wsSend({ type: 'write', id: id, data: '/teleport\n' });
     });
+    addRow('➦', 'Pass this on…', function () {
+      setTimeout(function () { showPassOnMenu(id, x, y); }, 0);
+    });
     // Handing off FROM Codex isn't this feature — only offer it on Claude columns,
     // and only once main has confirmed the codex CLI is actually on PATH.
     if (codexPresent) {
@@ -9626,6 +9633,33 @@ function showColumnOverflowMenu(id, x, y) {
 // Failure (missing/unreadable transcript, or one with no recoverable turns) is
 // surfaced via toast and nothing is spawned — a Codex column that silently
 // knows nothing is worse than no column at all.
+// A new chat in another project, with where this one has got to typed in and not sent (lib/pass-on.js).
+function showPassOnMenu(id, x, y) {
+  var col = allColumns.get(id);
+  if (!col) return;
+  var targets = window.PassOn.passOnTargets(config.projects, col.projectKey);
+  if (!targets.length) {
+    showToast('Right-click a project and choose "Offer in Pass this on" first, and it will be listed here.', { kind: 'warn' });
+    return;
+  }
+  showAutomationMenuAt(x, y, targets.map(function (p, n) { return { label: 'Pass on to ' + (p.name || p.path), action: String(n) }; }), function (n) {
+    if (targets[n]) passChatOn(id, targets[n]);
+  });
+}
+async function passChatOn(id, target) {
+  var col = allColumns.get(id);
+  if (!col) return;
+  var read = !col.sessionId ? null : await window.electronAPI.readColumnTranscript({ projectKey: col.projectKey, cwd: col.cwd || col.projectKey, sessionId: col.sessionId, profileId: col.profileId || null });
+  var from = config.projects.find(function (p) { return p.path === col.projectKey; });
+  var message = read && read.ok ? window.PassOn.passOnMessage(window.CodexHandoff.extractTurns(read.content), col.customTitle, from && from.name) : '';
+  if (!message) {
+    showToast('There is nothing to pass on yet: Claude has not answered in this chat.', { kind: 'warn' });
+    return;
+  }
+  var why = await window.electronAPI.passOn({ project: target.path, message: message });
+  if (why) showToast('Pass this on: ' + why, { kind: 'error' });
+}
+
 async function handoffColumnToCodex(id) {
   var col = allColumns.get(id);
   if (!col) return;
@@ -16744,6 +16778,17 @@ document.getElementById('setting-agent-repos-dir').addEventListener('keydown', f
     }
   });
   editorInput.addEventListener('keydown', function (e) { e.stopPropagation(); });
+  var elsewhereEl = document.getElementById('setting-findings-elsewhere');
+  var showElsewhere = function () {
+    if (!elsewhereEl || !window.electronAPI || !window.electronAPI.getFindingsElsewhere) return;
+    window.electronAPI.getFindingsElsewhere().then(function (r) {
+      elsewhereEl.checked = r.on;
+      if (r.name) document.getElementById('findings-elsewhere-hint').textContent = r.on ? 'The Findings button opens ' + r.name + '.' : r.name + ' is offering. The Findings button opens the window in Claudes.';
+    });
+  };
+  showElsewhere();
+  document.querySelector('[data-settings-tab="automations"]').addEventListener('click', showElsewhere); // it may have started since
+  if (elsewhereEl) elsewhereEl.addEventListener('change', function () { window.electronAPI.setFindingsElsewhere(elsewhereEl.checked).then(showElsewhere); });
   if (autoUpdEl) {
     autoUpdEl.addEventListener('change', function () {
       if (window.electronAPI && window.electronAPI.setAutoUpdateClaude) {

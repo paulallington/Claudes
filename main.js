@@ -29,6 +29,7 @@ const { revealWindow } = require('./lib/window-reveal');
 const { parseOpenChat, parseOpenAutomation, parseOpenRun, parsePutAway } = require('./lib/open-chat');
 const { parseNewChat, readNewChat } = require('./lib/new-chat');
 const { nextQuestions, parseAnswer, keysFor } = require('./lib/chat-questions');
+const { findingsApp } = require('./lib/findings-elsewhere');
 const { addDesktopResult } = require('./lib/desktop-results');
 const { addPlanLimits } = require('./lib/plan-limits-file');
 const { costOf, addRunCost } = require('./lib/automation-costs');
@@ -6301,6 +6302,15 @@ ipcMain.handle('config:setAutoUpdateClaude', (event, enabled) => {
   return { ok: true };
 });
 
+// Whether the Findings button opens them in another program when one offers (lib/findings-elsewhere.js), and which one is there now.
+ipcMain.handle('config:getFindingsElsewhere', () => ({ on: readConfig().findingsElsewhere !== false, name: findingsProgram() }));
+ipcMain.handle('config:setFindingsElsewhere', (event, enabled) => {
+  const cfg = readConfig();
+  cfg.findingsElsewhere = !!enabled;
+  writeConfig(cfg);
+  return { ok: true };
+});
+
 // Persisted terminal settings (font / scrollback / cursor / background colour).
 // Read by the renderer when constructing each Terminal so user prefs apply
 // to every spawn.
@@ -9005,8 +9015,23 @@ ipcMain.handle('findings:openConversation', (event, id) => {
 // findings store. Its own window lifecycle lives with the other
 // window-creation functions above (createFindingsStickyWindow); these three
 // handlers are the surface findings-sticky.js drives it through.
-ipcMain.handle('findings:openSticky', () => {
+function findingsProgram() {
+  try { return findingsApp(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, 'findings-app.json'), 'utf8')), Date.now()); } catch { return null; }
+}
+async function openFindingsElsewhere() {
+  if (readConfig().findingsElsewhere === false || !findingsProgram()) return false;
+  const file = path.join(CONFIG_DIR, 'findings-open.json');
+  atomicWriteJson(file, { at: Date.now() });
+  for (let t = 0; t < 20; t++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (!fs.existsSync(file)) return true;
+  }
+  fs.rmSync(file, { force: true });
+  return false;
+}
+ipcMain.handle('findings:openSticky', async () => {
   try {
+    if (await openFindingsElsewhere().catch(() => false)) return { ok: true };
     createFindingsStickyWindow();
     return { ok: true };
   } catch (err) {
@@ -11204,6 +11229,18 @@ function newChatAnswered(event, result) {
 // --- End of new chats ---
 
 ipcMain.on('chat:new-done', newChatAnswered);
+
+// "Pass this on": the same new chat, asked for from inside, so it has the same checks and limits. Typed in, never sent.
+ipcMain.handle('chat:passOn', async (event, asked) => {
+  const id = crypto.randomUUID();
+  try {
+    fs.mkdirSync(REQUESTS_DIR, { recursive: true });
+    fs.writeFileSync(path.join(REQUESTS_DIR, id + '.json'), JSON.stringify({ project: asked && asked.project, message: asked && asked.message }));
+  } catch { return 'The chat could not be started.'; }
+  await startNewChat(id);
+  const done = path.join(REQUESTS_DIR, id + '.done.json');
+  try { const r = JSON.parse(fs.readFileSync(done, 'utf8')); fs.rmSync(done, { force: true }); return r.ok ? null : r.why; } catch { return 'The chat could not be started.'; }
+});
 
 // --answer=<id>: the answer to a question a chat is asking, given in another program (lib/chat-questions.js). The window that has the
 // chat presses the keys. What came of it goes in <id>.done.json: { ok } or why not, "changed", "part", "closed" or "unreadable".
