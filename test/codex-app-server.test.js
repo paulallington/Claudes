@@ -647,8 +647,22 @@ test("Codex's list has its commands, its models and each skill once, the folder'
     skill('docs', 'user'), skill('docs', 'repo'), skill('off', 'user', { enabled: false }), skill('compact', 'repo'), skill('bad name', 'user'), null,
     skill('pdf:pdf', 'user', { interface: { shortDescription: 'Read PDFs' } })
   ] }] }, [{ id: 'gpt', description: 'd', defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'l' }, { reasoningEffort: 'high', description: 'h' }] }]);
-  assert.deepStrictEqual(list.map((c) => [c.name, c.project, c.path || '']), [['compact', false, ''], ['review', false, ''], ['model', false, ''], ['docs', true, 'C:\\repo\\docs'], ['pdf:pdf', false, 'C:\\user\\pdf:pdf']]);
-  assert.deepStrictEqual(list.slice(3).map((c) => c.description), ['Long words', 'Read PDFs']);
-  assert.deepStrictEqual(list[2].choices[0].choices.map((e) => [e.name, e.usual]), [['low', false], ['high', true]]);
-  assert.deepStrictEqual(codexCommands(null, []).map((c) => c.name), ['compact', 'review']);
+  const terminal = list.filter((c) => c.terminal);
+  assert.ok(terminal.some((c) => c.name === 'status') && terminal.every((c) => c.description && !c.path && !c.project));
+  list.splice(list.length - terminal.length);
+  assert.ok(!list.some((c) => c.terminal));
+  assert.deepStrictEqual(list.map((c) => [c.name, c.project, c.path || '']), [['compact', false, ''], ['new', false, ''], ['clear', false, ''], ['review', false, ''], ['model', false, ''], ['docs', true, 'C:\\repo\\docs'], ['pdf:pdf', false, 'C:\\user\\pdf:pdf']]);
+  assert.deepStrictEqual(list.slice(5).map((c) => c.description), ['Long words', 'Read PDFs']);
+  assert.deepStrictEqual(list[4].choices[0].choices.map((e) => [e.name, e.usual]), [['low', false], ['high', true]]);
+  assert.deepStrictEqual(codexCommands(null, []).filter((c) => !c.terminal).map((c) => c.name), ['compact', 'new', 'clear', 'review']);
+});
+
+test("a folder's chats are listed with their names, or how they began", async () => {
+  const id = '0198f064-8ec4-7a21-82db-0cc0f67c9612';
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {}, platform: 'win32' });
+  assert.deepStrictEqual(await service.listThreads('C:/w'), []);
+  let asked;
+  service.client = { request: async (method, params) => { asked = [method, params.cwd]; return { data: [{ id, name: null, preview: 'Fix\n the  bug', updatedAt: 5 }, { id, name: 'Named', preview: 'x' }, { id: '../x' }, null] }; } };
+  assert.deepStrictEqual(await service.listThreads('C:/w'), [{ id, title: 'Fix the bug', at: 5000 }, { id, title: 'Named', at: 0 }]);
+  assert.deepStrictEqual(asked, ['thread/list', 'C:\\w']);
 });

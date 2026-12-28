@@ -8919,6 +8919,11 @@ ipcMain.handle('codex:sendMessage', async (event, { threadId, text, paths, comma
   return codexAppServer.sendMessage(threadId, input, picked);
 });
 
+ipcMain.handle('codex:listThreads', async (event, cwd) => {
+  if (!codexAppServer) return [];
+  try { return await codexAppServer.listThreads(assertInsideAllowedRoots(cwd)); } catch { return []; }
+});
+
 ipcMain.handle('codex:listCommands', async (event, cwd) => {
   const on = textSettings.get();
   if (!on.textView || !on.textViewTyping || !codexAppServer) return null;

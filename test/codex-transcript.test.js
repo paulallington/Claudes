@@ -77,3 +77,8 @@ test('a review shows as what was asked for', () => {
   assert.deepStrictEqual(words(enter + ask({ type: 'text', text: 'Review the current code changes' }) + say('fine') + item({ type: 'ExitedReviewMode' }) + ask({ type: 'text', text: 'thanks' })), ['/review', 'thanks']);
   assert.deepStrictEqual(words(enter + item({ type: 'ExitedReviewMode' }) + ask({ type: 'text', text: 'never mind' })), ['/review', 'never mind']);
 });
+
+test('a message Codex could not answer says why', () => {
+  const t = turns(ask({ type: 'text', text: 'q' }) + event({ type: 'task_complete', turn_id: 't', error: { message: 'No such\n model.' } }) + ask({ type: 'text', text: 'r' }) + event({ type: 'task_complete', turn_id: 'u', error: null }) + event({ type: 'task_complete', turn_id: 'v', error: {} }));
+  assert.deepStrictEqual(t.map((x) => x.segments.map((s) => s.text)), [["Codex couldn't answer: No such model."], ["Codex couldn't answer"]]);
+});

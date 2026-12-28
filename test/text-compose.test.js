@@ -287,3 +287,18 @@ test('the words of a command go in after its name, long ones too', async () => {
   assert.strictEqual((await run([empty, commandBox('/docs '), commandBox('/docs', { more: [long] }), empty], long, '/docs ')).ok, true);
   assert.strictEqual((await run([empty, commandBox('/docs '), commandBox('/docs one two')], 'one', '/docs ')).why, 'not-landed');
 });
+
+test("a command is run in Codex's terminal only when its box holds just that and its list has it", () => {
+  const { codexHolds, codexReady } = require('../lib/text-compose');
+  const screen = (cursorX, ...rows) => ({ cursorX, cursorY: rows.length - 1, rows: rows.map((text) => ({ text })) });
+  const listed = '› /status      show the settings';
+  assert.strictEqual(codexHolds(screen(9, listed, '  /statusline  choose', '› /status'), 'status', ''), true);
+  assert.strictEqual(codexHolds(screen(9, '› /statusline  choose', '› /status'), 'status', ''), false);
+  assert.strictEqual(codexHolds(screen(9, '› /status'), 'status', ''), false);
+  assert.strictEqual(codexHolds(screen(14, listed, '› half /status'), 'status', ''), false);
+  assert.strictEqual(codexHolds(screen(14, '› /mcp verbose'), 'mcp', 'verbose'), true);
+  assert.strictEqual(codexHolds(screen(14, '› /mcp verbosely'), 'mcp', 'verbose'), false);
+  assert.strictEqual(codexReady(screen(2, '› Ask Codex to do anything')), true);
+  assert.strictEqual(codexReady(screen(6, '› half')), false);
+  assert.strictEqual(codexReady(screen(2, '  1. Yes')), false);
+});

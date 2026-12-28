@@ -10011,6 +10011,7 @@ html:not([data-text-view]) .text-view-only { display: none; }
 .tv-menu-row[aria-selected="true"] { background: var(--tv-fill); box-shadow: inset 2px 0 var(--accent); }
 .tv-menu-about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tv-menu-name { font-size: 13px; color: var(--text-bright); overflow-wrap: anywhere; }
+.tv-menu-tag { float: right; margin-left: 10px; font-size: 11px; line-height: 19px; color: var(--text-muted); }
 .tv-menu-hint, .tv-menu-about, .tv-menu-note { font-size: 12px; color: var(--text-muted); }
 .tv-menu-note { padding: 7px 9px; }
 .tv-compose-row { display: flex; align-items: flex-end; gap: 6px; }

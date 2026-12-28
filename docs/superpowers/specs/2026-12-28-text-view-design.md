@@ -176,17 +176,23 @@ Independent review of the file reader, the two IPC handlers and the sending rule
   Claude in the background, says hello and reads the list from its answer. No message is sent, and hooks and tool servers stay off. Kept two minutes.
 - Asked that way, Claude skips its trust question, and a folder's settings can name a program to run. So a folder Claude hasn't recorded as
   trusted has none of its own settings or commands read; yours still show.
-- Offered: every skill and custom command, the skills built into Claude, and `/compact`, `/init` and `/security-review`. Other built-ins
-  open a menu or answer only in Terminal. `/clear` is left out because it starts a new chat file, which a dev build doesn't notice.
+- Offered: everything Claude lists, plus the ones it leaves out because they only work in its terminal (`TERMINAL_ONLY`, kept by hand).
+- Commands that need Claude's own menu are under "Opens Terminal". Sending one runs it and switches the column to Terminal.
+- `/resume` lists the folder's recent chats by title and swaps the column to the one picked, the way the header's own chat picker does. Chats
+  open in another column aren't offered. It restarts Claude, so it's refused while Claude is working.
+- `/clear` gives Claude a new chat file. Text finds it by looking for a new file that starts with `/clear`.
 - The name is pasted first and the rest after it. As one paste, a long command becomes "[Pasted text]" and reaches Claude as plain words.
 - Enter is pressed only if Claude's box has the whole name, nothing but its own grey hint after it, and no list of its own open. A
   partial name with that list open would run whatever is highlighted.
 - A name that wouldn't fit on one row of the column is refused before anything is typed.
-- A project's own commands come first, under "This project". The rest are under "Everywhere".
+- A project's own commands come first, under "This project". The rest are under "Everywhere". Once you're typing, the closest name comes first instead,
+  with a label if it's the project's or opens Terminal.
 
 ## The / list (Codex columns)
 
-- The list comes from Codex's own server: the folder's skills, plus `/compact`, `/review` and `/model`. Anything else still needs Terminal.
+- The list comes from Codex's own server: the folder's skills, plus `/compact`, `/review` and `/model`.
+- `/resume` and `/new` (or `/clear`) restart the column on that chat. The rest open Terminal, from a list kept by hand (`TERMINAL_ONLY`).
+- Codex's terminal is only sent Enter once its own list shows that command and its box holds nothing else.
 - A skill goes as `$name` with the skill attached, which is how Codex's terminal sends one.
 - `/compact` and `/review` are refused while Codex is working: the server would stop that work to start them.
 - `/review` with nothing after it reviews uncommitted changes. Words after it say what to review.

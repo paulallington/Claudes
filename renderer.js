@@ -9126,6 +9126,29 @@ function killMinimizedColumn(id) {
 // Recent sessions picker (per-column header)
 // ============================================================
 
+// Swap a Claude column to another saved chat and restart it in place.
+function openChatInColumn(colId, sessionId) {
+  var col = allColumns.get(colId);
+  if (!col) return;
+  putTextDraftAside(col);
+  col.sessionId = sessionId;
+  // The `since` filter belongs to the session the column was previously
+  // bound to; every entry in the resumed transcript predates it, so
+  // leaving it set makes the ctx meter read 0.
+  col.contextEnabled = true;
+  col.contextSinceMs = null;
+  // Stale pointers into the previous session's transcript — mirror the
+  // reset done wherever else col.sessionId is reassigned.
+  col.voiceTranscriptPath = null;
+  col.voicePreTurnUuid = undefined;
+  col.lastSpokenUuid = undefined;
+  col.lastSpokenText = undefined;
+  codexWatchMaybeStart();
+  restartColumn(colId);
+  persistSessions(col.projectKey, col.workspaceId);
+  redrawTextView(colId);
+}
+
 function showColumnSessionPicker(colId, clientX, clientY) {
   var col = allColumns.get(colId);
   if (!col || !window.electronAPI || !window.electronAPI.getRecentSessions) return;
@@ -9183,24 +9206,7 @@ function showColumnSessionPicker(colId, clientX, clientY) {
       var when = new Date(s.modified);
       item.textContent = s.sessionId.slice(0, 8) + '  ·  ' + when.toLocaleString();
       item.addEventListener('click', function () {
-        // Swap to the chosen session and restart in place.
-        putTextDraftAside(col);
-        col.sessionId = s.sessionId;
-        // The `since` filter belongs to the session the column was previously
-        // bound to; every entry in the resumed transcript predates it, so
-        // leaving it set makes the ctx meter read 0.
-        col.contextEnabled = true;
-        col.contextSinceMs = null;
-        // Stale pointers into the previous session's transcript — mirror the
-        // reset done wherever else col.sessionId is reassigned.
-        col.voiceTranscriptPath = null;
-        col.voicePreTurnUuid = undefined;
-        col.lastSpokenUuid = undefined;
-        col.lastSpokenText = undefined;
-        codexWatchMaybeStart();
-        restartColumn(colId);
-        persistSessions(col.projectKey, col.workspaceId);
-        redrawTextView(colId);
+        openChatInColumn(colId, s.sessionId);
         close();
       });
       menu.appendChild(item);
@@ -12882,11 +12888,112 @@ async function sendToCodex(col, text, paths, list) {
   return result;
 }
 
+// --- "/" commands the text view carries out itself ---
+
+// The chats /resume offers: this folder's latest, without any that are open already.
+async function chatsToResume(id, col) {
+  var folder = window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey);
+  function choice(chatId, title, at) { return { name: chatId, label: title || 'Untitled chat', description: new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) }; }
+  if (col.cmd === 'codex') {
+    var open = Array.from(allColumns.values()).map(function (c) { return c.codexThreadId; });
+    return (await window.electronAPI.codexListThreads(folder)).filter(function (t) { return open.indexOf(t.id) < 0; }).map(function (t) { return choice(t.id, t.title, t.at); });
+  }
+  var taken = getClaimedSessionIds(id, col.profileId);
+  var chats = (await window.electronAPI.getRecentSessions(folder, col.profileId)).filter(function (s) {
+    return s.sessionId !== col.sessionId && !taken[s.sessionId] && window.SessionTarget.isUsableSessionTarget(s);
+  }).slice(0, 30);
+  var titles = await Promise.all(chats.map(function (s) { return window.electronAPI.getSessionTitle(folder, s.sessionId, col.profileId).catch(function () { return ''; }); }));
+  return chats.map(function (s, i) {
+    // A chat that began with a command has the tags around it for a title.
+    var began = /^command-(?:message|name)\/?([\w:.-]+)/.exec(titles[i] || '');
+    return choice(s.sessionId, began ? '/' + began[1] : /^local-command-/.test(titles[i] || '') ? '' : titles[i], s.modified);
+  });
+}
+
+// Resolves to a send's result, or null for a command that's sent like any other.
+async function runTextCommand(id, col, command, list) {
+  function no(why) { return { ok: false, why: why }; }
+  var codex = col.cmd === 'codex';
+  var known = list.find(function (c) { return c.name === command.name; });
+  var working = codex ? !!col.codexThreadState && col.codexThreadState.status === 'running' : window.TextCompose.isWorking(col.terminal);
+  if (command.name === 'resume' && known.choices) {
+    if (!known.choices.some(function (c) { return c.name === command.rest; })) return no('unpicked');
+    if (working) return no('busy');
+    if (!codex) { openChatInColumn(id, command.rest); return { ok: true }; }
+    putTextDraftAside(col);
+    col.codexRetryThreadId = command.rest;
+    await restartColumn(id);
+    if (col.codexThreadId !== command.rest) { col.codexRetryThreadId = null; redrawTextView(id); return no('no_resume'); }
+    redrawTextView(id);
+    return { ok: true };
+  }
+  if (codex && (command.name === 'new' || command.name === 'clear')) {
+    if (command.rest) return no('no_words');
+    if (working) return no('busy');
+    col.codexThreadId = col.codexRetryThreadId = null;
+    await restartColumn(id);
+    redrawTextView(id);
+    return { ok: true };
+  }
+  if (!codex || !known.terminal) return null;
+
+  // Codex's terminal: nothing is run unless its own list shows that command and its box holds only that.
+  var Compose = window.TextCompose;
+  async function screen(until) {
+    for (var i = 0; i < 25; i++) {
+      await new Promise(function (r) { setTimeout(r, 60); });
+      if (outputBatcher) outputBatcher.flush(id);
+      if (until(Compose.readScreen(col.terminal))) return true;
+    }
+    return false;
+  }
+  if (col.codexThreadState && col.codexThreadState.status === 'needs-input') return no('waiting');
+  if (!Compose.codexReady(Compose.readScreen(col.terminal))) return no('codex_box');
+  col.terminal.paste('/' + command.name);
+  var there = await screen(function (s) { return Compose.codexHolds(s, command.name, ''); });
+  if (there && command.rest) {
+    col.terminal.paste(' ' + command.rest);
+    there = await screen(function (s) { return Compose.codexHolds(s, command.name, command.rest); });
+  }
+  if (there) col.terminal.input('\r', true);
+  return there ? { ok: true, openTerminal: true } : no('codex_box');
+}
+
+// /clear gives Claude a new chat file. Hooks say which, but not in a dev build and not until the next message, so
+// look for the one that starts with it.
+async function followClear(id, col, before) {
+  var was = col.sessionId;
+  var folder = window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey);
+  for (var i = 0; i < 20; i++) {
+    await new Promise(function (r) { setTimeout(r, 300); });
+    if (allColumns.get(id) !== col || col.sessionId !== was) return;
+    var taken = getClaimedSessionIds(id, col.profileId);
+    var fresh = (await window.electronAPI.getRecentSessions(folder, col.profileId)).filter(function (s) { return !before[s.sessionId] && !taken[s.sessionId]; });
+    for (var n = 0; n < fresh.length; n++) {
+      var read = await window.electronAPI.readTextView({ projectKey: col.projectKey, cwd: folder, sessionId: fresh[n].sessionId, profileId: col.profileId || null });
+      var first = read.ok && read.entries.find(function (e) { return e.k === 'q'; });
+      if (!first || !/^\/clear\b/.test(first.text) || allColumns.get(id) !== col || col.sessionId !== was) continue;
+      col.sessionId = fresh[n].sessionId;
+      if (col.textDraft) textDraftFor(id, col);
+      col.sessionMtime = 0;
+      col.voiceTranscriptPath = null;
+      col.voicePreTurnUuid = undefined;
+      col.lastSpokenUuid = undefined;
+      col.lastSpokenText = undefined;
+      persistSessions(col.projectKey, col.workspaceId);
+      ensureClawdTail(id);
+      codexWatchMaybeStart();
+      return;
+    }
+  }
+}
+
 function createTextComposer(id, col) {
   var Compose = window.TextCompose;
   var codex = col.cmd === 'codex';
   var draft = textDraftFor(id, col);
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function openTerminal() { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); }
 
   // Output can be waiting in two places, the batcher and xterm's own queue. Looking at the screen
   // before both are drawn could miss a permission prompt that has already arrived.
@@ -12925,7 +13032,14 @@ function createTextComposer(id, col) {
     };
   }
 
-  function commands() {
+  async function commands() {
+    var got = await Promise.all([commandList(), chatsToResume(id, col).catch(function () { return []; })]);
+    if (!got[0]) return null;
+    return [{ name: 'resume', description: 'Go back to an earlier chat', hint: '', project: false, choices: got[1], none: 'No other chats in this folder yet.' }]
+      .concat(got[0].filter(function (c) { return c.name !== 'resume'; }));
+  }
+
+  function commandList() {
     if (codex) return window.electronAPI.codexListCommands(col.cwd || col.projectKey).then(function (list) {
       // The model picker opens on the one in use.
       var using = (col.codexThreadState && col.codexThreadState.settings) || {};
@@ -12947,20 +13061,31 @@ function createTextComposer(id, col) {
     draft: draft,
     changed: function () { if (col.textDraft === draft) textDraftFor(id, col); storeTextDraft(draft, draft.text); },
     send: async function (text, paths) {
-      if (codex) return sendToCodex(col, text, paths, commands);
       function no(why) { return { ok: false, why: why }; }
       if (col.activityState === 'exited') return no('exited');
+      var command = Compose.parseCommand(text);
+      var known = null;
+      if (command) {
+        // Only what's listed, by its whole name: anything less and Claude would choose for you.
+        var list = await commands();
+        if (!list) return no('no_list');
+        known = list.find(function (c) { return c.name === command.name; });
+        if (!known) return no('unlisted');
+        if (paths.length && (known.terminal || known.name === 'resume' || known.name === 'new' || known.name === 'clear')) return no('no_files');
+        if (allColumns.get(id) !== col || col.textDraft !== draft) return no('changed');
+        var ran = await runTextCommand(id, col, command, list);
+        if (ran) { if (ran.openTerminal) openTerminal(); return ran; }
+      }
+      if (codex) return sendToCodex(col, text, paths, commands);
       if (!ws || ws.readyState !== WebSocket.OPEN) return no('offline');
       // Without it a line break in the message would be an Enter.
       if (!col.terminal.modes.bracketedPasteMode) return no('blocked');
       var message;
-      var command = Compose.parseCommand(text);
-      if (command) {
-        // Only what Claude itself lists, by its whole name: anything less and Claude would choose for you.
-        var list = await commands();
-        if (!list) return no('no_list');
-        if (!list.some(function (c) { return c.name === command.name; })) return no('unlisted');
-        if (col.terminal.cols < command.name.length + 10) return no('narrow');
+      if (command && col.terminal.cols < command.name.length + 10) return no('narrow');
+      var before = {};
+      if (known && known.name === 'clear') {
+        if (Compose.isWorking(col.terminal)) return no('busy');
+        (await window.electronAPI.getRecentSessions(window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey), col.profileId)).forEach(function (s) { before[s.sessionId] = true; });
       }
       try { message = Compose.frameMessage(command ? command.rest : text, paths, !!command); } catch (e) { return no(e.message); }
       command = command ? '/' + command.name + ' ' : '';
@@ -12972,9 +13097,13 @@ function createTextComposer(id, col) {
         // Both go the way typing does, so the column's status and alerts follow.
         paste: function (t) { held.type(function () { col.terminal.paste(t); }); },
         enter: function () { col.terminal.input('\r', true); },
-        wait: wait
+        wait: wait,
+        menu: !!known && !!known.terminal
       }, message, command);
-      if (result.ok && col.textView) col.textView.sent(command + message, [], !!command);
+      if (known && known.terminal) {
+        if (result.ok || result.why === 'unsure') { openTerminal(); return { ok: true }; }
+      } else if (result.ok && known && known.name === 'clear') followClear(id, col, before);
+      else if (result.ok && col.textView) col.textView.sent(command + message, [], !!command);
       result.message = command + message;
       return result;
     },
@@ -12997,7 +13126,7 @@ function createTextComposer(id, col) {
       if (!saved || !saved.ok) throw new Error((saved && saved.error) || 'failed');
       return saved.path;
     },
-    openTerminal: function () { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); }
+    openTerminal: openTerminal
   });
 }
 
