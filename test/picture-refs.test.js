@@ -16,6 +16,7 @@ test('a sent picture leaves the words, and other files stay in them by name', ()
 test('pictures a reply names are found wherever they are written', () => {
   assert.deepStrictEqual(found('Made it:\n\n`C:\\t v\\test-image.png`\n\n- one: `out/a.jpg`\n- **C:/b c/d.webp**, done.'), ['C:\\t v\\test-image.png', 'out/a.jpg', 'C:/b c/d.webp']);
   assert.deepStrictEqual(found('![chart](out/chart.png)'), ['out/chart.png']);
+  assert.deepStrictEqual(found('![Logo](<D:/a b/v3.png>) and [it](</D:/c/d.webp>)'), ['D:/a b/v3.png', 'D:/c/d.webp']);
   assert.deepStrictEqual(found('```\nC:\\x\\y.png\ncp a.png $b/c.png\n```'), ['C:\\x\\y.png']);
   assert.deepStrictEqual(found('| File |\n|---|\n| `t.gif` |'), ['t.gif']);
 });

@@ -45,6 +45,7 @@ const { planHeadroomWatchdog } = require('./lib/headroom-watchdog');
 const { columnTranscriptPath, resolveTranscriptPath, isUnderProjectsRoot } = require('./lib/voice-transcript-path');
 const { readTail, readSince } = require('./lib/transcript-tail');
 const { slimEntries } = require('./lib/text-view');
+const { slimCodex, codexTranscriptPath } = require('./lib/codex-transcript');
 const { pictureType, picturePath } = require('./lib/picture-type');
 const { isReallyInside, isPlainFolder } = require('./lib/real-path');
 const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice-personality');
@@ -7059,14 +7060,18 @@ ipcMain.handle('textView:read', async (event, args) => {
   const a = args || {};
   try {
     if (currentConfig().textView !== true) return { ok: false, error: 'off' };
-    const thePath = resolveColumnTranscriptPath(a);
-    if (!thePath || !isUnderProjectsRoot(claudeRootFor(a.profileId), thePath)) return { ok: false, error: 'no_transcript' };
-    if (!await isReallyInside(thePath, path.join(claudeRootFor(a.profileId), 'projects'))) return { ok: false, error: 'no_transcript' };
+    const codex = a.codexThreadId !== undefined;
+    const root = codex ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions') : path.join(claudeRootFor(a.profileId), 'projects');
+    const thePath = codex ? await codexTranscriptPath(root, a.codexThreadId) : resolveColumnTranscriptPath(a);
+    if (!thePath || (!codex && !isUnderProjectsRoot(claudeRootFor(a.profileId), thePath))) return { ok: false, error: 'no_transcript' };
+    if (!await isReallyInside(thePath, root)) return { ok: false, error: 'no_transcript' };
     const offset = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+    // A compressed chat is finished. If it's resumed, Codex writes a plain file again and this carries on from there.
+    if (offset(a.after) !== null && thePath.endsWith('.zst')) return { ok: true, entries: [], start: a.after, end: a.after, mark: typeof a.mark === 'string' ? a.mark : '', reset: false };
     const r = offset(a.after) !== null
       ? await readSince(thePath, a.after, { withMark: true, mark: typeof a.mark === 'string' ? a.mark : '' })
       : await readTail(thePath, offset(a.before) !== null ? { before: a.before } : { withMark: true });
-    return { ok: true, entries: slimEntries(r.content), start: r.start, end: r.end, mark: r.mark || '', reset: !!r.reset };
+    return { ok: true, entries: (codex ? slimCodex : slimEntries)(r.content), start: r.start, end: r.end, mark: r.mark || '', reset: !!r.reset };
   } catch (err) {
     return { ok: false, error: String((err && err.code) || 'read_failed') };
   }

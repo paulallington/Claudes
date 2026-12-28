@@ -57,7 +57,7 @@ test('reads code, emphasis and links inline', () => {
 });
 
 test('only plain http(s) becomes a link, and HTML stays text', () => {
-  for (const s of ['[x](javascript:alert(1))', '[x](file:///c:/a)', '[x](https://user:pw@evil.example/)', '<img src=x onerror=alert(1)>']) {
+  for (const s of ['[x](javascript:alert(1))', '[x](https://user:pw@evil.example/)', '<img src=x onerror=alert(1)>']) {
     assert.deepStrictEqual(parseInline(s), [text(s)]);
   }
   assert.strictEqual(safeLink('https://a.example/\u0000'), null);
@@ -68,4 +68,15 @@ test('pathological input finishes quickly', () => {
   parseMarkdown('**a '.repeat(5000)); parseMarkdown('`'.repeat(20000)); parseMarkdown('|'.repeat(20000) + '\n' + '|-'.repeat(5000));
   parseMarkdown('> '.repeat(5000)); parseMarkdown(Array.from({ length: 300 }, (_, i) => ' '.repeat(i) + '- x').join('\n'));
   assert.ok(Date.now() - t0 < 2000, 'took ' + (Date.now() - t0) + 'ms');
+});
+
+test('a link to a file on this computer shows its name, and where it is', () => {
+  const only = (s) => { const i = parseInline(s); assert.strictEqual(i.length, 1, s); return [i[0].type, i[0].text, i[0].path]; };
+  assert.deepStrictEqual(only('[a.cs:69](</D:/Git Repos/x/a.cs:69>)'), ['code', 'a.cs:69', 'D:/Git Repos/x/a.cs']);
+  assert.deepStrictEqual(only('[line 7](C:/bot/s.json:7)'), ['code', 'line 7', 'C:/bot/s.json']);
+  assert.deepStrictEqual(only('[b](src/b.cs#L31)'), ['code', 'b', 'src/b.cs']);
+  assert.deepStrictEqual(only('![](<file:///C:/a%20b/c.png>)'), ['code', 'c.png', 'C:/a b/c.png']);
+  for (const s of ['[x](javascript:alert(1)', '[x](<javascript:alert.x>)', '[x](//host/a.png)', '[x](<\\\\host\\a.png>)', '[x](<file://host/a.png>)', '[x](#part)']) {
+    assert.ok(parseInline(s).every((i) => i.type === 'text'), s);
+  }
 });

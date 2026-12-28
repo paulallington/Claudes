@@ -5693,7 +5693,7 @@ function createColumnHeader(id, customTitle, opts) {
   if (codexBadge) header.appendChild(codexBadge);
   if (codexWatchBadge) header.appendChild(codexWatchBadge);
   // Always built, and hidden by CSS until the text view is switched on.
-  if (!opts.isDiff && !opts.cmd) header.appendChild(createTextViewSwitch(id));
+  if (!opts.isDiff && (!opts.cmd || opts.cmd === 'codex')) header.appendChild(createTextViewSwitch(id));
   header.appendChild(actions);
 
   if (!popoutMode && !opts.isDiff) {
@@ -12861,11 +12861,17 @@ function showTextView(id, on) {
   var col = allColumns.get(id);
   if (!col || !col.terminal || !!col.textView === on || (on && !textViewEnabled)) return;
   if (on) {
+    var codex = col.cmd === 'codex';
     col.textView = window.TextViewPanel.create({
-      composer: textViewTyping ? createTextComposer(id, col) : null,
+      who: codex ? 'Codex' : 'Claude',
+      composer: textViewTyping && !codex ? createTextComposer(id, col) : null,
       moved: function () { return replaceTextViewIfMoved(id, col); },
-      source: function () { return String(col.sessionId || ''); },
+      source: function () { return String((codex ? col.codexThreadId : col.sessionId) || ''); },
       read: function (range) {
+        if (codex) {
+          if (!col.codexThreadId && !col.codexManaged) return Promise.resolve({ ok: false, error: 'not_followed' });
+          return window.electronAPI.readTextView(Object.assign({ codexThreadId: col.codexThreadId || '' }, range));
+        }
         return window.electronAPI.readTextView(Object.assign({
           transcriptPath: col.voiceTranscriptPath || '', projectKey: col.projectKey, cwd: col.cwd || col.projectKey,
           sessionId: col.sessionId, profileId: col.profileId || null
@@ -12874,7 +12880,7 @@ function showTextView(id, on) {
       picture: function (path) { return window.electronAPI.readTextViewPicture({ path: path, cwd: col.cwd || col.projectKey }); },
       mark: function () { return Math.max(col.textLeftAt || 0, col.textSeenAt || 0) || null; },
       attended: function () { return lastFocusedColumnId === id && document.hasFocus(); },
-      state: function () { return { permission: !!col.permissionAsked, working: col.activityState === 'working', exited: col.activityState === 'exited' }; },
+      state: function () { return { permission: codex ? !!col.codexThreadState && col.codexThreadState.status === 'needs-input' : !!col.permissionAsked, working: col.activityState === 'working', exited: col.activityState === 'exited' }; },
       openTerminal: function () { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); },
       openLink: function (url) { window.electronAPI.openExternal(url); },
       copy: function (text) { return window.electronAPI.clipboardWriteText(text); }
