@@ -72,6 +72,9 @@ default and only offered while the text view is on.
   by its dim attribute, which Claude Code 2.1.358 doesn't set: it is a colour now. The real screens are in
   `test/fixtures/claude-input-screens.json`. **If a Claude Code update changes the box, Text refuses to
   send.** Capture new screens then.
+  Capture with `TERM` and `NO_COLOR` unset too: that is how Windows starts the app, and Claude then draws
+  `>` where a terminal that names itself gets `❯`. With `NO_COLOR` set the hint can't be told from typed
+  text, so Text refuses.
 - Seen on 2.1.358: text pasted while a permission prompt is open goes into an input box Claude opens
   under it, and Enter there queues the message. It didn't answer the prompt.
 - Messages starting with `/` or `!` are refused. Enter on a partial command runs whichever command is

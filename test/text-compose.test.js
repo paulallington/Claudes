@@ -40,6 +40,15 @@ test('a permission prompt, history search and shell mode are not an input box', 
   assert.deepStrictEqual(readInput({ cursorX: 0, cursorY: 0, rows: [] }), { kind: 'blocked' });
 });
 
+test("started the ordinary Windows way, Claude draws '>' where a terminal that names itself gets '❯'", () => {
+  for (const name of ['plain empty', 'plain declined']) assert.deepStrictEqual(readInput(screen(name)), { kind: 'empty' }, name);
+  for (const name of ['plain typed', 'plain cursor-home']) assert.deepStrictEqual(readInput(screen(name)), { kind: 'text', text: 'half typed', movable: true }, name);
+});
+
+test("a menu's '>' is never taken for the input box", () => {
+  for (const name of ['plain bash', 'plain permission', 'plain permission, second option', 'plain file permission', 'plain question', 'plain plan approval', 'plain model picker']) assert.deepStrictEqual(readInput(screen(name)), { kind: 'blocked' }, name);
+});
+
 test('a coloured slash command with the cursor at its start is not taken for the hint', () => {
   const s = screen('empty');
   s.rows[s.cursorY] = { text: '❯ /compact', style: ['d', 'd', ...Array(8).fill('#4c4cee')] };
