@@ -5560,7 +5560,7 @@ html[data-platform="darwin"] #sidebar.collapsed ~ #explorer-panel.collapsed ~ #m
 
 /* Settings Modal */
 .settings-dialog {
-  width: 780px;       /* fits all tabs without horizontal scroll */
+  width: 950px;       /* fits all tabs without horizontal scroll */
   max-width: 90vw;
   max-height: 85vh;   /* cap so tall panes (Clawd legend, etc) scroll instead of running off-screen */
   display: flex;
@@ -5587,6 +5587,7 @@ html[data-platform="darwin"] #sidebar.collapsed ~ #explorer-panel.collapsed ~ #m
      accommodates all current tabs without scroll, but this keeps the UI
      usable when extra tabs are added in future. */
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: thin;
 }
 .settings-tabs::-webkit-scrollbar { height: 4px; }

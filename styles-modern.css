@@ -329,9 +329,6 @@ html[data-style="modern"] .theme-select {
   border-color: var(--m-card-border);
 }
 
-/* The style switch itself */
-html[data-style="modern"] .style-toggle { accent-color: var(--accent); }
-
 /* --- Columns: rounded cards on the canvas --- */
 html[data-style="modern"] #columns-container { background: var(--m-canvas); }
 

@@ -11,7 +11,7 @@ at the first reply you haven't read, with your question above it.
 
 ## Goals
 
-- Off by default behind "Experimental text view" in the toolbar menu (`config.textView`). With it
+- Off by default behind "Text view" in Settings > Experimental (`config.textView`). With it
   off, columns look and work exactly as before, and main refuses the read.
 - Text sits over the terminal. The process, its size and anything half typed are untouched.
 - Reading and copying only, unless typing is switched on too (below).

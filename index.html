@@ -239,18 +239,6 @@
                   <option value="auto">Auto</option>
                 </select>
               </div>
-              <label class="toolbar-menu-item toolbar-menu-row" for="style-toggle" title="Try the new look.">
-                <span>Experimental style</span>
-                <input type="checkbox" id="style-toggle" class="style-toggle">
-              </label>
-              <label class="toolbar-menu-item toolbar-menu-row" for="text-view-toggle" title="Adds a Text / Terminal switch to Claude columns.">
-                <span>Experimental text view</span>
-                <input type="checkbox" id="text-view-toggle" class="style-toggle">
-              </label>
-              <label class="toolbar-menu-item toolbar-menu-row text-view-only" for="text-view-typing-toggle" title="Adds a message box to the text view, with pasted and dropped files.">
-                <span>Typing in text view</span>
-                <input type="checkbox" id="text-view-typing-toggle" class="style-toggle">
-              </label>
             </div>
           </div>
           <div class="spawn-split-btn">
@@ -538,6 +526,7 @@
           <button class="settings-tab" data-settings-tab="voice" role="tab">Voice</button>
           <button class="settings-tab" data-settings-tab="tools" role="tab">Tools</button>
           <button class="settings-tab" data-settings-tab="clawd" role="tab">Clawd</button>
+          <button class="settings-tab" data-settings-tab="experimental" role="tab">Experimental</button>
         </div>
         <div class="settings-panes">
           <div class="settings-pane active" data-settings-pane="general">
@@ -779,6 +768,32 @@
             </div>
             <div class="settings-field">
               <span class="settings-hint">Voice plays in whichever window owns the active column, including popped-out windows.</span>
+            </div>
+          </div>
+          <div class="settings-pane" data-settings-pane="experimental">
+            <div class="settings-field">
+              <span class="settings-hint">New features still being tried out. Turn any of them off to go back to how things were.</span>
+            </div>
+            <div class="settings-field">
+              <label class="settings-toggle">
+                <input type="checkbox" id="style-toggle">
+                <span>New style</span>
+              </label>
+              <span class="settings-hint">A fresh look for the whole app, in dark and light.</span>
+            </div>
+            <div class="settings-field">
+              <label class="settings-toggle">
+                <input type="checkbox" id="text-view-toggle">
+                <span>Text view</span>
+              </label>
+              <span class="settings-hint">Adds a Text / Terminal switch to Claude and Codex columns, so you can read the chat without the terminal.</span>
+            </div>
+            <div class="settings-field text-view-only">
+              <label class="settings-toggle">
+                <input type="checkbox" id="text-view-typing-toggle">
+                <span>Typing in text view</span>
+              </label>
+              <span class="settings-hint">Adds a message box to Text, with pictures, dropped files and / commands.</span>
             </div>
           </div>
           <div class="settings-pane" data-settings-pane="tools">
