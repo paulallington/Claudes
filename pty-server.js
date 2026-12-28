@@ -99,16 +99,30 @@ breadcrumb('server-start', { pid: process.pid, port: parseInt(process.env.PTY_PO
 // process-tree cleanup used to live in the console-process-list path that the
 // DLL path bypasses. Without this, Killing/Respawning a Run-tab column (dotnet
 // run, npm start, a REPL) would orphan the dev server and its children, holding
-// the port. taskkill /T walks the tree from pid, so fire it (best-effort,
-// non-blocking) BEFORE p.kill() severs the parent link; p.kill() then does the
-// conpty/handle cleanup and drives onExit. No-op tree-kill off Windows.
-function killPtyTree(p) {
+// the port. taskkill /T walks the tree from pid, so p.kill() has to wait until
+// it has finished: ending the process first leaves taskkill answering "process
+// not found", and every connector that ignores its input closing (Trello's
+// does) runs on for good. p.kill() then does the conpty/handle cleanup and
+// drives onExit. No-op tree-kill off Windows.
+// Messages for an id wait here while its old tree goes (about half a second),
+// so a respawn never overlaps the chat it replaces.
+const closingPtys = new Map(); // id -> functions to run, in order, once it's gone
+function killPtyTree(id, p) {
   if (!p) return;
-  const pid = p.pid;
-  if (process.platform === 'win32' && pid) {
-    try { execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => { /* best-effort */ }); } catch { /* ignore */ }
-  }
-  try { p.kill(); } catch (err) { console.warn('[pty-server] kill on exited pty ignored:', err && err.message); }
+  const end = () => {
+    try { p.kill(); } catch (err) { console.warn('[pty-server] kill on exited pty ignored:', err && err.message); }
+  };
+  if (process.platform !== 'win32' || !p.pid) { end(); return; }
+  // The id may be respawned: nothing the old chat still prints belongs to it.
+  if (p._dataDisposable) p._dataDisposable.dispose();
+  const waiting = [];
+  closingPtys.set(id, waiting);
+  const done = () => {
+    end();
+    closingPtys.delete(id);
+    for (const run of waiting) run();
+  };
+  try { execFile('taskkill', ['/PID', String(p.pid), '/T', '/F'], { timeout: 5000, windowsHide: true }, done); } catch { done(); }
 }
 
 const PORT = parseInt(process.env.PTY_PORT || '3456', 10);
@@ -625,6 +639,12 @@ function handleConnection(ws, req) {
       return;
     }
 
+    const closing = msg && closingPtys.get(msg.id);
+    if (closing) {
+      closing.push(() => { if (ws.readyState === 1 /* OPEN */) ws.emit('message', raw); });
+      return;
+    }
+
     switch (msg.type) {
       case 'create': {
         const { id, cols, rows, cwd, args, cmd, env, spawnTicket, prefill, sendNow } = msg;
@@ -829,7 +849,7 @@ function handleConnection(ws, req) {
           breadcrumb('not-owner', { id: msg.id, op: 'kill' });
         } else if (p) {
           breadcrumb('kill', { id: msg.id });
-          killPtyTree(p);
+          killPtyTree(msg.id, p);
           ptys.delete(msg.id);
           ptyOwners.delete(msg.id);
           connectionPtys.delete(msg.id);
@@ -858,7 +878,7 @@ function handleConnection(ws, req) {
           if (pty) {
             console.log(`Orphan grace expired for pty ${id}, killing`);
             breadcrumb('orphan-kill', { id });
-            killPtyTree(pty);
+            killPtyTree(id, pty);
             ptys.delete(id);
             ptyOwners.delete(id);
           }
@@ -890,11 +910,11 @@ process.on('unhandledRejection', (reason) => {
 });
 
 process.on('SIGINT', () => {
-  for (const [id, p] of ptys) killPtyTree(p);
+  for (const [id, p] of ptys) killPtyTree(id, p);
   process.exit();
 });
 
 process.on('SIGTERM', () => {
-  for (const [id, p] of ptys) killPtyTree(p);
+  for (const [id, p] of ptys) killPtyTree(id, p);
   process.exit();
 });
