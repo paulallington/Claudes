@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { parseOpenChat, parseOpenAutomation, parseOpenRun, findChatColumn } = require('../lib/open-chat');
+const { parseOpenChat, parseOpenAutomation, parseOpenRun, parsePutAway, findChatColumn } = require('../lib/open-chat');
 
 const ID = '93269c4d-9f15-4a47-ba94-08b76625ae33';
 
@@ -107,6 +107,28 @@ test('jump: a restore it asks for is not saved', () => {
   const from = source.indexOf('function restoreMinimizedColumn(');
   const body = source.slice(from, from + source.slice(from).search(/\r?\n}/));
   assert.match(body, /if \(!opts \|\| opts\.persist !== false\) persistSessions\(/);
+});
+
+test('put away: a plain id only, into the dock and nothing more', () => {
+  assert.equal(parsePutAway(['C:\\Claudes.exe', '--put-away=' + ID]), ID);
+  assert.deepEqual(['--put-away=../../x', '--put-away=', '--open-chat=' + ID].map((a) => parsePutAway([a])), [null, null, null]);
+  assert.equal(parseOpenChat(['--put-away=' + ID]), null);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8').replaceAll('\r\n', '\n'), from = source.indexOf('function putChatAway(');
+  const away = (col) => {
+    const did = [], world = { window: { OpenChat: { findChatColumn } }, allColumns: new Map([[7, col]]), minimizeColumn: (id) => did.push(id) };
+    vm.runInNewContext(source.slice(from, source.indexOf('\n}', from) + 2) + '; putChatAway(' + JSON.stringify(ID) + ')', world);
+    return [did, world.allColumns.size];
+  };
+  assert.deepEqual([away({ sessionId: ID }), away({ codexThreadId: ID }), away({ sessionId: ID, minimized: true }), away({ sessionId: 'another-chat' })], [[[7], 1], [[7], 1], [[], 1], [[], 1]]);
+});
+
+test('put away: wired up, in every window, and Claudes stays where it is', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const main = read('main.js'), handler = main.slice(main.indexOf("app.on('second-instance'")).slice(0, 2600);
+  assert.match(handler, /parsePutAway\(argv\)[\s\S]*?getAllWindows\(\)[\s\S]*?send\('chat:put-away'[\s\S]*?return;/);
+  assert.ok(handler.indexOf("'chat:put-away'") < handler.indexOf('revealWindow(mainWindow)'));
+  assert.match(read('preload.js'), /onPutAway: \(cb\) => ipcRenderer\.on\('chat:put-away'/);
+  assert.match(read('renderer.js'), /onPutAway\(putChatAway\)/);
 });
 
 test('jump: nothing happens for a chat that is not here', () => {

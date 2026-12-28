@@ -26,7 +26,7 @@ const http = require('http');
 const { resolveWorktreeCandidates, pathIsDirectory } = require('./lib/path-utils');
 const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
-const { parseOpenChat, parseOpenAutomation, parseOpenRun } = require('./lib/open-chat');
+const { parseOpenChat, parseOpenAutomation, parseOpenRun, parsePutAway } = require('./lib/open-chat');
 const { parseNewChat, readNewChat } = require('./lib/new-chat');
 const { addDesktopResult } = require('./lib/desktop-results');
 const { addPlanLimits } = require('./lib/plan-limits-file');
@@ -11032,6 +11032,12 @@ if (!gotLock) {
     app.on('second-instance', (_event, argv) => {
       const newChatId = parseNewChat(argv);
       if (newChatId) { startNewChat(newChatId); return; }
+      // --put-away=<id>: whoever asked is somewhere else, so nothing comes forward.
+      const doneWith = parsePutAway(argv);
+      if (doneWith) {
+        BrowserWindow.getAllWindows().forEach((w) => { try { w.webContents.send('chat:put-away', doneWith); } catch { /* closing */ } });
+        return;
+      }
       // --open-chat=<id>: every window is asked, because a popped-out project's columns live in
       // its own window. The one that has the chat brings it forward. Asked before the main window
       // comes forward, as its focus would otherwise read out a reply nobody clicked on.
