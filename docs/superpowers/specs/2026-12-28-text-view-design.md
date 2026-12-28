@@ -20,7 +20,7 @@ at the first reply you haven't read, with your question above it.
 
 ## Not in this trial
 
-Codex columns, presets, pinned conversations, remembering the chosen view
+Presets, pinned conversations, remembering the chosen view
 across a restart or pop-out.
 
 ## Approaches
@@ -104,6 +104,28 @@ Not yet: `@` file suggestions, a `/` command list, recalling sent messages.
   looking at one makes Windows sign in to whoever's computer it names.
 - They're read as they are now, so an old message shows a changed file's new picture. A missing file says so
   under a question and shows nothing in a reply. A picture the reply doesn't name isn't shown.
+
+## Codex and following the newest words (fourth round, same day)
+
+- Codex columns have the switch too, for reading. Typing stays in Terminal: Codex's screen would need its own rules.
+- `lib/codex-transcript.js` turns a Codex rollout file into the same entries Claude's reader makes, so there is one panel.
+  Command output and file contents are dropped before anything reaches the window. Codex compresses chats after about ten
+  days; those are unpacked in memory (512 MB at most).
+- A column that never learned its Codex thread says it isn't connected. The usual cause is a trust question at the start.
+- Text stays at the newest words, whether or not the column has focus, until you scroll up. Then it stays put and offers
+  "New reply". If replies arrived while you were away, "New since you left" goes to the first of them.
+
+### After Astra's second review (20261228-1134-545c04, 26 findings, BLOCKED)
+
+- The box has to hold the same characters in the same order, emoji included, before Enter. "[Pasted text]" counts only for a long message.
+- A draft belongs to its column until you choose another chat for it. Restarting, switching chat, or closing Text stops a send
+  before Enter; closing Text after Enter doesn't.
+- The screen is read only when no output is waiting, and a box caught half drawn is looked at again for about a third of a second.
+- The two switches live in `lib/text-settings.js`. An older copy of the settings can't bring one back.
+- Pictures are held only near where you're reading, and a chat replaced by another starts clean.
+- Not changed: skipping an over-long record can start the next read mid-character. The leftover is never valid JSON, so it is ignored.
+- Two columns on one chat each keep their own draft; after a restart the last one typed is the one kept.
+- These fixes have not had an independent review. Nor has a hostile picture path or link, which the second review left out.
 
 ## Before merging to master
 
