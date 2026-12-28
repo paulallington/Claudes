@@ -12752,7 +12752,6 @@ function createTextComposer(id, col) {
       function no(why) { return Promise.resolve({ ok: false, why: why }); }
       if (col.activityState === 'exited') return no('exited');
       if (!ws || ws.readyState !== WebSocket.OPEN) return no('offline');
-      if (Compose.blockedStart(text) && !paths.length) return no('command');
       // Without it a line break in the message would be an Enter.
       if (!col.terminal.modes.bracketedPasteMode) return no('blocked');
       var message;

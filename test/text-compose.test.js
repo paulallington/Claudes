@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { readInput, blockedStart, frameMessage, showMentions, sendMessage } = require('../lib/text-compose');
+const { readInput, frameMessage, showMentions, sendMessage } = require('../lib/text-compose');
 // Captured from Claude Code 2.1.358 through ConPTY on 28 December 2026.
 const SCREENS = require('./fixtures/claude-input-screens.json');
 
@@ -53,8 +53,14 @@ test('vim normal mode is refused: a paste there is read as commands', () => {
 });
 
 test('commands and shell lines are refused, ordinary text is not', () => {
-  for (const t of ['/clear', '  /model', '!dir', '\n!dir']) assert.strictEqual(blockedStart(t), true, t);
-  for (const t of ['hello', 'a / b', '& so', '# note', '']) assert.strictEqual(blockedStart(t), false, t);
+  for (const t of ['/clear', '  /model', '!dir', '\n!dir']) assert.throws(() => frameMessage(t, []), /^Error: command$/, t);
+  for (const t of ['hello', 'a / b', '& so', '# note']) assert.strictEqual(frameMessage(t, []), t);
+  // With a file in front it can't be either.
+  assert.strictEqual(frameMessage('/clear', ['/x.png']), '@"/x.png" /clear');
+});
+
+test('a hidden character in front does not get a command past the check', () => {
+  for (const t of ['\x01!dir', '\x1b/clear', ' \x7f\x00!dir', '\u200b!dir', '\ufeff/clear', '\u202e !dir']) assert.throws(() => frameMessage(t, []), /^Error: command$/, JSON.stringify(t));
 });
 
 test('files go first, as quoted mentions, then the text', () => {
