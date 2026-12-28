@@ -305,6 +305,26 @@ test('one that another terminal in the folder may have started is looked at befo
   assert.deepStrictEqual([run(THREAD), run('019fb86e-0000-7580-8b4d-a512d317bcab')], [[true, false, THREAD], [false, false, THREAD]]);
 });
 
+test('and the word of it gets all the way from the service to the column, through the real bridge', async () => {
+  const { EventEmitter } = require('node:events');
+  const { CodexAppServerService } = require('../lib/codex-app-server');
+  let exposed, toWindow, n = 0;
+  vm.runInNewContext(preload, { require: () => ({ contextBridge: { exposeInMainWorld: (_name, api) => { exposed = api; } }, ipcRenderer: { invoke() {}, send() {}, removeListener() {}, on: (channel, go) => { if (channel === 'codex:threadClaimed') toWindow = go; } } }) });
+  const publish = new Function('BrowserWindow', 'isCodexThreadId', `${functionSource(main, 'publishCodexThreadClaimed')}; return publishCodexThreadClaimed;`)(
+    { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: (_channel, claim) => toWindow({}, structuredClone(claim)) } }] }, CodexSpawn.isCodexThreadId);
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', platform: 'win32', spawnProcess: () => new EventEmitter(), createSocket: () => new EventEmitter(), randomBytes: (size) => Buffer.alloc(size, ++n), setTimeout: () => ({ unref() {} }), clearTimeout: () => {}, onThreadClaimed: publish });
+  service.client = { request: () => Promise.reject(new Error('unused')) };
+  service.remoteUrl = 'ws://127.0.0.1:4567';
+  const { claimId } = await service.prepareThread({ cwd: 'D:/project' });
+  const col = { cmd: 'codex', codexManaged: true, codexClaimId: claimId, codexClaimCwd: 'D:/project', codexThreadId: null, cwd: 'D:/project' };
+  exposed.onCodexThreadClaimed(new Function('allColumns', 'window', 'persistSessions', 'startCodexThreadState', `${functionSource(renderer, 'handleCodexThreadClaimed')}; return handleCodexThreadClaimed;`)(new Map([[1, col]]), { CodexSpawn }, () => {}, () => {}));
+  const starts = (id) => service.handleNotification({ method: 'thread/started', params: { thread: { id, cwd: 'd:/Project', status: { type: 'idle' } } } });
+  starts(OLD_THREAD);
+  assert.deepStrictEqual([col.codexThreadId, !!col.codexMoved], [OLD_THREAD, false]);
+  starts(THREAD);
+  assert.equal(col.codexMoved, true, 'nothing more is sent to it');
+});
+
 test('expired fresh claims leave the loading state and persist an explicit untracked state', () => {
   const source = functionSource(renderer, 'handleCodexClaimExpired');
   const col = {

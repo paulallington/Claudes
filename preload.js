@@ -139,7 +139,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_e, claim) => {
       if (!claim || typeof claim.claimId !== 'string' || !/^[0-9a-f]{32}$/.test(claim.claimId)) return;
       if (typeof claim.threadId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claim.threadId)) return;
-      cb({ claimId: claim.claimId, threadId: claim.threadId });
+      cb({ claimId: claim.claimId, threadId: claim.threadId, ...(claim.unsure === true && { unsure: true }) });
     };
     ipcRenderer.on('codex:threadClaimed', listener);
     return () => ipcRenderer.removeListener('codex:threadClaimed', listener);

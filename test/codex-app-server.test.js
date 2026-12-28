@@ -709,4 +709,12 @@ test('another chat starting in the folder just after a fresh column was given on
   clock += 60000;
   starts(id(7), 'D:/repo/app');
   assert.deepStrictEqual(claims.slice(2), [[id(6), false]], 'a while later it is somebody starting a new chat');
+  clock += 60000;
+  await service.prepareThread({ cwd: 'D:/repo/app' });
+  starts(id(1));
+  await service.prepareThread({ cwd: 'D:/repo/app' });
+  starts(id(2)); starts(id(2));
+  assert.deepStrictEqual(claims.slice(3), [[id(1), false], [id(2), false]], 'two columns and two chats is as it should be');
+  starts(id(3));
+  assert.deepStrictEqual(claims.slice(5), [[id(1), true], [id(2), true]], 'one more than there were columns, so either could have the wrong one');
 });

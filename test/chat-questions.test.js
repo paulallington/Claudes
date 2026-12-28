@@ -99,6 +99,7 @@ test('its own words go only to the question they were for', async () => {
   assert.equal(isTyped(screen(empty), one[0], 'Dark purple'), false);
   assert.equal(isTyped(screen(typedIn), one[0], 'Dark'), false, 'more than was sent is somebody else typing');
   assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'Dark purple or green')), one[0], 'Dark purple'), false);
+  for (const more of ['Dark purple enter to submit later', 'Dark purple|', 'Dark purple enter to submit · later']) assert.equal(isTyped(screen(typedIn.replace('Dark purple', more)), one[0], 'Dark purple'), false, more);
   assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'Dark\n      purple').replace('esc to', 'esc\n to')), one[0], 'Dark purple'), true, 'in a narrow column');
   assert.deepEqual(await give([ASKING, empty, typedIn, GONE], words, on), [['4', 'Dark purple', '\r'], [null]]);
   const moved = (n) => ({ ...on, then: (chat, typed) => { if (typed.length === n) chat.program = 2; } });
