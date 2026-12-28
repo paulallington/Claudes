@@ -12,7 +12,9 @@ function setUp(t) {
   const roots = [path.join(home, 'one'), path.join(home, 'two')];
   roots.forEach((r) => fs.mkdirSync(path.join(r, 'sessions'), { recursive: true }));
   let reads = 0;
-  const file = (root, pid) => path.join(roots[root], 'sessions', pid + '.json');
+  // 1 and 2 are programs that are running (this test, and whatever started it). 9 isn't.
+  const pids = { 1: process.pid, 2: process.ppid, 9: 2 ** 31 - 9 };
+  const file = (root, pid) => path.join(roots[root], 'sessions', pids[pid] + '.json');
   return {
     file,
     put: (root, pid, sessionId, entrypoint) => fs.writeFileSync(file(root, pid), JSON.stringify({ pid, sessionId, entrypoint })),
@@ -25,7 +27,7 @@ test('a session a program started is headless, in any profile, and one in a term
   const pc = setUp(t);
   pc.put(0, 1, 'typed', 'cli');
   pc.put(0, 2, 'print', 'sdk-cli');
-  pc.put(1, 3, 'other-profile', 'sdk-ts');
+  pc.put(1, 1, 'other-profile', 'sdk-ts');
   assert.deepEqual(['typed', 'print', 'other-profile', 'nobody', '', null].map((id) => pc.check(id, true)), [false, true, true, false, false, false]);
 });
 
@@ -36,6 +38,13 @@ test('a half-written file, and one that is not a session, are passed over', (t) 
   assert.equal(pc.check('a', true), false);
   pc.put(0, 1, 'a', 'sdk-cli'); // not being found is never remembered
   assert.equal(pc.check('a', true), true);
+});
+
+test('a record left behind by one that was killed says nothing about who has the chat open now', (t) => {
+  const pc = setUp(t);
+  pc.put(0, 9, 'a', 'sdk-cli');
+  fs.writeFileSync(pc.file(0, 1), '{"sessionId":"a","entry'); // the terminal's own record, still being written
+  assert.equal(pc.check('a', true), false);
 });
 
 test('its last hooks still count after it has ended', (t) => {

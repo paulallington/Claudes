@@ -84,13 +84,14 @@ test('a dev run hands each profile back what it had, and only where the hooks ar
   });
 });
 
-test('being cut off while saving leaves the settings as they were', () => {
+test('a disk that fills up while saving leaves the settings as they were', () => {
   within({ Primary: { theme: 'dark' } }, ({ make, raw }) => {
     const before = raw('Primary'), full = () => { throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }); };
-    for (const step of ['writeFileSync', 'fsyncSync', 'renameSync']) {
+    for (const step of ['writeSync', 'fsyncSync', 'ftruncateSync']) {
       const real = fs[step];
-      // Half of it gets there, then the disk is full.
-      fs[step] = step === 'writeFileSync' ? (to, text, ...rest) => { real(to, String(text).slice(0, 5), ...rest); full(); } : full;
+      let failed = false;
+      // The first time, some of it gets there and then there's no more room. Putting the old one back needs none.
+      fs[step] = (fd, ...rest) => { if (failed) return real(fd, ...rest); failed = true; if (step === 'writeSync') real(fd, rest[0], 0, before.length + 3, 0); return full(); };
       try { assert.throws(() => make().connect(at(1)), /no space left/); } finally { fs[step] = real; }
       assert.equal(raw('Primary'), before, step);
     }
@@ -98,15 +99,39 @@ test('being cut off while saving leaves the settings as they were', () => {
   });
 });
 
-test('a settings file that is a link stays one, and keeps who can read it', { skip: process.platform === 'win32' && 'links need rights on Windows' }, () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-')), real = path.join(home, 'dotfiles.json'), link = path.join(home, 'settings.json');
+test('anybody reading the settings while they are saved finds them whole, longer or shorter', () => {
+  within({ Primary: { theme: 'dark' } }, ({ make, raw }) => {
+    const real = fs.writeSync, seen = [];
+    fs.writeSync = (...a) => { const n = real(...a); seen.push(JSON.parse(raw('Primary')).theme); return n; };
+    try { make().connect(at(1)); make().disconnect(); } finally { fs.writeSync = real; }
+    assert.deepEqual(seen, ['dark', 'dark', 'dark']);
+    assert.equal(raw('Primary'), JSON.stringify({ theme: 'dark' }, null, 2));
+  });
+});
+
+test('it is the same file afterwards, with nothing left beside it', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-')), file = path.join(home, 'settings.json'), twin = path.join(home, 'dotfiles.json');
   try {
-    fs.writeFileSync(real, '{"theme":"dark"}', { mode: 0o600 });
-    fs.symlinkSync(real, link);
-    createHookSettings({ homes: () => [{ name: 'Primary', file: link }], events: EVENTS, removedEvents: [], sentinel: SENTINEL }).connect(at(1));
-    assert.ok(fs.lstatSync(link).isSymbolicLink());
-    assert.equal(JSON.parse(fs.readFileSync(real, 'utf8')).theme, 'dark');
-    assert.equal(fs.statSync(real).mode & 0o777, 0o600);
+    fs.writeFileSync(file, '{"theme":"dark"}', { mode: 0o600 });
+    fs.linkSync(file, twin);
+    createHookSettings({ homes: () => [{ name: 'Primary', file }], events: EVENTS, removedEvents: [], sentinel: SENTINEL }).connect(at(1));
+    assert.equal(fs.readFileSync(twin, 'utf8'), fs.readFileSync(file, 'utf8'));
+    assert.equal(JSON.parse(fs.readFileSync(twin, 'utf8')).theme, 'dark');
     assert.deepEqual(fs.readdirSync(home).sort(), ['dotfiles.json', 'settings.json']);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a settings file that is a link stays one, even before the file it points to is there', { skip: process.platform === 'win32' && 'links need rights on Windows' }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-')), real = path.join(home, 'dotfiles.json'), link = path.join(home, 'settings.json');
+  const connect = () => createHookSettings({ homes: () => [{ name: 'Primary', file: link }], events: EVENTS, removedEvents: [], sentinel: SENTINEL }).connect(at(1));
+  try {
+    fs.symlinkSync(real, link);
+    for (const there of [false, true]) {
+      if (there) fs.writeFileSync(real, '{"theme":"dark"}');
+      connect();
+      assert.ok(fs.lstatSync(link).isSymbolicLink());
+      assert.ok(JSON.parse(fs.readFileSync(real, 'utf8')).hooks);
+    }
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
