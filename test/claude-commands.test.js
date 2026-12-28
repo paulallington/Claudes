@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('node:events');
-const { pickCommands, listCommands } = require('../lib/claude-commands');
+const { pickCommands, isTrusted, listCommands } = require('../lib/claude-commands');
 const { matchCommands } = require('../lib/text-composer');
 
 const ALL = [
@@ -41,6 +41,16 @@ test('the list comes from hello, in however many pieces, and Claude is always st
   assert.strictEqual(await ask(() => {}, { timeoutMs: 5 }), null);
   assert.strictEqual(stopped, 3);
   assert.strictEqual(await listCommands({ start: () => { throw new Error('ENOENT'); }, stop() {} }), null);
+});
+
+test("a folder's own settings are read only if it, or one it's in, is trusted", async () => {
+  const config = { projects: { 'D:/Work/App': { hasTrustDialogAccepted: true }, 'D:/Work/Other': { hasTrustDialogAccepted: false }, 'D:/Work/Odd': null } };
+  for (const f of ['D:\\Work\\App', 'd:\\work\\app\\', 'D:\\Work\\App\\src\\deep']) assert.strictEqual(isTrusted(f, config, 'win32'), true, f);
+  for (const f of ['D:\\Work', 'D:\\Work\\Application', 'D:\\Work\\App\\..\\Other', 'D:\\Work\\Odd', 'E:\\Work\\App']) assert.strictEqual(isTrusted(f, config, 'win32'), false, f);
+  assert.strictEqual(isTrusted('/work/App', { projects: { '/work/app': { hasTrustDialogAccepted: true } } }, 'linux'), false);
+  for (const c of [null, {}, { projects: [] }]) assert.strictEqual(isTrusted('D:\\Work\\App', c, 'win32'), false);
+  const asked = async (trusted) => { let args; await listCommands({ trusted, start: (a) => { args = a; throw new Error('enough'); }, stop() {} }); return args.join(' ').includes('--setting-sources user'); };
+  assert.deepStrictEqual([await asked(true), await asked(false), await asked(undefined)], [false, true, true]);
 });
 
 test('typing finds a name by how it starts first, then by one of its parts, then anywhere', () => {

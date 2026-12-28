@@ -76,7 +76,7 @@ const CodexWatchLog = require('./lib/codex-watch-log');
 const CodexWatchTail = require('./lib/codex-watch-tail');
 const { CodexAppServerService, REMOTE_TOKEN_ENV_NAME } = require('./lib/codex-app-server');
 const { codexInput } = require('./lib/text-compose');
-const { listCommands } = require('./lib/claude-commands');
+const { listCommands, isTrusted } = require('./lib/claude-commands');
 const { createSpawnTicketStore } = require('./lib/codex-spawn-ticket');
 const { checkAttachmentPath, checkAttachmentOpenPath, checkAttachmentContainment } = require('./lib/attachment-file-guard');
 const FindingsStore = require('./lib/findings-store');
@@ -7130,12 +7130,16 @@ ipcMain.handle('textView:commands', async (event, { cwd, profileId } = {}) => {
   if (!on.textView || !on.textViewTyping) return null;
   try {
     const folder = assertInsideAllowedRoots(cwd);
-    const key = JSON.stringify([folder, profileId || '']);
+    const profile = resolveProfileFor({ columnProfileId: profileId || PRIMARY_ID });
+    const env = Object.assign({}, process.env, (profile && profile.env) || {});
+    let trusted = false;
+    try { trusted = isTrusted(folder, JSON.parse(await fs.promises.readFile(path.join(env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json'), 'utf8'))); } catch { /* not known to be */ }
+    const key = JSON.stringify([folder, profileId || '', trusted]);
     const kept = commandLists.get(key);
     if (kept && Date.now() - kept.at < COMMANDS_KEEP_MS) return await kept.list;
-    const profile = resolveProfileFor({ columnProfileId: profileId || PRIMARY_ID });
     const list = listCommands({
-      start: (args) => spawn(getClaudePath(), args, { cwd: folder, windowsHide: true, stdio: 'pipe', env: Object.assign({}, process.env, (profile && profile.env) || {}) }),
+      trusted,
+      start: (args) => spawn(getClaudePath(), args, { cwd: folder, windowsHide: true, stdio: 'pipe', env }),
       stop: (child) => {
         if (process.platform === 'win32' && child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => { /* already gone */ });
         else child.kill();

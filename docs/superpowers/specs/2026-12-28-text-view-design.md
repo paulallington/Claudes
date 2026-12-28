@@ -174,6 +174,8 @@ Independent review of the file reader, the two IPC handlers and the sending rule
 
 - Typing `/` lists Claude's own commands, skills and plugin commands for that folder and subscription. `lib/claude-commands.js` starts
   Claude in the background, says hello and reads the list from its answer. No message is sent, and hooks and tool servers stay off. Kept two minutes.
+- Asked that way, Claude skips its trust question, and a folder's settings can name a program to run. So a folder Claude hasn't recorded as
+  trusted has none of its own settings or commands read; yours still show.
 - Offered: every skill and custom command, the skills built into Claude, and `/compact`, `/init` and `/security-review`. Other built-ins
   open a menu or answer only in Terminal. `/clear` is left out because it starts a new chat file, which a dev build doesn't notice.
 - The name is pasted first and the rest after it. As one paste, a long command becomes "[Pasted text]" and reaches Claude as plain words.
