@@ -10036,6 +10036,7 @@ html[data-text-view] .col-view-switch {
 .tv-spark { color: var(--accent); animation: tv-spark 1.4s ease-in-out infinite; }
 .tv-doing { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: tv-doing 1.4s ease-in-out infinite; }
 .tv-time { flex-shrink: 0; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.tv-spark.tv-dot { color: var(--text-primary); transform: scale(1.8); animation-name: tv-doing; }
 @keyframes tv-spark { 0%, 100% { transform: scale(0.8) rotate(0deg); opacity: 0.6; } 50% { transform: scale(1.15) rotate(60deg); opacity: 1; } }
 @keyframes tv-doing { 0%, 100% { opacity: 0.6; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .tv-spark, .tv-doing { animation: none; } }
