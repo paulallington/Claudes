@@ -294,6 +294,16 @@ test('matching claim atomically adopts and persists the real UUID while rejectin
   assert.equal(persisted.length, 1);
 });
 
+test('one that another terminal in the folder may have started is looked at before anything is sent to it', () => {
+  const run = (other) => {
+    const col = { cmd: 'codex', codexManaged: true, codexClaimId: CLAIM, codexClaimCwd: 'D:/project', codexThreadId: null, cwd: 'D:/project' };
+    new Function('allColumns', 'window', 'persistSessions', 'startCodexThreadState', `${functionSource(renderer, 'handleCodexThreadClaimed')}; return handleCodexThreadClaimed;`)(
+      new Map([[1, col], [2, { cmd: 'codex', codexManaged: true, codexThreadId: OLD_THREAD, cwd: 'D:/project', ...other }]]), { CodexSpawn }, () => {}, () => {})({ claimId: CLAIM, threadId: THREAD });
+    return [col.codexThreadId, !!col.codexMoved];
+  };
+  assert.deepStrictEqual([run({ codexMoved: true }), run({}), run({ codexMoved: true, cwd: 'D:/other' })], [[THREAD, true], [THREAD, false], [THREAD, false]]);
+});
+
 test('expired fresh claims leave the loading state and persist an explicit untracked state', () => {
   const source = functionSource(renderer, 'handleCodexClaimExpired');
   const col = {

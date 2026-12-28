@@ -130,7 +130,7 @@ test("a command is never entered in Codex's terminal over an approval question, 
   async function run(rest, on = {}) {
     const typed = [];
     let box = '', still = on.still !== false;
-    const col = { codexThreadState: { status: 'idle' }, terminal: { paste: (t) => { typed.push(t); box += t; if (on.pasted) on.pasted(col, typed); }, input: (t) => typed.push(t) } };
+    const col = { codexMoved: !!on.changed, codexThreadState: { status: 'idle' }, terminal: { paste: (t) => { typed.push(t); box += t; if (on.pasted) on.pasted(col, typed); }, input: (t) => typed.push(t) } };
     const ctx = { window: { TextCompose: compose } };
     vm.runInNewContext(between('async function runInCodexTerminal(', '\n// /clear gives'), ctx);
     const result = await ctx.runInCodexTerminal(col, { name: 'mcp', rest }, {
@@ -143,12 +143,28 @@ test("a command is never entered in Codex's terminal over an approval question, 
   assert.deepStrictEqual(await run(''), [true, ['/mcp', '\r']]);
   assert.deepStrictEqual(await run('verb\x1b[201~\rose'.replace('\r', '')), [true, ['/mcp', ' verb[201~ose', '\r']]);
   assert.deepStrictEqual(await run('a\nb'), ['one_line', []]);
+  assert.deepStrictEqual(await run('', { changed: true }), ['moved', []]);     // the terminal has gone to another chat
+  assert.deepStrictEqual(await run('', { pasted: (col) => { col.codexMoved = true; } }), ['moved', ['/mcp']]);
   assert.deepStrictEqual(await run('', { still: false }), ['changed', []]);
   assert.deepStrictEqual(await run('', { undrawn: true }), ['codex_box', []]);
   assert.deepStrictEqual(await run('', { moved: true }), ['codex_box', ['/mcp']]);
   const ask = (col) => { col.codexThreadState.status = 'needs-input'; };
   assert.deepStrictEqual(await run('', { pasted: ask }), ['codex_box', ['/mcp']]);
   assert.deepStrictEqual(await run('verbose', { pasted: (col, typed) => typed.length === 2 && ask(col) }), ['codex_box', ['/mcp', ' verbose']]);
+});
+
+test('what /clear leads to is only followed while the same program is running', async () => {
+  async function run(change) {
+    let clock = 0;
+    const col = { sessionId: 'A', projectKey: 'P', program: 1 }, ctx = { allColumns: new Map([[1, col]]), window: { SessionTarget: { resolveSessionLookupCwd: () => 'P' }, electronAPI: {
+      getRecentSessions: async () => { if (change) change(col); return [{ sessionId: 'A2' }]; }, readTextView: async () => ({ ok: true, entries: [{ k: 'q', text: '/clear' }] }) } },
+      getClaimedSessionIds: () => ({}), persistSessions() {}, ensureClawdTail() {}, codexWatchMaybeStart() {}, textDraftFor() {}, Date: { now: () => clock }, setTimeout: (go, ms) => { clock += ms; queueMicrotask(go); }, Promise };
+    vm.runInNewContext(between('async function followClear(', '\nfunction createTextComposer('), ctx);
+    await ctx.followClear(1, col, { A: true });
+    return [col.sessionId, col.clears];
+  }
+  assert.deepStrictEqual(await run(), ['A2', 0]);
+  assert.deepStrictEqual(await run((col) => { col.sessionId = 'B'; col.program = 2; }), ['B', 0]);
 });
 
 test('/resume and /new are refused rather than lose anything, or open one chat twice', async () => {

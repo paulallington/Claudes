@@ -178,6 +178,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFindingsElsewhere: () => ipcRenderer.invoke('config:getFindingsElsewhere'),
   setFindingsElsewhere: (enabled) => ipcRenderer.invoke('config:setFindingsElsewhere', enabled),
   onAnswer: (cb) => ipcRenderer.on('chat:answer', (_e, r) => cb(r)),
+  stillAsking: (chat, question) => ipcRenderer.invoke('chat:still-asking', chat, question),
   answerDone: (r) => ipcRenderer.send('chat:answer-done', r),
   onFindingsUpdated: (cb) => ipcRenderer.on('findings:updated', (_e, v) => cb(v)),
   onFindingsFocus: (cb) => ipcRenderer.on('findings:focus', (_e, v) => cb(v)),

@@ -6303,13 +6303,8 @@ ipcMain.handle('config:setAutoUpdateClaude', (event, enabled) => {
 });
 
 // Whether the Findings button opens them in another program when one offers (lib/findings-elsewhere.js), and which one is there now.
-ipcMain.handle('config:getFindingsElsewhere', () => ({ on: readConfig().findingsElsewhere !== false, name: findingsProgram() }));
-ipcMain.handle('config:setFindingsElsewhere', (event, enabled) => {
-  const cfg = readConfig();
-  cfg.findingsElsewhere = !!enabled;
-  writeConfig(cfg);
-  return { ok: true };
-});
+ipcMain.handle('config:getFindingsElsewhere', () => ({ on: !textSettings.get().findingsHere, name: findingsProgram() }));
+ipcMain.handle('config:setFindingsElsewhere', (event, enabled) => ({ ok: !!textSettings.set('findingsHere', !enabled) }));
 
 // Persisted terminal settings (font / scrollback / cursor / background colour).
 // Read by the renderer when constructing each Terminal so user prefs apply
@@ -9019,7 +9014,7 @@ function findingsProgram() {
   try { return findingsApp(JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, 'findings-app.json'), 'utf8')), Date.now()); } catch { return null; }
 }
 async function openFindingsElsewhere() {
-  if (readConfig().findingsElsewhere === false || !findingsProgram()) return false;
+  if (textSettings.get().findingsHere || !findingsProgram()) return false;
   const file = path.join(CONFIG_DIR, 'findings-open.json');
   atomicWriteJson(file, { at: Date.now() });
   for (let t = 0; t < 20; t++) {
@@ -11245,6 +11240,7 @@ ipcMain.handle('chat:passOn', async (event, asked) => {
 // --answer=<id>: the answer to a question a chat is asking, given in another program (lib/chat-questions.js). The window that has the
 // chat presses the keys. What came of it goes in <id>.done.json: { ok } or why not, "changed", "part", "closed" or "unreadable".
 const answersGiven = new Set();
+ipcMain.handle('chat:still-asking', (_event, chat, question) => !!questionsStore && Object.hasOwn(questionsStore.chats, String(chat)) && questionsStore.chats[chat].id === question);
 async function answerQuestion(id) {
   if (answersGiven.has(id)) return;
   answersGiven.add(id);
@@ -11268,7 +11264,7 @@ async function answerQuestion(id) {
         const late = setTimeout(() => end('part'), 45000);
         const end = (w) => { clearTimeout(late); ipcMain.removeListener('chat:answer-done', answered); resolve(w); };
         ipcMain.on('chat:answer-done', answered);
-        windows.forEach((w) => { try { w.webContents.send('chat:answer', { id, chat: asked.chat, questions: now.questions, answers: asked.answers }); } catch { without++; } });
+        windows.forEach((w) => { try { w.webContents.send('chat:answer', { id, chat: asked.chat, question: now.id, questions: now.questions, answers: asked.answers }); } catch { without++; } });
         if (without === windows.length) end('closed');
       });
       if (!why && questionsStore.chats[asked.chat] === now) {

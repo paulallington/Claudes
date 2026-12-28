@@ -9016,26 +9016,42 @@ if (window.electronAPI && window.electronAPI.onPutAway) window.electronAPI.onPut
 async function answerChat(request) {
   var id = window.OpenChat.findChatColumn(allColumns, request.chat), col = id === null ? null : allColumns.get(id), why = null;
   if (!col || col.element.querySelector('.exit-overlay')) { window.electronAPI.answerDone({ id: request.id, none: true }); return; }
-  var Q = window.ChatQuestions, lots = Q.keysFor(request.questions, request.answers), pressed = false;
+  var Q = window.ChatQuestions, lots = Q.keysFor(request.questions, request.answers), pressed = false, program = col.program;
   var nap = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   var until = async function (is) {
     for (var end = Date.now() + 5000; Date.now() < end; await nap(100)) if (is()) return true;
     return false;
+  };
+  // One key, if it's still that chat, that asking of it (another can have the same words), and what should be on the screen is.
+  var press = async function (key, is) {
+    var asked = await window.electronAPI.stillAsking(request.chat, request.question);
+    if (!asked || allColumns.get(id) !== col || col.program !== program || window.OpenChat.findChatColumn(allColumns, request.chat) !== id || !is()) return false;
+    pressed = true;
+    wsSend({ type: 'write', id: id, data: key });
+    await nap(250);
+    return true;
   };
   if (!lots || col.answering) why = 'changed';
   else {
     col.answering = true;
     try {
       for (var i = 0; i < lots.length && !why; i++) {
-        var q = request.questions[i], picks = q && !(request.answers[i].words || '').trim();
+        var q = request.questions[i], picks = q && request.answers[i].picks || [];
         var there = function () { return q ? Q.isAsking(col.terminal, q) : Q.isConfirming(col.terminal); };
-        if (!await until(there)) why = pressed ? 'part' : 'changed';
-        for (var k = 0; k < lots[i].length && !why; k++) {
-          if ((k === 0 || picks) && !there() || allColumns.get(id) !== col) { why = pressed ? 'part' : 'changed'; break; }
-          pressed = true;
-          wsSend({ type: 'write', id: id, data: lots[i][k] });
-          await nap(250);
+        var ticked = function () { var left = Q.stillToTick(col.terminal, q, picks); return !!left && !left.length; };
+        var ok = await until(there);
+        if (ok && q && q.multiple) {
+          var left = Q.stillToTick(col.terminal, q, picks);
+          ok = !!left;
+          for (var t = 0; ok && t < left.length; t++) ok = await press(String(left[t] + 1), there);
+          ok = ok && await until(ticked) && await press(lots[i][0], ticked);
+        } else {
+          for (var k = 0; ok && k < lots[i].length; k++) {
+            var typed = function () { return Q.isTyped(col.terminal, q, lots[i][1]); };
+            ok = (k < 2 || await until(typed)) && await press(lots[i][k], k < 2 ? there : typed);
+          }
         }
+        if (!ok) why = pressed ? 'part' : 'changed';
       }
       var last = request.questions[request.questions.length - 1];
       if (!why && !await until(function () { return !Q.isAsking(col.terminal, last) && !Q.isConfirming(col.terminal); })) why = 'part';
@@ -13123,6 +13139,7 @@ async function runTextCommand(id, col, command, list, tools) {
 async function runInCodexTerminal(col, command, tools) {
   function no(why) { return { ok: false, why: why }; }
   function asked() { return !!col.codexThreadState && col.codexThreadState.status === 'needs-input'; }
+  if (col.codexMoved) return no('moved');
   var Compose = window.TextCompose;
   var words;
   try { words = Compose.frameMessage(command.rest, [], true).trim(); } catch (e) { return no(e.message); }
@@ -13146,6 +13163,7 @@ async function runInCodexTerminal(col, command, tools) {
     held.type(function () { col.terminal.paste(' ' + words); });
     if (!await holds(words)) return no('codex_box');
   }
+  if (col.codexMoved) return no('moved');
   col.terminal.input('\r', true);
   return { ok: true, openTerminal: true };
 }
@@ -13153,11 +13171,14 @@ async function runInCodexTerminal(col, command, tools) {
 // /clear gives Claude a new chat file. Hooks say which, but not in a dev build and not until the next message, so look
 // for the one that says it was cleared from this one. Two in a row are followed one after the other.
 async function followClear(id, col, before) {
-  col.clears = (col.clears || 0) + 1;
+  // Put on another chat since, its program is another one, and what the last one cleared is nothing to do with it.
+  var program = col.program;
+  col.clears = col.clearsIn === program ? (col.clears || 0) + 1 : 1;
+  col.clearsIn = program;
   col.clearsUntil = Date.now() + 6000;
   if (col.clears > 1) return;
   var folder = window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey);
-  function gone() { return allColumns.get(id) !== col || !col.clears; }
+  function gone() { return allColumns.get(id) !== col || col.program !== program || !col.clears; }
   while (!gone() && Date.now() < col.clearsUntil) {
     await new Promise(function (r) { setTimeout(r, 300); });
     if (gone()) break;
@@ -13184,7 +13205,7 @@ async function followClear(id, col, before) {
       break;
     }
   }
-  col.clears = 0;
+  if (col.clearsIn === program) col.clears = 0;
 }
 
 function createTextComposer(id, col) {
@@ -16788,7 +16809,7 @@ document.getElementById('setting-agent-repos-dir').addEventListener('keydown', f
   };
   showElsewhere();
   document.querySelector('[data-settings-tab="automations"]').addEventListener('click', showElsewhere); // it may have started since
-  if (elsewhereEl) elsewhereEl.addEventListener('change', function () { window.electronAPI.setFindingsElsewhere(elsewhereEl.checked).then(showElsewhere); });
+  if (elsewhereEl) elsewhereEl.addEventListener('change', function () { window.electronAPI.setFindingsElsewhere(elsewhereEl.checked).then(function (r) { if (!r.ok) showToast('That couldn\u2019t be saved just now. Try again in a moment.', { kind: 'warn' }); showElsewhere(); }); });
   if (autoUpdEl) {
     autoUpdEl.addEventListener('change', function () {
       if (window.electronAPI && window.electronAPI.setAutoUpdateClaude) {
@@ -18461,6 +18482,8 @@ function handleCodexThreadClaimed(claim) {
   if (matches.length !== 1) return;
   var match = matches[0];
   match.col.codexThreadId = claim.threadId;
+  // One whose terminal was told to start another chat could be the one that started this. Then it's looked at before anything's sent to it.
+  allColumns.forEach(function (other) { if (other !== match.col && other.codexManaged && other.codexMoved && other.cwd === match.col.cwd) match.col.codexMoved = true; });
   match.col.codexClaimId = null;
   match.col.codexClaimCwd = null;
   if (match.col.textDraft) textDraftFor(match.id, match.col);

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { questionFrom, nextQuestions, parseAnswer, keysFor, isAsking, isConfirming } = require('../lib/chat-questions');
+const { questionFrom, nextQuestions, parseAnswer, keysFor, isAsking, isTyped, stillToTick, isConfirming } = require('../lib/chat-questions');
 
 const colour = { question: 'Which colour?', header: 'Colour', multiSelect: false, options: [{ label: 'Red', description: 'Choose Red' }, { label: 'Green', description: 'Choose Green' }, { label: 'Blue' }] };
 const sizes = { question: 'Which sizes?', header: 'Sizes', multiSelect: true, options: [{ label: 'Small' }, { label: 'Medium' }, { label: 'Large' }] };
@@ -27,8 +27,8 @@ test('it is kept while it is being asked, and gone once the chat has moved on', 
 test('the answer is the keys a person would press', () => {
   assert.deepEqual(keysFor(one, [{ picks: [1] }]), [['2']]);
   assert.deepEqual(keysFor(one, [{ words: ' Purple\nplease ' }]), [['4', 'Purple please', '\r']]);
-  assert.deepEqual(keysFor(many, [{ picks: [2, 0] }]), [['1', '3', RIGHT], ['\r']]);
-  assert.deepEqual(keysFor(both, [{ picks: [0] }, { picks: [1] }]), [['1'], ['2', RIGHT], ['\r']]);
+  assert.deepEqual(keysFor(many, [{ picks: [2, 0] }]), [[RIGHT], ['\r']]);
+  assert.deepEqual(keysFor(both, [{ picks: [0] }, { picks: [1] }]), [['1'], [RIGHT], ['\r']]);
   assert.deepEqual(keysFor(one, [{ words: 'a\x1b[Ab\u202e\x03' }]), [['4', 'a[Ab', '\r']], 'nothing that is another key');
   for (const no of [null, [], [{}], [{ picks: [3] }], [{ picks: [-1] }], [{ picks: ['1'] }], [{ picks: [0, 1] }], [{ picks: [0], words: 'and' }], [{ words: 'x'.repeat(1001) }], [{ words: '\x1b' }], [{ picks: [0] }, { picks: [0] }]]) assert.equal(keysFor(one, no), null, JSON.stringify(no));
   assert.equal(keysFor(many, [{ words: 'Huge' }]), null, 'own words with several ticks is for the chat itself');
@@ -71,15 +71,15 @@ test('wired up: heard from the hook, refused if it is out of date, and Claudes s
 
 const vm = require('node:vm');
 /** answerChat from the renderer, with a chat that shows each page in turn as keys arrive. */
-async function give(pages, answers, { col = {}, questions = both } = {}) {
+async function give(pages, answers, { col = {}, questions = both, then = () => {}, asked = () => true } = {}) {
   const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'renderer.js'), 'utf8').replaceAll('\r\n', '\n'), from = source.indexOf('async function answerChat(');
   const typed = [], done = [];
   let clock = 0;
   const terminal = { rows: 20, buffer: { active: { baseY: 0, getLine: (i) => ({ translateToString: () => (pages[Math.min(typed.length, pages.length - 1)].split('\n')[i] || '') }) } } };
   const chat = col === null ? null : { sessionId: 'chat-1', terminal, element: { querySelector: () => null }, ...col };
-  const world = { window: { OpenChat: { findChatColumn: () => chat ? 7 : null }, ChatQuestions: require('../lib/chat-questions'), electronAPI: { answerDone: (r) => done.push(r) } },
-    allColumns: new Map([[7, chat]]), wsSend: (m) => typed.push(m.data), Date: { now: () => clock }, setTimeout: (go, ms) => { clock += ms; queueMicrotask(go); }, Promise };
-  await vm.runInNewContext(source.slice(from, source.indexOf('\n}', from) + 2) + '; answerChat(' + JSON.stringify({ id: 'r', chat: 'chat-1', questions, answers }) + ')', world);
+  const world = { window: { OpenChat: { findChatColumn: () => chat ? 7 : null }, ChatQuestions: require('../lib/chat-questions'), electronAPI: { answerDone: (r) => done.push(r), stillAsking: async (c, q) => c === 'chat-1' && q === 'q-1' && asked(typed) } },
+    allColumns: new Map([[7, chat]]), wsSend: (m) => { typed.push(m.data); then(chat, typed); }, Date: { now: () => clock }, setTimeout: (go, ms) => { clock += ms; queueMicrotask(go); }, Promise };
+  await vm.runInNewContext(source.slice(from, source.indexOf('\n}', from) + 2) + '; answerChat(' + JSON.stringify({ id: 'r', chat: 'chat-1', question: 'q-1', questions, answers }) + ')', world);
   return [typed, done.map((d) => d.none ? 'none' : d.why)];
 }
 const SIZES = (a, b) => ` Which sizes?\n ❯ 1. [${a}] Small\n 2. [${b}] Medium\n 3. [ ] Large\n space to toggle · esc to cancel`, CONFIRM = ' ❯ 1. Submit answers\n 2. Cancel\n esc to cancel', GONE = '● Answered\n❯';
@@ -91,4 +91,30 @@ test('each key is pressed only while its question is there', async () => {
   assert.deepEqual(await give([ASKING, ' Run this command?\n ❯ 1. Yes\n 2. No\n esc to cancel'], answers), [['2'], ['part']], 'a permission prompt came up, and is left alone');
   assert.deepEqual(await give([ASKING, GONE], [{ picks: [0] }], { questions: one, col: { answering: true } }), [[], ['changed']], 'one answer at a time');
   assert.deepEqual(await give([ASKING], answers, { col: null }), [[], ['none']], 'not in this window');
+});
+
+test('its own words go only to the question they were for', async () => {
+  const words = [{ words: 'Dark purple' }], typedIn = ' Which colour?\n 1. Red\n 2. Green\n 3. Blue\n ❯ 4. Dark purple\n esc to cancel', empty = ASKING, on = { questions: one };
+  assert.equal(isTyped(screen(typedIn), one[0], 'Dark purple'), true);
+  assert.equal(isTyped(screen(empty), one[0], 'Dark purple'), false);
+  assert.deepEqual(await give([ASKING, empty, typedIn, GONE], words, on), [['4', 'Dark purple', '\r'], [null]]);
+  const moved = (n) => ({ ...on, then: (chat, typed) => { if (typed.length === n) chat.program = 2; } });
+  assert.deepEqual(await give([ASKING, empty, typedIn, GONE], words, moved(1)), [['4'], ['part']], 'the column was put on another chat, which has nothing typed into it');
+  assert.deepEqual(await give([ASKING, empty, typedIn, GONE], words, moved(2)), [['4', 'Dark purple'], ['part']]);
+  assert.deepEqual(await give([ASKING, empty, empty], words, on), [['4', 'Dark purple'], ['part']], 'no Enter unless the words are there');
+  assert.deepEqual(await give([ASKING, ' Run this command?\n ❯ 1. Yes\n 2. No\n esc to cancel'], words, on), [['4'], ['part']]);
+});
+
+test('another question with the same words is not the one that was answered', async () => {
+  assert.deepEqual(await give([ASKING, GONE], [{ picks: [0] }], { questions: one, asked: () => false }), [[], ['changed']]);
+  assert.deepEqual(await give([ASKING, SIZES(' ', ' ')], [{ picks: [0] }, { picks: [0] }], { asked: (typed) => !typed.length }), [['1'], ['part']]);
+});
+
+test('what was ticked already is taken into account, and only what was asked for is confirmed', async () => {
+  const pick = (...picks) => [{ picks }], on = { questions: many };
+  assert.deepEqual([stillToTick(screen(SIZES('✔', ' ')), many[0], [1]), stillToTick(screen(SIZES('✔', '✔')), many[0], [0, 1]), stillToTick(screen(ASKING), many[0], [1])], [[0, 1], [], null]);
+  assert.equal(stillToTick(screen(' Which sizes?\n 1. [ ] Small\n 2. [ ] Medium\n 3. [ ] Large\n ❯ 4. [✔] Huge\n esc to cancel'), many[0], [1]), null, 'and words of its own');
+  assert.deepEqual(await give([SIZES('✔', ' '), SIZES(' ', ' '), SIZES(' ', '✔'), CONFIRM, GONE], pick(1), on), [['1', '2', RIGHT, '\r'], [null]]);
+  assert.deepEqual(await give([SIZES('✔', ' '), CONFIRM, GONE], pick(0), on), [[RIGHT, '\r'], [null]], 'not pressed twice, which would take it off');
+  assert.deepEqual(await give([SIZES(' ', ' '), SIZES('✔', ' ')], pick(1), on), [['2'], ['part']], 'the wrong one came on, so nothing is confirmed');
 });
