@@ -12903,11 +12903,15 @@ async function chatsToResume(id, col) {
     return s.sessionId !== col.sessionId && !taken[s.sessionId] && window.SessionTarget.isUsableSessionTarget(s);
   }).slice(0, 30);
   var titles = await Promise.all(chats.map(function (s) { return window.electronAPI.getSessionTitle(folder, s.sessionId, col.profileId).catch(function () { return ''; }); }));
-  return chats.map(function (s, i) {
-    // A chat that began with a command has the tags around it for a title.
+  return Promise.all(chats.map(async function (s, i) {
+    // A chat that began with a command has the tags around it for a title. After /clear, its first question says more.
     var began = /^command-(?:message|name)\/?([\w:.-]+)/.exec(titles[i] || '');
-    return choice(s.sessionId, began ? '/' + began[1] : /^local-command-/.test(titles[i] || '') ? '' : titles[i], s.modified);
-  });
+    if (began && began[1] !== 'clear') return choice(s.sessionId, '/' + began[1], s.modified);
+    if (titles[i] && !began && !/^local-command-/.test(titles[i])) return choice(s.sessionId, titles[i], s.modified);
+    var read = await window.electronAPI.readTextView({ projectKey: col.projectKey, cwd: folder, sessionId: s.sessionId, profileId: col.profileId || null }).catch(function () { return {}; });
+    var asked = (read.ok ? read.entries : []).find(function (e) { return e.k === 'q' && e.text && !/^\/clear\b/.test(e.text); });
+    return choice(s.sessionId, asked && asked.text.split('\n')[0].slice(0, 80), s.modified);
+  }));
 }
 
 // Resolves to a send's result, or null for a command that's sent like any other.
@@ -12975,20 +12979,26 @@ async function runInCodexTerminal(col, command, tools) {
   return { ok: true, openTerminal: true };
 }
 
-// /clear gives Claude a new chat file. Hooks say which, but not in a dev build and not until the next message, so
-// look for the one that starts with it.
+// /clear gives Claude a new chat file. Hooks say which, but not in a dev build and not until the next message, so look
+// for the one that says it was cleared from this one. Two in a row are followed one after the other.
 async function followClear(id, col, before) {
-  var was = col.sessionId;
+  col.clears = (col.clears || 0) + 1;
+  col.clearsUntil = Date.now() + 6000;
+  if (col.clears > 1) return;
   var folder = window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey);
-  for (var i = 0; i < 20; i++) {
+  function gone() { return allColumns.get(id) !== col || !col.clears; }
+  while (!gone() && Date.now() < col.clearsUntil) {
     await new Promise(function (r) { setTimeout(r, 300); });
-    if (allColumns.get(id) !== col || col.sessionId !== was) return;
+    if (gone()) break;
+    var was = col.sessionId;
     var taken = getClaimedSessionIds(id, col.profileId);
-    var fresh = (await window.electronAPI.getRecentSessions(folder, col.profileId)).filter(function (s) { return !before[s.sessionId] && !taken[s.sessionId]; });
+    var fresh = (await window.electronAPI.getRecentSessions(folder, col.profileId)).filter(function (s) { return !before[s.sessionId] && !taken[s.sessionId] && s.sessionId !== was; });
     for (var n = 0; n < fresh.length; n++) {
       var read = await window.electronAPI.readTextView({ projectKey: col.projectKey, cwd: folder, sessionId: fresh[n].sessionId, profileId: col.profileId || null });
       var first = read.ok && read.entries.find(function (e) { return e.k === 'q'; });
-      if (!first || !/^\/clear\b/.test(first.text) || allColumns.get(id) !== col || col.sessionId !== was) continue;
+      if (!first || gone() || col.sessionId !== was) continue;
+      // An older Claude doesn't say. Then it has to be the only new one, and start with /clear.
+      if (read.clearedFrom ? read.clearedFrom !== was : fresh.length > 1 || !/^\/clear\b/.test(first.text)) continue;
       col.sessionId = fresh[n].sessionId;
       if (col.textDraft) textDraftFor(id, col);
       col.sessionMtime = 0;
@@ -12999,9 +13009,11 @@ async function followClear(id, col, before) {
       persistSessions(col.projectKey, col.workspaceId);
       ensureClawdTail(id);
       codexWatchMaybeStart();
-      return;
+      col.clears--;
+      break;
     }
   }
+  col.clears = 0;
 }
 
 function createTextComposer(id, col) {

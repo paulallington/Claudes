@@ -118,3 +118,11 @@ test('a glance at a column on the way elsewhere does not count as reading it', (
   TV.leave(c, 2000000);
   assert.strictEqual(c.textLeftAt, 1006000, 'leaving twice keeps the first');
 });
+
+test('a chat says which one it was cleared from', () => {
+  const { clearedFrom } = require('../lib/text-view');
+  const from = (sessions) => JSON.stringify({ type: 'derived-from', sessions });
+  assert.strictEqual(clearedFrom('{"type":"mode"}\n' + from([{ id: 'a', via: 'subprocess' }]) + '\n' + from([{ id: 'b', via: 'clear' }])), 'b');
+  assert.strictEqual(clearedFrom(from([{ id: 'a', via: 'subprocess' }])), '');
+  assert.strictEqual(clearedFrom(from([null, { via: 'clear' }]) + '\n"derived-from" {half'), '');
+});

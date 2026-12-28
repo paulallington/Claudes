@@ -44,7 +44,7 @@ const { chooseInstallCommand, FALLBACK_INSTALL_COMMAND } = require('./lib/headro
 const { planHeadroomWatchdog } = require('./lib/headroom-watchdog');
 const { columnTranscriptPath, resolveTranscriptPath, isUnderProjectsRoot } = require('./lib/voice-transcript-path');
 const { readTail, readSince } = require('./lib/transcript-tail');
-const { slimEntries } = require('./lib/text-view');
+const { slimEntries, clearedFrom } = require('./lib/text-view');
 const { slimCodex, codexTranscriptPath } = require('./lib/codex-transcript');
 const { pictureType, picturePath } = require('./lib/picture-type');
 const { isReallyInside, isPlainFolder, realLocalPath } = require('./lib/real-path');
@@ -7067,7 +7067,7 @@ ipcMain.handle('textView:read', async (event, args) => {
     const r = offset(a.after) !== null
       ? await readSince(thePath, a.after, { withMark: true, mark: typeof a.mark === 'string' ? a.mark : '' })
       : await readTail(thePath, offset(a.before) !== null ? { before: a.before } : { withMark: true });
-    return { ok: true, entries: (codex ? slimCodex : slimEntries)(r.content), start: r.start, end: r.end, mark: r.mark || '', reset: !!r.reset };
+    return { ok: true, entries: (codex ? slimCodex : slimEntries)(r.content), start: r.start, end: r.end, mark: r.mark || '', reset: !!r.reset, clearedFrom: codex || r.start ? '' : clearedFrom(r.content) };
   } catch (err) {
     return { ok: false, error: String((err && err.code) || 'read_failed') };
   }
@@ -8920,7 +8920,7 @@ ipcMain.handle('codex:sendMessage', async (event, { threadId, text, paths, comma
 });
 
 ipcMain.handle('codex:listThreads', async (event, cwd) => {
-  if (!codexAppServer) return [];
+  if (!codexAppServer || !textSettings.get().textViewTyping) return [];
   try { return await codexAppServer.listThreads(assertInsideAllowedRoots(cwd)); } catch { return []; }
 });
 
