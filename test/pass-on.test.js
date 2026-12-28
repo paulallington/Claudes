@@ -45,6 +45,6 @@ test('wired up: nothing is run for it, and Claudes has its own window to fall ba
   assert.match(part, /if \(await openFindingsElsewhere\(\)\.catch\(\(\) => false\)\) return \{ ok: true \};\n\s*createFindingsStickyWindow\(\);/);
   const pass = main.slice(main.indexOf("ipcMain.handle('chat:passOn'"));
   assert.doesNotMatch(pass.slice(0, pass.indexOf('\n});')), /send:/);
-  assert.match(renderer, /config\.projects\[projIndex\]\.passOn = !config\.projects\[projIndex\]\.passOn;\n\s*window\.electronAPI\.saveProjects\(config\);/);
+  assert.match(renderer, /setProjectPassOn\(\{ path: config\.projects\[projIndex\]\.path, on: !config\.projects\[projIndex\]\.passOn \}\);/);
   assert.match(read('index.html'), /lib\/pass-on\.js/);
 });

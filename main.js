@@ -28,7 +28,7 @@ const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
 const { parseOpenChat, parseOpenAutomation, parseOpenRun, parsePutAway } = require('./lib/open-chat');
 const { parseNewChat, readNewChat } = require('./lib/new-chat');
-const { nextQuestions, parseAnswer, keysFor } = require('./lib/chat-questions');
+const { nextQuestions, withoutChat, parseAnswer, keysFor } = require('./lib/chat-questions');
 const { findingsApp } = require('./lib/findings-elsewhere');
 const { addDesktopResult } = require('./lib/desktop-results');
 const { addPlanLimits } = require('./lib/plan-limits-file');
@@ -611,7 +611,7 @@ function preserveManagedSettings(cfg) {
         const saved = project && projects.get(project.path);
         if (saved && Array.isArray(saved.layouts)) project.layouts = saved.layouts;
         // Only voice:setProject changes these, so a window with an old copy can't turn a project's voice back on.
-        for (const field of project ? ['voiceOn', 'voiceMuted'] : []) {
+        for (const field of project ? ['voiceOn', 'voiceMuted', 'passOn'] : []) {
           if (saved && saved[field] !== undefined) project[field] = saved[field];
           else delete project[field];
         }
@@ -6136,11 +6136,24 @@ let questionsStore = null;      // the same: only this process writes it
 function keepQuestion(event) {
   try {
     const next = nextQuestions(questionsStore, event, Date.now());
-    if (!next) return;
-    questionsStore = next;
-    atomicWriteJson(QUESTIONS_FILE, next);
+    if (next) saveQuestions(next);
   } catch (err) { console.error('[questions]', err && err.message); }
 }
+function saveQuestions(next) {
+  questionsStore = next;
+  atomicWriteJson(QUESTIONS_FILE, next, true);
+}
+function questionOver(chat) {
+  try {
+    const next = withoutChat(questionsStore, chat);
+    if (next) saveQuestions(next);
+  } catch (err) { console.error('[questions]', err && err.message); }
+}
+/** At the start and the end: nobody's asking anything while Claudes isn't running. */
+function noQuestions() {
+  try { if (fs.existsSync(QUESTIONS_FILE)) saveQuestions({ version: 1, chats: {} }); } catch (err) { console.error('[questions]', err && err.message); }
+}
+ipcMain.on('chat:over', (_event, chat) => questionOver(chat));
 ipcMain.on('column:allocateId', (event) => { event.returnValue = columnIdAllocator.next(); });
 ipcMain.handle('pty:getPort', () => ptyActualPort);
 ipcMain.handle('pty:getAuthToken', () => PTY_AUTH_TOKEN);
@@ -6746,7 +6759,7 @@ async function voiceFetch(url, options) {
 // Turn a project's voice on or off (see lib/voice-projects.js): saved at once, and every window is told.
 ipcMain.handle('voice:setProject', (event, change) => {
   const { path: projectPath, field, on } = change || {};
-  if (field !== 'voiceOn' && field !== 'voiceMuted') return { ok: false };
+  if (field !== 'voiceOn' && field !== 'voiceMuted' && field !== 'passOn') return { ok: false };
   flushPendingConfig();
   const cfg = readConfig();
   const project = cfg.projects.find((p) => p.path === projectPath);
@@ -11253,24 +11266,23 @@ async function answerQuestion(id) {
     const now = asked && typeof asked.chat === 'string' && Object.hasOwn(chats, asked.chat) ? chats[asked.chat] : null;
     if (!now || now.id !== asked.question) why = 'changed';
     else if (keysFor(now.questions, asked.answers)) {
-      const windows = BrowserWindow.getAllWindows();
+      // Only these have chats. One that closes before it has said it hasn't got this one may have had it.
+      const windows = [mainWindow, ...popoutWindows.values()].filter((w) => w && !w.isDestroyed());
       why = await new Promise((resolve) => {
         let without = 0;
+        const shut = () => end('part');
         const answered = (_event, r) => {
           if (!r || r.id !== id) return;
           if (!r.none) end(typeof r.why === 'string' ? r.why : null);
           else if (++without === windows.length) end('closed');
         };
         const late = setTimeout(() => end('part'), 45000);
-        const end = (w) => { clearTimeout(late); ipcMain.removeListener('chat:answer-done', answered); resolve(w); };
+        const end = (w) => { clearTimeout(late); ipcMain.removeListener('chat:answer-done', answered); windows.forEach((one) => { try { one.removeListener('closed', shut); } catch { /* gone */ } }); resolve(w); };
         ipcMain.on('chat:answer-done', answered);
-        windows.forEach((w) => { try { w.webContents.send('chat:answer', { id, chat: asked.chat, question: now.id, questions: now.questions, answers: asked.answers }); } catch { without++; } });
+        windows.forEach((w) => { try { w.once('closed', shut); w.webContents.send('chat:answer', { id, chat: asked.chat, question: now.id, questions: now.questions, answers: asked.answers }); } catch { without++; } });
         if (without === windows.length) end('closed');
       });
-      if (!why && questionsStore.chats[asked.chat] === now) {
-        delete questionsStore.chats[asked.chat];
-        atomicWriteJson(QUESTIONS_FILE, questionsStore);
-      }
+      if ((!why || why === 'closed') && questionsStore.chats[asked.chat] === now) questionOver(asked.chat);
     }
   } catch (err) { console.error('[answer]', err && err.message); }
   try { fs.writeFileSync(path.join(REQUESTS_DIR, id + '.done.json'), JSON.stringify(why ? { ok: false, why } : { ok: true })); } catch { /* nobody to tell */ }
@@ -11281,8 +11293,15 @@ async function answerQuestion(id) {
 // In dev mode (not packaged), skip single-instance lock so dev can run alongside production
 const isDev = !app.isPackaged;
 const gotLock = isDev || app.requestSingleInstanceLock();
+const answerNobodyHas = gotLock && parseAnswer(process.argv);
 if (!gotLock) {
   app.quit();
+} else if (answerNobodyHas || parsePutAway(process.argv)) {
+  // Asked of a Claudes that isn't running, so there's no such chat to answer or put away, and no reason to open.
+  if (answerNobodyHas) {
+    try { fs.rmSync(path.join(REQUESTS_DIR, answerNobodyHas + '.json'), { force: true }); fs.writeFileSync(path.join(REQUESTS_DIR, answerNobodyHas + '.done.json'), JSON.stringify({ ok: false, why: 'closed' })); } catch { /* nobody to tell */ }
+  }
+  app.exit(0);
 } else {
   if (!isDev) {
     app.on('second-instance', (_event, argv) => {
@@ -11318,6 +11337,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     seedAuthorizedProjectRoots(); // authorize pre-existing project roots BEFORE the renderer can persist new ones
     reconcileInterruptedHeadlessRuns();
+    noQuestions();
     setTimeout(prunePastedImages, 60 * 1000).unref();
     setTimeout(pruneTextViewImages, 60 * 1000).unref();
     await startPtyServer();
@@ -11485,7 +11505,7 @@ app.on('before-quit', () => {
   step('before-quit: done');
 });
 
-app.on('will-quit', () => { diagLog('[quit] will-quit fired'); });
+app.on('will-quit', () => { diagLog('[quit] will-quit fired'); if (gotLock) noQuestions(); });
 app.on('quit', () => { diagLog('[quit] quit fired'); });
 
 // Renderer/child-process death and blocked-unload capture — classic culprits

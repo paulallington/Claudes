@@ -220,6 +220,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   revealVoiceLog: () => ipcRenderer.invoke('voice:revealLog'),
   onVoiceHookEvent: (cb) => ipcRenderer.on('voice:hookEvent', (e, ev) => cb(ev)),
   setProjectVoice: (o) => ipcRenderer.invoke('voice:setProject', o),
+  setProjectPassOn: (o) => ipcRenderer.invoke('voice:setProject', { path: o.path, field: 'passOn', on: o.on }), // saved and told the same way
+  chatOver: (chat) => ipcRenderer.send('chat:over', chat),
   onVoiceProjectChanged: (cb) => ipcRenderer.on('voice:projectChanged', (_e, c) => cb(c)),
   onVoiceSettingsChanged: (cb) => ipcRenderer.on('voice:settingsChanged', () => cb()),
   readMcp: (projectPath) => ipcRenderer.invoke('mcp:read', projectPath),

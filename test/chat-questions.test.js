@@ -118,3 +118,38 @@ test('what was ticked already is taken into account, and only what was asked for
   assert.deepEqual(await give([SIZES('✔', ' '), CONFIRM, GONE], pick(0), on), [[RIGHT, '\r'], [null]], 'not pressed twice, which would take it off');
   assert.deepEqual(await give([SIZES(' ', ' '), SIZES('✔', ' ')], pick(1), on), [['2'], ['part']], 'the wrong one came on, so nothing is confirmed');
 });
+
+test('a chat that has been killed is not asking any more', () => {
+  const { withoutChat } = require('../lib/chat-questions');
+  const store = { version: 1, chats: { a: { id: 1 }, b: { id: 2 } } };
+  assert.deepEqual(withoutChat(store, 'a'), { version: 1, chats: { b: { id: 2 } } });
+  assert.deepEqual([withoutChat(store, 'c'), withoutChat(null, 'a'), withoutChat(store, 'toString'), withoutChat(store, null)], [null, null, null, null]);
+});
+
+test('questions: nobody is asking at the start or the end, or in a chat that is over', () => {
+  const read = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', f), 'utf8').replaceAll('\r\n', '\n');
+  const main = read('main.js'), page = read('renderer.js');
+  assert.match(main, /reconcileInterruptedHeadlessRuns\(\);\n\s+noQuestions\(\);/);
+  assert.match(main, /'will-quit'[^\n]*noQuestions\(\)/);
+  assert.match(page, /function removeColumn\(id\) \{[\s\S]{0,1400}chatOver\(col\);/);
+  assert.match(page, /msg\.type === 'exit'[\s\S]{0,160}chatOver\(col2\);/);
+});
+
+test('an answer is only asked of windows with chats, and one that closes on the way ends it at once', async () => {
+  const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8').replaceAll('\r\n', '\n');
+  const from = main.indexOf('async function answerQuestion('), EventEmitter = require('events');
+  const give = async (act) => {
+    const wrote = {}, ipcMain = new EventEmitter(), now = { id: 'q', questions: [] }, over = [];
+    const win = () => Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents: { send: () => {} } });
+    const mainWindow = win(), popout = win();
+    const world = { answersGiven: new Set(), fs: { statSync: () => ({ size: 9 }), readFileSync: () => JSON.stringify({ chat: 'c', question: 'q', answers: [] }), unlinkSync: () => {}, writeFileSync: (f, t) => { wrote.done = JSON.parse(t); } }, path: require('path'), REQUESTS_DIR: 'r', questionsStore: { chats: { c: now } }, keysFor: () => [], mainWindow, popoutWindows: new Map([['p', popout]]), ipcMain, questionOver: (c) => over.push(c), setTimeout, clearTimeout, console };
+    require('vm').runInNewContext(main.slice(from, main.indexOf('\n}', from) + 2) + '; this.done = answerQuestion("x")', world);
+    act({ ipcMain, mainWindow, popout });
+    await world.done;
+    return [wrote.done, over, popout.listenerCount('closed') + ipcMain.listenerCount('chat:answer-done')];
+  };
+  const none = (w) => w.ipcMain.emit('chat:answer-done', {}, { id: 'x', none: true });
+  assert.deepEqual(await give((w) => { none(w); none(w); }), [{ ok: false, why: 'closed' }, ['c'], 0]);
+  assert.deepEqual(await give((w) => { none(w); w.popout.emit('closed'); }), [{ ok: false, why: 'part' }, [], 0]);
+  assert.deepEqual(await give((w) => w.ipcMain.emit('chat:answer-done', {}, { id: 'x' })), [{ ok: true }, ['c'], 0]);
+});

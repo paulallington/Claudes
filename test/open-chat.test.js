@@ -125,6 +125,23 @@ test('put away: a plain id only, into the dock and nothing more', () => {
   assert.deepEqual([away(null, { allColumns: both('a'), maximizedColumnId: 8 }), away(null, { allColumns: both('b'), maximizedColumnId: 8 }), away(null, { allColumns: both('a'), maximizedColumnId: 7 })], [[['big 8', 7, 'big 8'], 2], [[7], 2], [[7], 2]]);
 });
 
+test('put away: whoever is typing somewhere else is left there', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8').replaceAll('\r\n', '\n'), cut = (from) => source.slice(source.indexOf(from), source.indexOf('\n}', source.indexOf(from)) + 2);
+  const did = [], allColumns = new Map([[7, { sessionId: ID, projectKey: 'a' }], [8, { projectKey: 'a' }]]);
+  const world = { window: { OpenChat: { findChatColumn } }, allColumns, maximizedColumnId: 8, stateKey: (p) => p, did, projectStates: { get: () => { did.push('focused'); return null; } } };
+  world.minimizeColumn = () => world.setFocusedColumn(8);
+  world.toggleMaximizeColumn = () => world.setFocusedColumn(8);
+  vm.runInNewContext('var focusStays = false;' + cut('function setFocusedColumn(') + cut('function putChatAway(') + ';putChatAway(' + JSON.stringify(ID) + ')', world);
+  assert.deepEqual(did, []);
+  world.setFocusedColumn(8);
+  assert.deepEqual(did, ['focused'], 'and a click works again afterwards');
+});
+
+test('put away: asked of a Claudes that is not running, it does not open', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(main, /else if \(answerNobodyHas \|\| parsePutAway\(process\.argv\)\) \{[\s\S]{0,700}app\.exit\(0\);\n\} else \{/);
+});
+
 test('put away: wired up, in every window, and Claudes stays where it is', () => {
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   const main = read('main.js'), handler = main.slice(main.indexOf("app.on('second-instance'")).slice(0, 2600);

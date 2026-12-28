@@ -1333,6 +1333,7 @@ function connectWS() {
     } else if (msg.type === 'exit') {
       prefillAnswer(msg.id, null);
       var col2 = allColumns.get(msg.id);
+      chatOver(col2);
       if (col2 && !col2.codexRetryThreadId) {
         // Endpoint failover: if this is a Claude column that died early with a
         // non-zero exit code, and the column was spawned with an endpoint that
@@ -4084,8 +4085,7 @@ function buildProjectItem(project, index, leadsGroup) {
         window.electronAPI.saveProjects(config);
         renderProjectList();
       } else if (action === 'toggle-pass-on') {
-        config.projects[projIndex].passOn = !config.projects[projIndex].passOn;
-        window.electronAPI.saveProjects(config);
+        window.electronAPI.setProjectPassOn({ path: config.projects[projIndex].path, on: !config.projects[projIndex].passOn });
       } else if (action === 'toggle-explore-haiku') {
         var enabled = !config.projects[projIndex].exploreHaiku;
         config.projects[projIndex].exploreHaiku = enabled;
@@ -8184,6 +8184,11 @@ function inTurn(projectKey, work) {
   return result;
 }
 
+/** Whatever that chat was asking, nobody's asking it now. */
+function chatOver(col) {
+  if (col && col.sessionId && window.electronAPI && window.electronAPI.chatOver) window.electronAPI.chatOver(col.sessionId);
+}
+
 function removeColumn(id) {
   var col = allColumns.get(id);
   if (!col) return;
@@ -8211,6 +8216,7 @@ function removeColumn(id) {
   stopContextMeterPoll(id);
 
   if (!col.isDiff) wsSend({ type: 'kill', id: id });
+  chatOver(col);
 
   var colElement = col.element;
   var prevSibling = colElement.previousElementSibling;
@@ -8650,9 +8656,10 @@ function rememberFocusedColumn(state, id) {
   state.focusedColumnId = id;
 }
 
+var focusStays = false; // while a chat's being put away for another program
 function setFocusedColumn(id, opts) {
   var col = allColumns.get(id);
-  if (!col) return;
+  if (!col || focusStays) return;
   var state = projectStates.get(stateKey(col.projectKey, col.workspaceId));
   if (!state) return;
 
@@ -9005,9 +9012,13 @@ function putChatAway(chatId) {
   // The rows are measured as one leaves, so another that fills the same project lets go of it for a moment.
   var big = maximizedColumnId !== id && allColumns.get(maximizedColumnId), at = maximizedColumnId;
   if (big && stateKey(big.projectKey, big.workspaceId) !== stateKey(col.projectKey, col.workspaceId)) big = null;
-  if (big) toggleMaximizeColumn(at);
-  minimizeColumn(id);
-  if (big) toggleMaximizeColumn(at);
+  // Nobody clicked here, so whoever's typing carries on where they are: not into the chat that comes next.
+  focusStays = true;
+  try {
+    if (big) toggleMaximizeColumn(at);
+    minimizeColumn(id);
+    if (big) toggleMaximizeColumn(at);
+  } finally { focusStays = false; }
 }
 if (window.electronAPI && window.electronAPI.onPutAway) window.electronAPI.onPutAway(putChatAway);
 
@@ -14831,6 +14842,7 @@ if (window.electronAPI && window.electronAPI.onVoiceProjectChanged) {
   window.electronAPI.onVoiceProjectChanged(function (change) {
     var project = config.projects.find(function (p) { return p.path === change.path; });
     if (project) project[change.field] = change.on;
+    if (change.field === 'passOn') return;
     if (isProjectVoiceMuted(change.path)) stopAllVoice();
   });
 }
@@ -16804,7 +16816,9 @@ document.getElementById('setting-agent-repos-dir').addEventListener('keydown', f
     if (!elsewhereEl || !window.electronAPI || !window.electronAPI.getFindingsElsewhere) return;
     window.electronAPI.getFindingsElsewhere().then(function (r) {
       elsewhereEl.checked = r.on;
-      if (r.name) document.getElementById('findings-elsewhere-hint').textContent = r.on ? 'The Findings button opens ' + r.name + '.' : r.name + ' is offering. The Findings button opens the window in Claudes.';
+      var hint = document.getElementById('findings-elsewhere-hint');
+      if (!hint.dataset.usual) hint.dataset.usual = hint.textContent;
+      hint.textContent = !r.name ? hint.dataset.usual : r.on ? 'The Findings button opens ' + r.name + '.' : r.name + ' is offering. The Findings button opens the window in Claudes.';
     });
   };
   showElsewhere();

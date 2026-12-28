@@ -24,6 +24,19 @@ test('atomicWriteJson round-trips and leaves no temp file', () => {
   }
 });
 
+test('atomicWriteJson: one kept for the person\'s own account has no older copy beside it', () => {
+  const dir = makeTmpDir();
+  try {
+    const file = path.join(dir, 'questions.json');
+    atomicWriteJson(file, { version: 1 }, true);
+    atomicWriteJson(file, { version: 2 }, true);
+    assert.deepEqual([fs.readdirSync(dir), JSON.parse(fs.readFileSync(file, 'utf8'))], [['questions.json'], { version: 2 }]);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('atomicWriteJson rolls the previous file aside to .bak', () => {
   const dir = makeTmpDir();
   try {

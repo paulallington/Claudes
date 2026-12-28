@@ -52,6 +52,12 @@ test('dropped on one half of a group that is in both, it goes in that half', () 
   }
 });
 
+test('a pop-out with an old copy can\'t undo whether its project is offered in Pass this on', () => {
+  const now = { projects: [{ path: 'a', passOn: true }, { path: 'b' }] };
+  assert.deepEqual(fromPopout(now, { projects: [{ path: 'a', spawnOptions: { x: 1 } }] }, 'a').projects[0], { path: 'a', spawnOptions: { x: 1 }, passOn: true });
+  assert.equal('passOn' in fromPopout(now, { projects: [{ path: 'b', passOn: true }] }, 'b').projects[1], false);
+});
+
 test('a pop-out can only change its own project', () => {
   const now = { theme: 'dark', unpinnedCollapsed: true, activeProjectIndex: 1, collapsedGroups: { AP: true }, projects: [{ path: 'b', name: 'B', group: 'AP' }, { path: 'a', name: 'New name', groupMain: true, group: 'AP', spawnOptions: { x: 1 } }, { path: 'c', name: 'C' }] };
   const old = { theme: 'light', unpinnedCollapsed: false, activeProjectIndex: 0, projects: [{ path: 'a', name: 'A', pinned: true, spawnOptions: { x: 2 }, poppedOut: true }, { path: 'b', name: 'B', columnCount: 9 }, { path: 'gone', name: 'Gone' }] };
