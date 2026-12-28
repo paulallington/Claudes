@@ -14,7 +14,7 @@ const crypto = require('crypto');
 const { detectCrossings: detectPlanLimitCrossings } = require('./lib/plan-limit-thresholds');
 const { isValidHookToken } = require('./lib/hook-token');
 const { fromPopout } = require('./lib/project-groups');
-const { devHookPolicy, repointClaudesHooks, hooksPointAtPort } = require('./lib/dev-hook-policy');
+const { devHookPolicy, repointClaudesHooks, connectClaudesHooks, removeClaudesHooks, hasClaudesCommand, hooksPointAtPort } = require('./lib/dev-hook-policy');
 const { nextPollDelay } = require('./lib/poll-backoff');
 const { isRelevantRootEvent } = require('./lib/fs-watch-filter');
 const { sanitizeRendererLag, formatMainLag, formatRendererLag, MAIN_LAG_RESOLUTION_MS } = require('./lib/perf-line');
@@ -5927,12 +5927,14 @@ function syncHookPortInSettings(port, token) {
   // Strips Claudes groups from unsubscribed events (e.g. PostToolUse), heals
   // legacy sentinel matchers, and re-points every Claudes command at `wanted`.
   const { changed, migrated, removedLegacy } = repointClaudesHooks(data, wanted, {
-    isClaudesHookGroup,
     removedEvents: REMOVED_HOOK_EVENTS,
     sentinel: CLAUDES_HOOK_SENTINEL
   });
   if (changed > 0 || migrated > 0 || removedLegacy > 0) {
     fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+    // The other subscription profiles have copies of their own, with the same port, token and label in them.
+    const mirror = mirrorToProfiles('settings.json');
+    if (!mirror.ok) notifyMirrorFailed('settings.json', mirror.failed);
     diagLog('[hook-server] sync: re-pointed', changed, 'hook(s); migrated', migrated, 'legacy matchers; removed', removedLegacy, 'unused-event hook(s); port', port);
   }
 }
@@ -5990,9 +5992,11 @@ ipcMain.handle('hooks:getPort', () => hookServerPort);
 const HOOK_EVENTS = [
   'PreToolUse', 'UserPromptSubmit',
   'Stop', 'SubagentStop', 'Notification',
-  'SessionStart', 'SessionEnd', 'PreCompact'
+  'SessionStart', 'SessionEnd'
 ];
-const REMOVED_HOOK_EVENTS = ['PostToolUse'];
+// PreCompact must stay out: nothing here uses it, and after a compaction Claude Code prints the whole
+// command of each one that ran in the chat, access token and all.
+const REMOVED_HOOK_EVENTS = ['PostToolUse', 'PreCompact'];
 
 // Legacy sentinel matcher we *used* to write into `matcher` to identify our
 // own hook entries. Problem: Claude Code filters on `matcher`: the tool name for
@@ -6002,20 +6006,8 @@ const REMOVED_HOOK_EVENTS = ['PostToolUse'];
 // is still recognised, so older entries are found and put right.
 const CLAUDES_HOOK_SENTINEL = '__claudes_inspector__';
 
-// Does this hook group belong to Claudes? Identifies via command URL pattern
-// (resilient to matcher changes and per-launch token rotation) or the legacy
-// sentinel matcher.
-function isClaudesHookGroup(g) {
-  if (!g) return false;
-  if (g.matcher === CLAUDES_HOOK_SENTINEL) return true;
-  if (!Array.isArray(g.hooks)) return false;
-  return g.hooks.some((h) =>
-    h && h.type === 'command' &&
-    typeof h.command === 'string' &&
-    /127\.0\.0\.1:\d+\/hook/.test(h.command) &&
-    /X-Auth-Token:/i.test(h.command)
-  );
-}
+// Is there a command of ours in this group? Other people's can be beside it (lib/dev-hook-policy.js).
+const isClaudesHookGroup = (g) => hasClaudesCommand(g, CLAUDES_HOOK_SENTINEL);
 
 function buildHookCommand(port, token) {
   if (token === undefined) token = HOOK_AUTH_TOKEN;
@@ -6100,36 +6092,11 @@ ipcMain.handle('hooks:configure', () => {
       if (exists) fs.copyFileSync(file, backupPath);
     } catch { /* backup is best-effort */ }
 
-    if (!data.hooks) data.hooks = {};
-    const command = buildHookCommand(hookServerListenPort);
-    let added = 0;
-    let migrated = 0;
-    let removed = 0;
-    // Strip any Claudes-owned groups for events we no longer subscribe to.
-    // Saves a curl fork per matching tool call on busy turns.
-    for (const ev of REMOVED_HOOK_EVENTS) {
-      const groups = data.hooks[ev];
-      if (!Array.isArray(groups)) continue;
-      const kept = groups.filter((g) => {
-        if (isClaudesHookGroup(g)) { removed++; return false; }
-        return true;
-      });
-      if (kept.length) data.hooks[ev] = kept; else delete data.hooks[ev];
-    }
-    for (const ev of HOOK_EVENTS) {
-      if (!Array.isArray(data.hooks[ev])) data.hooks[ev] = [];
-      // Older Claudes groups carry the sentinel in `matcher`, which stops most
-      // events from firing. Take it off.
-      for (const g of data.hooks[ev]) {
-        if (g && g.matcher === CLAUDES_HOOK_SENTINEL) {
-          delete g.matcher;
-          migrated++;
-        }
-      }
-      if (data.hooks[ev].some(isClaudesHookGroup)) continue;
-      data.hooks[ev].push({ hooks: [{ type: 'command', command }] });
-      added++;
-    }
+    const { added, migrated, removed } = connectClaudesHooks(data, buildHookCommand(hookServerListenPort), {
+      events: HOOK_EVENTS,
+      removedEvents: REMOVED_HOOK_EVENTS,
+      sentinel: CLAUDES_HOOK_SENTINEL
+    });
     writeClaudeSettings(file, data);
     const mirror = mirrorToProfiles('settings.json');
     if (!mirror.ok) notifyMirrorFailed('settings.json', mirror.failed);
@@ -6144,18 +6111,7 @@ ipcMain.handle('hooks:disconnect', () => {
   try {
     const { file, data } = readClaudeSettings();
     if (!data || !data.hooks) return { ok: true, removed: 0 };
-    let removed = 0;
-    for (const ev of HOOK_EVENTS) {
-      const groups = data.hooks[ev];
-      if (!Array.isArray(groups)) continue;
-      const filtered = groups.filter((g) => {
-        if (isClaudesHookGroup(g)) { removed++; return false; }
-        return true;
-      });
-      data.hooks[ev] = filtered;
-      // Drop the array entirely if it became empty (keeps settings.json tidy).
-      if (data.hooks[ev].length === 0) delete data.hooks[ev];
-    }
+    const removed = removeClaudesHooks(data, HOOK_EVENTS.concat(REMOVED_HOOK_EVENTS), CLAUDES_HOOK_SENTINEL);
     if (Object.keys(data.hooks).length === 0) delete data.hooks;
     writeClaudeSettings(file, data);
     const mirror = mirrorToProfiles('settings.json');

@@ -13371,7 +13371,9 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       }
     }
     // Claude Code sends the Notification subtype as notification_type.
-    var notifType = event.notification_type || event.matcher || '';
+    // One from a session that isn't this column's own (a terminal outside Claudes, in the same folder) isn't about it.
+    var notifIsOurs = sidMatchesColumn || !(col && col.sessionId);
+    var notifType = notifIsOurs ? event.notification_type || event.matcher || '' : '';
     if (notifType === 'idle_prompt' || notifType === 'permission_prompt') {
       // Only end a working spell: never clear an attention state already set.
       if (col && col.activityState === 'working') setColumnActivity(colId, 'waiting');
@@ -13399,10 +13401,10 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
       }, 250);
       clawdPostToolPending.set(colId, { timer: pendingTimer });
     }
-    else if (evtName === 'Stop' || evtName === 'SubagentStop') {
-      // Only the primary-session Stop ends a turn for the widget. A
-      // subagent's SubagentStop firing while the parent is still working
-      // would otherwise briefly flip Clawd to idle.
+    else if (evtName === 'Stop') {
+      // Only the primary session's Stop ends a turn for the widget. A
+      // SubagentStop carries the parent's session id, so it can't be told
+      // apart that way, and the parent is still working when it comes.
       if (sidMatchesColumn) animId = 'idle';
     }
     else if (evtName === 'Notification') {
@@ -13977,8 +13979,8 @@ if (window.electronAPI && window.electronAPI.onVoiceHookEvent) {
     var eligible = false;
     switch (voiceSettings.mode) {
       case 'all': eligible = (evtName === 'Stop' && sidMatchesColumn); break;
-      case 'notify': eligible = (evtName === 'Notification'); break;
-      case 'active+notify': eligible = (evtName === 'Stop' && sidMatchesColumn && isActive) || evtName === 'Notification'; break;
+      case 'notify': eligible = (evtName === 'Notification' && voiceOwnsReply); break;
+      case 'active+notify': eligible = (evtName === 'Stop' && sidMatchesColumn && isActive) || (evtName === 'Notification' && voiceOwnsReply); break;
       case 'active':
       default: eligible = (evtName === 'Stop' && sidMatchesColumn && isActive); break;
     }

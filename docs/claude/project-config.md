@@ -60,7 +60,8 @@ Detected by scanning `~/.claude/projects/<path-key>/` for `.jsonl` files.
 ## Files for other programs on this PC
 
 - `--open-chat=<id>` shows a chat that's open (`lib/open-chat.js`). It only moves focus. `--open-automation=<id>`
-  opens that automation's page the same way, and runs nothing.
+  opens that automation's page the same way, without running it. If its project isn't open yet it's opened as it is
+  from the sidebar, so its saved chats come back too.
   `--open-run=<automation>.<agent>.<when it started, in milliseconds>` opens it at one run. All three need
   Claudes to be running: they're ignored by the launch that starts it.
 - `--new-chat=<id>` opens a Claude chat in a project with a message typed in and **never sent**

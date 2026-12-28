@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { devHookPolicy, repointClaudesHooks } = require('../lib/dev-hook-policy');
+const { devHookPolicy, repointClaudesHooks, connectClaudesHooks, removeClaudesHooks } = require('../lib/dev-hook-policy');
 
 test('devHookPolicy: packaged is unchanged', () => {
   assert.deepEqual(devHookPolicy({ isPackaged: true, env: {} }),
@@ -24,10 +24,7 @@ test('devHookPolicy: unpackaged not opted in', () => {
 });
 
 const SENTINEL = '__claudes_inspector__';
-const isClaudesHookGroup = (g) => !!g && (g.matcher === SENTINEL ||
-  (Array.isArray(g.hooks) && g.hooks.some((h) => /127\.0\.0\.1:\d+\/hook/.test(h.command || '') && /X-Auth-Token:/i.test(h.command || ''))));
 const opts = {
-  isClaudesHookGroup,
   removedEvents: ['PostToolUse'],
   sentinel: SENTINEL
 };
@@ -115,8 +112,62 @@ test('hooksPointAtPort: false for another port, non-Claudes hook, or bad data', 
   assert.equal(hooksPointAtPort(data, undefined, () => true), false);
 });
 
-test('Connect never writes the sentinel matcher', () => {
+const cmd = (command) => ({ type: 'command', command });
+const EVENTS = ['PreToolUse', 'Stop', 'SessionStart'];
+const conn = { sentinel: SENTINEL, removedEvents: ['PostToolUse', 'PreCompact'], events: EVENTS };
+
+test("somebody's own command beside ours in one group is never rewritten or removed", () => {
+  const make = () => ({ hooks: {
+    Stop: [{ hooks: [cmd(OLD), cmd('my-own-notify.sh')] }],
+    PreCompact: [{ matcher: 'manual', hooks: [cmd('save-notes.sh'), cmd(OLD)] }],
+    SessionEnd: [{ matcher: SENTINEL, hooks: [cmd('curl http://127.0.0.1:53457/hook'), cmd('bye.sh')] }]
+  } });
+  const synced = make();
+  assert.deepEqual(repointClaudesHooks(synced, NEW, conn), { changed: 2, migrated: 1, removedLegacy: 1 });
+  assert.deepEqual(synced.hooks, {
+    Stop: [{ hooks: [cmd(NEW), cmd('my-own-notify.sh')] }],
+    PreCompact: [{ matcher: 'manual', hooks: [cmd('save-notes.sh')] }],
+    SessionEnd: [{ hooks: [cmd(NEW), cmd('bye.sh')] }]
+  });
+  const gone = make();
+  assert.equal(removeClaudesHooks(gone, ['Stop', 'PreCompact', 'SessionEnd'], SENTINEL), 3);
+  assert.deepEqual(gone.hooks, { Stop: [{ hooks: [cmd('my-own-notify.sh')] }], PreCompact: [{ matcher: 'manual', hooks: [cmd('save-notes.sh')] }], SessionEnd: [{ hooks: [cmd('bye.sh')] }] });
+});
+
+test('a group or event of their own that is empty or odd is left as it was', () => {
+  const data = { hooks: { Stop: [{ hooks: [] }, null, { matcher: 'x' }], Notification: 'odd', PostToolUse: [] } };
+  const before = JSON.stringify(data);
+  repointClaudesHooks(data, NEW, conn);
+  removeClaudesHooks(data, ['Stop', 'Notification', 'PostToolUse'], SENTINEL);
+  assert.equal(JSON.stringify(data), before);
+});
+
+test('Connect puts our command once in each event, without a matcher, and twice changes nothing', () => {
+  const data = { hooks: { Stop: [{ matcher: SENTINEL, hooks: [cmd(OLD)] }], PreToolUse: [{ matcher: 'Bash', hooks: [cmd(USER)] }], PreCompact: [{ matcher: SENTINEL, hooks: [cmd(OLD)] }] } };
+  assert.deepEqual(connectClaudesHooks(data, NEW, conn), { added: 2, migrated: 1, removed: 1 });
+  assert.deepEqual(data.hooks, {
+    Stop: [{ hooks: [cmd(NEW)] }],
+    PreToolUse: [{ matcher: 'Bash', hooks: [cmd(USER)] }, { hooks: [cmd(NEW)] }],
+    SessionStart: [{ hooks: [cmd(NEW)] }]
+  });
+  assert.deepEqual(connectClaudesHooks(data, NEW, conn), { added: 0, migrated: 0, removed: 0 });
+  assert.deepEqual(Object.keys(connectClaudesHooks({}, NEW, conn)), ['added', 'migrated', 'removed'], 'and with no settings at all');
+});
+
+test('main.js: PreCompact is never subscribed to, and the other profiles get what start-up changes', () => {
+  // After a compaction Claude Code prints the whole command of a PreCompact hook in the chat, access token and all.
   const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
-  assert.doesNotMatch(main, /\.matcher = CLAUDES_HOOK_SENTINEL/);
-  assert.doesNotMatch(main, /TOOL_NAME_MATCHER_EVENTS/, 'and takes it off every event, not only the tool ones');
+  const list = (name) => main.match(new RegExp('const ' + name + ' = \\[([^\\]]*)\\]'))[1];
+  assert.doesNotMatch(list('HOOK_EVENTS'), /PreCompact/);
+  assert.match(list('REMOVED_HOOK_EVENTS'), /PostToolUse[\s\S]*PreCompact/);
+  const sync = main.slice(main.indexOf('function syncHookPortInSettings('), main.indexOf('let _installedHooksRestored'));
+  assert.match(sync, /writeFileSync\(file[\s\S]*mirrorToProfiles\('settings\.json'\)/);
+  assert.doesNotMatch(main, /matcher\s*[:=]\s*CLAUDES_HOOK_SENTINEL/);
+});
+
+test("a subagent finishing, or a session outside Claudes, never says a column's turn is over", () => {
+  const page = require('fs').readFileSync(require('path').join(__dirname, '..', 'renderer.js'), 'utf8');
+  assert.doesNotMatch(page, /evtName === 'Stop' \|\| evtName === 'SubagentStop'/);
+  assert.match(page, /var notifType = notifIsOurs \?/);
+  assert.equal(page.match(/evtName === 'Notification' && voiceOwnsReply/g).length, 2);
 });
