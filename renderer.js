@@ -8915,6 +8915,40 @@ function putChatAway(chatId) {
   if (big) toggleMaximizeColumn(at);
 }
 if (window.electronAPI && window.electronAPI.onPutAway) window.electronAPI.onPutAway(putChatAway);
+
+// Gives a chat the answer to what it's asking, with the keys a person would press (lib/chat-questions.js). Each is pressed only while
+// that question is on its screen, so anything answered here meanwhile, or a permission prompt, is never typed into.
+async function answerChat(request) {
+  var id = window.OpenChat.findChatColumn(allColumns, request.chat), col = id === null ? null : allColumns.get(id), why = null;
+  if (!col || col.element.querySelector('.exit-overlay')) { window.electronAPI.answerDone({ id: request.id, none: true }); return; }
+  var Q = window.ChatQuestions, lots = Q.keysFor(request.questions, request.answers), pressed = false;
+  var nap = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var until = async function (is) {
+    for (var end = Date.now() + 5000; Date.now() < end; await nap(100)) if (is()) return true;
+    return false;
+  };
+  if (!lots || col.answering) why = 'changed';
+  else {
+    col.answering = true;
+    try {
+      for (var i = 0; i < lots.length && !why; i++) {
+        var q = request.questions[i], picks = q && !(request.answers[i].words || '').trim();
+        var there = function () { return q ? Q.isAsking(col.terminal, q) : Q.isConfirming(col.terminal); };
+        if (!await until(there)) why = pressed ? 'part' : 'changed';
+        for (var k = 0; k < lots[i].length && !why; k++) {
+          if ((k === 0 || picks) && !there() || allColumns.get(id) !== col) { why = pressed ? 'part' : 'changed'; break; }
+          pressed = true;
+          wsSend({ type: 'write', id: id, data: lots[i][k] });
+          await nap(250);
+        }
+      }
+      var last = request.questions[request.questions.length - 1];
+      if (!why && !await until(function () { return !Q.isAsking(col.terminal, last) && !Q.isConfirming(col.terminal); })) why = 'part';
+    } finally { col.answering = false; }
+  }
+  window.electronAPI.answerDone({ id: request.id, why: why });
+}
+if (window.electronAPI && window.electronAPI.onAnswer) window.electronAPI.onAnswer(answerChat);
 // The same for --open-automation=<id>. A project that isn't open yet is opened with its saved chats, and no new one is started.
 if (window.electronAPI && window.electronAPI.onOpenAutomation) window.electronAPI.onOpenAutomation(function (id, at) { openAutomationPageById(id, Object.assign({}, at, { openProject: true })); });
 

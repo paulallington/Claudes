@@ -170,6 +170,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onOpenAutomation: (cb) => ipcRenderer.on('automation:open', (_e, id, at) => cb(id, at)),
   onNewChat: (cb) => ipcRenderer.on('chat:new', (_e, r) => cb(r)),
   newChatDone: (r) => ipcRenderer.send('chat:new-done', r),
+  onAnswer: (cb) => ipcRenderer.on('chat:answer', (_e, r) => cb(r)),
+  answerDone: (r) => ipcRenderer.send('chat:answer-done', r),
   onFindingsUpdated: (cb) => ipcRenderer.on('findings:updated', (_e, v) => cb(v)),
   onFindingsFocus: (cb) => ipcRenderer.on('findings:focus', (_e, v) => cb(v)),
   findingsOpenSticky: () => ipcRenderer.invoke('findings:openSticky'),

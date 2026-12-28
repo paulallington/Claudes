@@ -28,6 +28,7 @@ const { detectActiveWorktree } = require('./lib/worktree-detect');
 const { revealWindow } = require('./lib/window-reveal');
 const { parseOpenChat, parseOpenAutomation, parseOpenRun, parsePutAway } = require('./lib/open-chat');
 const { parseNewChat, readNewChat } = require('./lib/new-chat');
+const { nextQuestions, parseAnswer, keysFor } = require('./lib/chat-questions');
 const { addDesktopResult } = require('./lib/desktop-results');
 const { addPlanLimits } = require('./lib/plan-limits-file');
 const { costOf, addRunCost } = require('./lib/automation-costs');
@@ -5814,6 +5815,7 @@ function handleHookRequest(req, res) {
         const event = JSON.parse(body);
         tagBackgroundEvent(event, backgroundSessionIds, startedElsewhere);
         incrPerfHook();
+        if (!event.__claudesBackground) keepQuestion(event);
         mainWindow?.webContents.send('hook:event', event);
         // Also broadcast to every window (incl. popouts) on a dedicated channel
         // so popped-out columns can drive voice playback locally.
@@ -6117,6 +6119,17 @@ ipcMain.on('column:compacting', (event, sessionId, on) => {
     atomicWriteJson(COMPACTING_FILE, next);
   } catch (err) { console.error('[compacting]', err && err.message); }
 });
+// What each chat is asking with Claude's question box, for other programs on this PC. See lib/chat-questions.js.
+const QUESTIONS_FILE = path.join(CONFIG_DIR, app.isPackaged ? 'questions.json' : 'questions-dev.json');
+let questionsStore = null;      // the same: only this process writes it
+function keepQuestion(event) {
+  try {
+    const next = nextQuestions(questionsStore, event, Date.now());
+    if (!next) return;
+    questionsStore = next;
+    atomicWriteJson(QUESTIONS_FILE, next);
+  } catch (err) { console.error('[questions]', err && err.message); }
+}
 ipcMain.on('column:allocateId', (event) => { event.returnValue = columnIdAllocator.next(); });
 ipcMain.handle('pty:getPort', () => ptyActualPort);
 ipcMain.handle('pty:getAuthToken', () => PTY_AUTH_TOKEN);
@@ -11020,6 +11033,44 @@ function newChatAnswered(event, result) {
 
 ipcMain.on('chat:new-done', newChatAnswered);
 
+// --answer=<id>: the answer to a question a chat is asking, given in another program (lib/chat-questions.js). The window that has the
+// chat presses the keys. What came of it goes in <id>.done.json: { ok } or why not, "changed", "part", "closed" or "unreadable".
+const answersGiven = new Set();
+async function answerQuestion(id) {
+  if (answersGiven.has(id)) return;
+  answersGiven.add(id);
+  const file = path.join(REQUESTS_DIR, id + '.json');
+  let why = 'unreadable';
+  try {
+    const text = fs.statSync(file).size > 65536 ? '' : fs.readFileSync(file, 'utf8');
+    fs.unlinkSync(file); // used once
+    const asked = JSON.parse(text), chats = questionsStore ? questionsStore.chats : {};
+    const now = asked && typeof asked.chat === 'string' && Object.hasOwn(chats, asked.chat) ? chats[asked.chat] : null;
+    if (!now || now.id !== asked.question) why = 'changed';
+    else if (keysFor(now.questions, asked.answers)) {
+      const windows = BrowserWindow.getAllWindows();
+      why = await new Promise((resolve) => {
+        let without = 0;
+        const answered = (_event, r) => {
+          if (!r || r.id !== id) return;
+          if (!r.none) end(typeof r.why === 'string' ? r.why : null);
+          else if (++without === windows.length) end('closed');
+        };
+        const late = setTimeout(() => end('part'), 45000);
+        const end = (w) => { clearTimeout(late); ipcMain.removeListener('chat:answer-done', answered); resolve(w); };
+        ipcMain.on('chat:answer-done', answered);
+        windows.forEach((w) => { try { w.webContents.send('chat:answer', { id, chat: asked.chat, questions: now.questions, answers: asked.answers }); } catch { without++; } });
+        if (without === windows.length) end('closed');
+      });
+      if (!why && questionsStore.chats[asked.chat] === now) {
+        delete questionsStore.chats[asked.chat];
+        atomicWriteJson(QUESTIONS_FILE, questionsStore);
+      }
+    }
+  } catch (err) { console.error('[answer]', err && err.message); }
+  try { fs.writeFileSync(path.join(REQUESTS_DIR, id + '.done.json'), JSON.stringify(why ? { ok: false, why } : { ok: true })); } catch { /* nobody to tell */ }
+}
+
 // --- App Lifecycle ---
 
 // In dev mode (not packaged), skip single-instance lock so dev can run alongside production
@@ -11032,6 +11083,8 @@ if (!gotLock) {
     app.on('second-instance', (_event, argv) => {
       const newChatId = parseNewChat(argv);
       if (newChatId) { startNewChat(newChatId); return; }
+      const answerId = parseAnswer(argv);
+      if (answerId) { answerQuestion(answerId); return; } // and nothing comes forward
       // --put-away=<id>: whoever asked is somewhere else, so nothing comes forward.
       const doneWith = parsePutAway(argv);
       if (doneWith) {
