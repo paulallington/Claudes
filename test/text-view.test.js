@@ -83,6 +83,14 @@ test('activity wording groups by kind and counts a file once', () => {
   assert.strictEqual(TV.activitySummary([s('Brand New', '')]), 'Used Brand New');
 });
 
+test('activity never claims a step that has no result, or that you declined', () => {
+  const s = (name, target, state) => ({ name, target, state });
+  assert.strictEqual(TV.activitySummary([s('Write', 'a', null)]), '1 step with no result yet');
+  assert.strictEqual(TV.activitySummary([s('Read', 'a', 'done'), s('Write', 'b', null), s('Bash', 'c', null)]), 'Read 1 file, 2 steps with no result yet');
+  assert.strictEqual(TV.activitySummary([s('Write', 'a', 'declined')]), '1 step you declined');
+  assert.strictEqual(TV.activitySummary([s('Bash', 'x', 'failed'), s('Edit', 'a', 'declined')]), 'Ran 1 command (1 failed), 1 step you declined');
+});
+
 test('unread is the first reply after you left; otherwise the latest', () => {
   const at = (m) => ({ timestamp: '2026-12-28T10:0' + m + ':00.000Z' });
   const t = turns(ask('q', at(0)) + say('one', at(1)) + say('two', at(2)) + say('three', at(3)));

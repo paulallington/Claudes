@@ -9891,7 +9891,7 @@ html[data-text-view] .col-view-switch {
   outline: none;
   border-radius: inherit;
 }
-.text-view [hidden] { display: none; }
+.text-view [hidden] { display: none !important; }
 .text-view, .text-view * { scrollbar-width: thin; scrollbar-color: var(--text-faint) transparent; }
 .text-view button {
   font: inherit;
