@@ -1552,11 +1552,23 @@ function bindColumnBaseUrl(msg, ctx) {
 // What a terminal sends by itself: whether it has focus, where its cursor is, what it is.
 var TERMINAL_REPORT = /^\x1b\[(?:[IO]|[?>]?[\d;]*[cR]|\?[\d;]*\$y)$/;
 
+// Whether Codex's terminal may have gone to another chat, which would leave Text on the old one.
+function noteCodexTyping(col, data) {
+  if (!window.TextCompose || col.codexMoved) return;
+  col.codexTyped = ((col.codexTyped || '') + data.replace(/\x1b\[20[01]~/g, '')).slice(-400);
+  if (/[\x03\x15]|^\x1b$/.test(data)) col.codexTyped = '';
+  if (window.TextCompose.codexMayMove(window.TextCompose.readScreen(col.terminal), data, col.codexTyped)) col.codexMoved = true;
+  if (data.indexOf('\r') >= 0) col.codexTyped = '';
+}
+
 function wsSend(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(obj));
     var col = allColumns.get(obj.id);
-    if (col && obj.type === 'write' && !TERMINAL_REPORT.test(obj.data)) col.typedInto = (col.typedInto || 0) + 1;
+    if (col && obj.type === 'write' && !TERMINAL_REPORT.test(obj.data)) {
+      col.typedInto = (col.typedInto || 0) + 1;
+      if (col.cmd === 'codex') noteCodexTyping(col, obj.data);
+    }
     if (col && obj.type === 'create' && col.replacingProgram) {
       col.replacingProgram = false;
       col.terminal.write('\x1b[?2004l'); // until the new program says so itself, it isn't ready for a paste
@@ -2953,6 +2965,10 @@ async function collectColumnTransfer(state, projectPath) {
     }
     await new Promise(function (resolve) { setTimeout(resolve, 50); });
   }
+  // A message on its way, a picture still being saved, or a /clear whose new chat hasn't been found yet.
+  for (var end = Date.now() + 10000; Date.now() < end && Array.from(state.columns.values()).some(function (col) {
+    return col.clears || (col.textDraft && (col.textDraft.busy || col.textDraft.saving));
+  });) await new Promise(function (resolve) { setTimeout(resolve, 50); });
   // A save still waiting here would land on top of the other window's newer ones. A file that stays
   // locked can't hold the move up for long: what's still unsaved goes across with the columns.
   if (persistChain.has(projectPath)) await Promise.race([
@@ -2980,6 +2996,10 @@ async function collectColumnTransfer(state, projectPath) {
       model: col.model || null,
       profileId: col.profileId || null,
       textDraft: col.textDraft ? col.textDraft.text : '',
+      textDraftMore: col.textDraft && {
+        files: col.textDraft.files.map(function (f) { return { name: f.name, path: f.path }; }), use: col.textDraft.use, unsure: !!col.textDraft.busy
+      },
+      codexMoved: !!col.codexMoved,
       isDiff: !!col.isDiff,
       // Not every saved chat is open here, so the other window has to keep the rest too.
       chatsUnopened: (state.restoringLayout || state.restoreFailed || (state.unopenedChats && state.unopenedChats.length))
@@ -3063,6 +3083,8 @@ function applyTransferredColumns(projIdx, transfer) {
       model: entry.model || null,
       profileId: entry.profileId || null,
       textDraft: entry.textDraft,
+      textDraftMore: entry.textDraftMore,
+      codexMoved: entry.codexMoved,
       isDiff: entry.isDiff,
       workspaceId: null // popouts are Primary-only
     });
@@ -3112,7 +3134,7 @@ function disposeColumnLocalOnly(id) {
 
   if (col.wrapResizeDisconnect) col.wrapResizeDisconnect();
   if (col.textView) col.textView.close();
-  if (col.textDraft) dropTextDrafts(id, col);
+  if (window.TextComposer) dropTextDrafts(id, col);
   releaseWebglForColumn(id);
   if (col.terminal) col.terminal.dispose();
   allColumns.delete(id);
@@ -6958,8 +6980,10 @@ function addColumn(args, targetRow, opts) {
     ensureClawdTail(id);
     codexWatchMaybeStart();
   }
-  if (opts.textDraft) {
-    colData.textDraft = window.TextComposer.newDraft(opts.textDraft);
+  if (opts.codexMoved) colData.codexMoved = true;
+  var more = opts.textDraftMore;
+  if (opts.textDraft || (more && (more.files.length || more.use))) {
+    colData.textDraft = window.TextComposer.movedDraft(opts.textDraft, more);
     textDraftFor(id, colData);
   }
 }
@@ -8190,7 +8214,7 @@ function removeColumn(id) {
 
   if (col.wrapResizeDisconnect) col.wrapResizeDisconnect();
   if (col.textView) col.textView.close();
-  if (col.textDraft) dropTextDrafts(id, col);
+  if (window.TextComposer) dropTextDrafts(id, col);
   releaseWebglForColumn(id);
   if (col.terminal) col.terminal.dispose();
   allColumns.delete(id);
@@ -8369,26 +8393,35 @@ function replaceProgram(col) {
   col.replacingProgram = !col.cmd;
 }
 
-async function restartColumn(id, ptyMissing) {
+async function restartColumn(id, ptyMissing, into) {
+  // `into`, for a Codex column you're changing the chat of: { threadId, or null for a new one, fine: () => boolean }. It then
+  // happens in full, or not at all if the chat can't be opened or fine() says no. Resolves to true if it did.
   var col = allColumns.get(id);
   if (!col || col.isDiff || col.codexRestarting) return;
   replaceProgram(col);
+  var program = col.program;
+  // Closed, moved to another window or restarted again while this waited: that one carries on instead.
+  function overtaken() { return allColumns.get(id) !== col || col.program !== program; }
   var hadExitOverlay = !!col.element.querySelector('.exit-overlay');
-  var requestedId = col.codexRetryThreadId || col.codexThreadId;
+  var requestedId = into ? into.threadId : col.codexRetryThreadId || col.codexThreadId;
   var remoteResumeArgs = null;
   if (col.cmd === 'codex') {
     col.codexRestarting = true;
     try {
       var preparedThread = await window.electronAPI.codexPrepareThread({
         cwd: window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey),
-        threadId: window.CodexSpawn.isCodexThreadId(requestedId) ? requestedId : undefined
+        threadId: window.CodexSpawn.isCodexThreadId(requestedId) ? requestedId : undefined,
+        mustExist: !!into
       });
       if (preparedThread && preparedThread.ok && /^[0-9a-f]{64}$/i.test(preparedThread.spawnTicket || '')) {
         remoteResumeArgs = window.CodexSpawn.buildCodexRemoteAttach(col.cmdArgs || [], preparedThread);
       }
     } catch (e) { /* a saved conversation stays retriable below */ }
     finally { col.codexRestarting = false; }
-    if (allColumns.get(id) !== col) return;
+    if (allColumns.get(id) !== col || (into && !(remoteResumeArgs && into.fine()))) {
+      if (preparedThread && preparedThread.claimId) window.electronAPI.codexReleaseClaim(preparedThread.claimId);
+      return;
+    }
     if (!remoteResumeArgs && requestedId) {
       if (!ptyMissing && !hadExitOverlay && col.codexManaged) {
         showToast('Could not resume Codex. The current terminal is still open.', { kind: 'warn' });
@@ -8400,6 +8433,8 @@ async function restartColumn(id, ptyMissing) {
     }
     col.codexThreadState = null;
     col.codexRetryThreadId = null;
+    col.codexMoved = false;
+    col.codexTyped = '';
   }
 
   // Reset the per-column delta baseline so the Δ pill measures from this respawn,
@@ -8428,6 +8463,7 @@ async function restartColumn(id, ptyMissing) {
   if (!col.cmd && col.sessionId && window.electronAPI && window.electronAPI.sessionExists) {
     try {
       var stillExists = await window.electronAPI.sessionExists(window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey), col.sessionId, col.profileId || null);
+      if (overtaken()) return;
       if (!stillExists) {
         // Anything typed there moves to the new chat.
         if (window.TextComposer) textDraftFor(id, col);
@@ -8481,6 +8517,7 @@ async function restartColumn(id, ptyMissing) {
     var __mcpRes = null;
     try { __mcpRes = await window.electronAPI.buildProjectMcpConfig(col.projectKey); }
     catch (e) { __mcpRes = null; }
+    if (overtaken()) return;
     if (__mcpRes) {
       __rHasMcp = !!__mcpRes.hasMcp;
       col.hasMcp = __rHasMcp;
@@ -8505,6 +8542,7 @@ async function restartColumn(id, ptyMissing) {
   // sweep can surface the hint again after the grace window.
   col.hookEverSeen = false; col.lastHookAt = 0; col.staleHintShown = false;
   setColumnActivity(id, col.codexManaged && col.codexThreadId ? 'waiting' : 'working');
+  return true;
 }
 
 function tryEndpointFailover(colId) {
@@ -9131,6 +9169,7 @@ function openChatInColumn(colId, sessionId) {
   var col = allColumns.get(colId);
   if (!col) return;
   putTextDraftAside(col);
+  col.leftChat = { id: col.sessionId, at: Date.now() };
   col.sessionId = sessionId;
   // The `since` filter belongs to the session the column was previously
   // bound to; every entry in the resumed transcript predates it, so
@@ -12812,7 +12851,6 @@ function textDraftFor(id, col) {
       draft.key = key;
       draft.stored = draft.text;
     }
-    draft.columnId = id;
     col.textDraft = draft;
   } else if (key && draft.key !== key) {
     // The chat has its id now, or a new one after /clear.
@@ -12821,6 +12859,7 @@ function textDraftFor(id, col) {
     if (draft.text) storeTextDraft(draft, draft.text);
     else if (!col.textView) draft.text = draft.stored = storedTextDraft(key);
   }
+  draft.columnId = id;
   return draft;
 }
 
@@ -12855,6 +12894,7 @@ async function sendToCodex(col, text, paths, list) {
   function no(why) { return { ok: false, why: why }; }
   if (col.activityState === 'exited') return no('exited');
   if (!col.codexThreadId) return no(col.codexManaged ? 'starting' : 'not_connected');
+  if (col.codexMoved) return no('moved');
   var chat = col.codexThreadId;
   var draft = col.textDraft;
   var use = draft.use;
@@ -12873,11 +12913,12 @@ async function sendToCodex(col, text, paths, list) {
       draft.use = { model: model.name, effort: picked[1] };
       return { ok: true };
     }
-    if (col.codexThreadId !== chat) return no('changed');
+    if (col.codexThreadId !== chat || !col.textView) return no('changed');
+    if (col.codexMoved) return no('moved');
   }
   var own = !!command && !known.path;   // Codex's own command, not a skill
   var result = await window.electronAPI.codexSendMessage({
-    threadId: chat, text: command ? command.rest : text, paths: paths, command: command ? command.name : '', cwd: col.cwd || col.projectKey, use: use || null
+    threadId: chat, text: command ? command.rest : text, paths: paths, command: command ? command.name : '', cwd: window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey), use: use || null
   });
   if (result.ok && !own && draft.use === use) draft.use = null;
   if (result.ok && col.textView && col.codexThreadId === chat) {
@@ -12890,17 +12931,25 @@ async function sendToCodex(col, text, paths, list) {
 
 // --- "/" commands the text view carries out itself ---
 
+// Is this chat in another column? The same id under another profile is another chat.
+function chatIsOpen(id, col, chatId) {
+  var others = [];
+  allColumns.forEach(function (c, other) { if (other !== id && c.cmd === col.cmd) others.push(c); });
+  if (col.cmd === 'codex') return others.some(function (c) { return c.codexThreadId === chatId || c.codexRetryThreadId === chatId; });
+  var held = others.filter(function (c) { return c.sessionId === chatId; });
+  if (held.some(function (c) { return (c.profileId || 'primary') === (col.profileId || 'primary'); })) return true;
+  return !held.length && !!getClaimedSessionIds(id, col.profileId)[chatId]; // a run in the background
+}
+
 // The chats /resume offers: this folder's latest, without any that are open already.
 async function chatsToResume(id, col) {
   var folder = window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey);
   function choice(chatId, title, at) { return { name: chatId, label: title || 'Untitled chat', description: new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) }; }
   if (col.cmd === 'codex') {
-    var open = Array.from(allColumns.values()).map(function (c) { return c.codexThreadId; });
-    return (await window.electronAPI.codexListThreads(folder)).filter(function (t) { return open.indexOf(t.id) < 0; }).map(function (t) { return choice(t.id, t.title, t.at); });
+    return (await window.electronAPI.codexListThreads(folder)).filter(function (t) { return (t.id !== col.codexThreadId || col.codexMoved) && !chatIsOpen(id, col, t.id); }).map(function (t) { return choice(t.id, t.title, t.at); });
   }
-  var taken = getClaimedSessionIds(id, col.profileId);
   var chats = (await window.electronAPI.getRecentSessions(folder, col.profileId)).filter(function (s) {
-    return s.sessionId !== col.sessionId && !taken[s.sessionId] && window.SessionTarget.isUsableSessionTarget(s);
+    return s.sessionId !== col.sessionId && !chatIsOpen(id, col, s.sessionId) && window.SessionTarget.isUsableSessionTarget(s);
   }).slice(0, 30);
   var titles = await Promise.all(chats.map(function (s) { return window.electronAPI.getSessionTitle(folder, s.sessionId, col.profileId).catch(function () { return ''; }); }));
   return Promise.all(chats.map(async function (s, i) {
@@ -12919,27 +12968,35 @@ async function runTextCommand(id, col, command, list, tools) {
   function no(why) { return { ok: false, why: why }; }
   var codex = col.cmd === 'codex';
   var known = list.find(function (c) { return c.name === command.name; });
-  // Restarting would throw away a question that's waiting for an answer.
-  var restarts = (command.name === 'resume' && known.choices) || (codex && (command.name === 'new' || command.name === 'clear'));
-  if (restarts && codex && col.codexThreadState && col.codexThreadState.status === 'needs-input') return no('waiting');
-  if (restarts && !codex && (await tools.look()).kind === 'blocked') return no('blocked');
-  var working = codex ? !!col.codexThreadState && col.codexThreadState.status === 'running' : window.TextCompose.isWorking(col.terminal);
-  if (command.name === 'resume' && known.choices) {
-    if (!known.choices.some(function (c) { return c.name === command.rest; })) return no('unpicked');
-    if (working) return no('busy');
-    if (!codex) { openChatInColumn(id, command.rest); return { ok: true }; }
-    putTextDraftAside(col);
-    col.codexRetryThreadId = command.rest;
-    await restartColumn(id);
-    if (col.codexThreadId !== command.rest) { col.codexRetryThreadId = null; redrawTextView(id); return no('no_resume'); }
-    redrawTextView(id);
-    return { ok: true };
-  }
-  if (codex && (command.name === 'new' || command.name === 'clear')) {
-    if (command.rest) return no('no_words');
-    if (working) return no('busy');
-    col.codexThreadId = col.codexRetryThreadId = null;
-    await restartColumn(id);
+  // These restart the program, so nothing under way, waiting for an answer or half typed there may be lost.
+  if ((command.name === 'resume' && known.choices) || (codex && (command.name === 'new' || command.name === 'clear'))) {
+    var into = command.name === 'resume' ? command.rest : null;
+    if (into && !known.choices.some(function (c) { return c.name === into; })) return no('unpicked');
+    if (into === '') return no('unpicked');
+    if (into === null && command.rest) return no('no_words');
+    if (codex && !(col.codexManaged && col.codexThreadId && col.codexThreadState)) return no(col.codexManaged ? 'starting' : 'not_connected');
+    var held = tools.holdStill();
+    var at = await tools.settled();
+    var stops = function () {
+      if (into && chatIsOpen(id, col, into)) return 'taken';
+      if (!codex) return window.TextCompose.isWorking(col.terminal) ? 'busy' : '';
+      return col.codexThreadState && col.codexThreadState.status !== 'idle' ? (col.codexThreadState.status === 'needs-input' ? 'waiting' : 'busy') : '';
+    };
+    if (!held.still()) return no('changed');
+    if (stops()) return no(stops());
+    if (codex ? !at || !window.TextCompose.codexReady(at) : !at || col.permissionAsked || window.TextCompose.readInput(at).kind !== 'empty') {
+      if (codex) return no(at && /^\u203a /.test(at.rows[at.cursorY].text) ? 'unsent' : 'box_hidden');
+      return no(at && !col.permissionAsked && window.TextCompose.readInput(at).kind === 'text' ? 'unsent' : 'blocked');
+    }
+    if (!codex) { openChatInColumn(id, into); return { ok: true }; }
+    var typed = col.typedInto;
+    var connection = ws;
+    var went = await restartColumn(id, false, { threadId: into, fine: function () {
+      if (stops() || col.typedInto !== typed || ws !== connection || !ws || ws.readyState !== WebSocket.OPEN) return false;
+      putTextDraftAside(col);
+      return true;
+    } });
+    if (!went) return no(stops() || 'no_switch');
     redrawTextView(id);
     return { ok: true };
   }
@@ -12968,7 +13025,8 @@ async function runInCodexTerminal(col, command, tools) {
   }
   var at = await tools.settled();
   if (asked()) return no('waiting');
-  if (!at || !held.still() || !Compose.codexReady(at)) return no('codex_box');
+  if (!held.still()) return no('changed');
+  if (!at || !Compose.codexReady(at)) return no('codex_box');
   held.type(function () { col.terminal.paste('/' + command.name); });
   if (!await holds('')) return no('codex_box');
   if (words) {
@@ -13073,7 +13131,8 @@ function createTextComposer(id, col) {
   }
 
   function commandList() {
-    if (codex) return window.electronAPI.codexListCommands(col.cwd || col.projectKey).then(function (list) {
+    var folder = window.SessionTarget.resolveSessionLookupCwd(col, col.projectKey); // where it runs, not what the Git panel shows
+    if (codex) return window.electronAPI.codexListCommands(folder).then(function (list) {
       // The model picker opens on the one in use.
       var using = (col.codexThreadState && col.codexThreadState.settings) || {};
       (list || []).forEach(function (c) {
@@ -13085,7 +13144,7 @@ function createTextComposer(id, col) {
       });
       return list;
     }).catch(function () { return null; });
-    return window.electronAPI.listTextViewCommands({ cwd: col.cwd || col.projectKey, profileId: col.profileId || null }).catch(function () { return null; });
+    return window.electronAPI.listTextViewCommands({ cwd: folder, profileId: col.profileId || null }).catch(function () { return null; });
   }
 
   return window.TextComposer.create({
@@ -13098,6 +13157,7 @@ function createTextComposer(id, col) {
       if (col.activityState === 'exited') return no('exited');
       var command = Compose.parseCommand(text);
       var known = null;
+      var view = col.textView;
       if (command) {
         // Only what's listed, by its whole name: anything less and Claude would choose for you.
         var list = await commands();
@@ -13105,7 +13165,8 @@ function createTextComposer(id, col) {
         known = list.find(function (c) { return c.name === command.name; });
         if (!known) return no('unlisted');
         if (paths.length && (known.terminal || known.name === 'resume' || known.name === 'new' || known.name === 'clear')) return no('no_files');
-        if (allColumns.get(id) !== col || col.textDraft !== draft) return no('changed');
+        if (allColumns.get(id) !== col || col.textDraft !== draft || !view || col.textView !== view || !textViewTyping) return no('changed');
+        if (!ws || ws.readyState !== WebSocket.OPEN) return no('offline');
         var ran = await runTextCommand(id, col, command, list, { look: look, settled: settled, holdStill: holdStill, wait: wait });
         if (ran) { if (ran.openTerminal) openTerminal(); return ran; }
       }
@@ -13123,9 +13184,10 @@ function createTextComposer(id, col) {
       try { message = Compose.frameMessage(command ? command.rest : text, paths, !!command); } catch (e) { return no(e.message); }
       command = command ? '/' + command.name + ' ' : '';
       var held = holdStill();
+      var clearing = !!known && known.name === 'clear';
       var result = await Compose.sendMessage({
         read: look,
-        still: held.still,
+        still: function () { return held.still() && !(clearing && Compose.isWorking(col.terminal)); },
         alive: held.alive,
         // Both go the way typing does, so the column's status and alerts follow.
         paste: function (t) { held.type(function () { col.terminal.paste(t); }); },
@@ -13134,7 +13196,7 @@ function createTextComposer(id, col) {
         menu: !!known && !!known.terminal
       }, message, command);
       if (known && known.terminal) {
-        if (result.ok || result.why === 'unsure') { openTerminal(); return { ok: true }; }
+        if (result.ok) openTerminal();
       } else if (result.ok && known && known.name === 'clear') followClear(id, col, before);
       else if (result.ok && col.textView) col.textView.sent(command + message, [], !!command);
       result.message = command + message;
@@ -13186,7 +13248,7 @@ function showTextView(id, on) {
       picture: function (path) { return window.electronAPI.readTextViewPicture({ path: path, cwd: col.cwd || col.projectKey }); },
       mark: function () { return Math.max(col.textLeftAt || 0, col.textSeenAt || 0) || null; },
       attended: function () { return lastFocusedColumnId === id && document.hasFocus(); },
-      state: function () { return { permission: codex ? !!col.codexThreadState && col.codexThreadState.status === 'needs-input' : !!col.permissionAsked, working: codex ? col.activityState === 'working' : window.TextCompose.isWorking(col.terminal), exited: col.activityState === 'exited' }; },
+      state: function () { return { permission: codex ? !!col.codexThreadState && col.codexThreadState.status === 'needs-input' : !!col.permissionAsked, working: codex ? col.activityState === 'working' : window.TextCompose.isWorking(col.terminal), exited: col.activityState === 'exited', moved: codex && !!col.codexMoved }; },
       openTerminal: function () { showTextView(id, false); setFocusedColumn(id, { userFocus: true }); },
       openLink: function (url) { window.electronAPI.openExternal(url); },
       copy: function (text) { return window.electronAPI.clipboardWriteText(text); }
@@ -13896,7 +13958,9 @@ if (window.electronAPI && window.electronAPI.onHookEvent) {
     // it so later hooks and voice extraction line up. The claimed-guard blocks
     // ever stealing a sibling's live session, and the sid/ambiguous/null cases
     // never reach here.
-    if (col && window.SessionTarget.shouldBindHookSession({
+    // Late news of the chat this column has just left isn't a new one.
+    var justLeft = col && (col.replacingProgram || (col.leftChat && col.leftChat.id === sid && Date.now() - col.leftChat.at < 15000));
+    if (col && !justLeft && window.SessionTarget.shouldBindHookSession({
       via: via,
       isUserPromptSubmit: evtName === 'UserPromptSubmit',
       eventSessionId: sid,
@@ -18273,6 +18337,7 @@ function handleCodexThreadClaimed(claim) {
   match.col.codexThreadId = claim.threadId;
   match.col.codexClaimId = null;
   match.col.codexClaimCwd = null;
+  if (match.col.textDraft) textDraftFor(match.id, match.col);
   persistSessions(match.col.projectKey, match.col.workspaceId);
   startCodexThreadState(match.id);
 }

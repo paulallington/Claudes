@@ -666,3 +666,25 @@ test("a folder's chats are listed with their names, or how they began", async ()
   assert.deepStrictEqual(await service.listThreads('C:/w'), [{ id, title: 'Fix the bug', at: 5000 }, { id, title: 'Named', at: 0 }]);
   assert.deepStrictEqual(asked, ['thread/list', 'C:\\w']);
 });
+
+test('a new chat is only ever the one its own terminal started', async () => {
+  const claimed = [];
+  const service = new CodexAppServerService({ token: 'a-main-owned-capability-token', spawnProcess() {}, createSocket() {}, platform: 'win32', onThreadClaimed: (c) => claimed.push(c.threadId) });
+  service.ensureStarted = async () => ({ request: async () => { throw Object.assign(new Error('no rollout found for thread id'), { code: -32600 }); } });
+  const id = (n) => '0198f064-8ec4-7a21-82db-0cc0f67c961' + n;
+  const started = (n, more) => service.handleNotification({ method: 'thread/started', params: { thread: { id: id(n), cwd: 'C:\\w', status: { type: 'idle' }, ...more } } });
+  const one = await service.prepareThread({ cwd: 'C:\\w' });
+  started(1, { ephemeral: true });          // the hidden one that writes titles
+  started(2, { forkedFromId: id(9) });
+  started(3, { parentThreadId: id(9) });
+  assert.deepStrictEqual(claimed, []);
+  started(4, { ephemeral: false, forkedFromId: null, parentThreadId: null });
+  assert.deepStrictEqual(claimed, [id(4)]);
+  assert.strictEqual(one.mode, 'fresh');
+  // Given up before its terminal started: the next one isn't held up, or told the project is stuck.
+  const two = await service.prepareThread({ cwd: 'C:\\w' });
+  service.releaseFreshClaim(two.claimId);
+  assert.strictEqual((await service.prepareThread({ cwd: 'C:\\w' })).mode, 'fresh');
+  service.stop();
+  await assert.rejects(service.prepareThread({ cwd: 'C:\\w', threadId: id(5), mustExist: true }));
+});

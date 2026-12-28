@@ -76,6 +76,9 @@ test('a review shows as what was asked for', () => {
   const words = (jsonl) => turns(jsonl).map((t) => t.question.text);
   assert.deepStrictEqual(words(enter + ask({ type: 'text', text: 'Review the current code changes' }) + say('fine') + item({ type: 'ExitedReviewMode' }) + ask({ type: 'text', text: 'thanks' })), ['/review', 'thanks']);
   assert.deepStrictEqual(words(enter + item({ type: 'ExitedReviewMode' }) + ask({ type: 'text', text: 'never mind' })), ['/review', 'never mind']);
+  const { slimCodex } = require('../lib/codex-transcript'), { buildTurns } = require('../lib/text-view');
+  const inTwo = slimCodex(enter).concat(slimCodex(ask({ type: 'text', text: 'Review the current code changes' })));
+  assert.deepStrictEqual(buildTurns(inTwo).map((t) => t.question.text), ['/review']);
 });
 
 test('a message Codex could not answer says why', () => {

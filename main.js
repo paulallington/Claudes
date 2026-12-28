@@ -7145,6 +7145,7 @@ ipcMain.handle('textView:commands', async (event, { cwd, profileId } = {}) => {
         else child.kill();
       }
     });
+    for (const [other, old] of commandLists) if (Date.now() - old.at >= COMMANDS_KEEP_MS) commandLists.delete(other);
     commandLists.set(key, { at: Date.now(), list });
     const got = await list;
     if (!got) commandLists.delete(key); // ask again next time
@@ -8858,7 +8859,8 @@ ipcMain.handle('codex:prepareThread', async (event, opts) => {
     const safeCwd = assertInsideAllowedRoots(opts && opts.cwd);
     const prepared = await service.prepareThread({
       cwd: safeCwd,
-      threadId: opts && opts.threadId
+      threadId: opts && opts.threadId,
+      mustExist: !!(opts && opts.mustExist)
     });
     const identity = prepared.mode === 'fresh'
       ? { claimId: prepared.claimId }
@@ -8894,12 +8896,15 @@ ipcMain.handle('codex:prepareThread', async (event, opts) => {
   }
 });
 
+ipcMain.handle('codex:releaseClaim', (event, claimId) => { if (codexAppServer) codexAppServer.releaseFreshClaim(claimId); });
+
 // A message typed in the text view, for the Codex conversation that column is on.
 // `command` is a "/" command's name, with `text` the words after it. `use` is a model picked for this message on.
 ipcMain.handle('codex:sendMessage', async (event, { threadId, text, paths, command, cwd, use } = {}) => {
   const on = textSettings.get();
   if (!on.textView || !on.textViewTyping) return { ok: false, why: 'off' };
   if (!codexAppServer) return { ok: false, why: 'offline' };
+  if (typeof text !== 'string') return { ok: false, why: 'refused' };
   const files = Array.isArray(paths) ? paths : [];
   const picked = use && [use.model, use.effort].every((v) => /^[\w.-]{1,120}$/.test(v)) ? use : null;
   let input;

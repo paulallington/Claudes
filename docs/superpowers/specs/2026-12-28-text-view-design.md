@@ -53,8 +53,7 @@ across a restart or pop-out.
 ## Known limits
 
 - With typing on, the words of an unsent message are kept in localStorage until sent or cleared.
-- The dev build has no hooks, so it can't confirm a permission prompt, and after `/clear` Text stays
-  on the previous conversation. `CLAUDES_DEV_HOOKS=1` covers both, but takes hooks from the
+- The dev build has no hooks, so it can't confirm a permission prompt. `CLAUDES_DEV_HOOKS=1` covers that, but takes hooks from the
   installed app while it runs.
 - Rewound turns still appear, because the transcript keeps them.
 
@@ -180,7 +179,7 @@ Independent review of the file reader, the two IPC handlers and the sending rule
 - Commands that need Claude's own menu are under "Opens Terminal". Sending one runs it and switches the column to Terminal.
 - `/resume` lists the folder's recent chats by title and swaps the column to the one picked, the way the header's own chat picker does. Chats
   open in another column aren't offered. It restarts Claude, so it's refused while Claude is working.
-- `/clear` gives Claude a new chat file. Text finds it by looking for a new file that starts with `/clear`.
+- `/clear` gives Claude a new chat file. Text finds it by its `derived-from` record, which names the chat it was cleared from.
 - The name is pasted first and the rest after it. As one paste, a long command becomes "[Pasted text]" and reaches Claude as plain words.
 - Enter is pressed only if Claude's box has the whole name, nothing but its own grey hint after it, and no list of its own open. A
   partial name with that list open would run whatever is highlighted.
@@ -193,6 +192,12 @@ Independent review of the file reader, the two IPC handlers and the sending rule
 - The list comes from Codex's own server: the folder's skills, plus `/compact`, `/review` and `/model`.
 - `/resume` and `/new` (or `/clear`) restart the column on that chat. The rest open Terminal, from a list kept by hand (`TERMINAL_ONLY`).
 - Codex's terminal is only sent Enter once its own list shows that command and its box holds nothing else.
+- Changing chat restarts the program, so it's refused while there's work under way, a question waiting or words typed there, and
+  checked again once the new chat is ready. If that chat can't be opened, nothing changes.
+- Codex says when a chat starts, but not in which terminal. So Text watches what's typed in Codex's terminal, and after anything that could
+  change its chat (`/new`, `/resume`, `/fork`, the left arrow for its agents) it sends nothing until you pick a chat with `/resume`.
+  Commands known to stay put are in `STAYS`; one that's missing only costs you that extra step.
+- A new column's chat is never a fork, a helper's chat or the hidden one Codex uses to write titles.
 - A skill goes as `$name` with the skill attached, which is how Codex's terminal sends one.
 - `/compact` and `/review` are refused while Codex is working: the server would stop that work to start them.
 - `/review` with nothing after it reviews uncommitted changes. Words after it say what to review.

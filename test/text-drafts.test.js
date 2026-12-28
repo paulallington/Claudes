@@ -82,12 +82,13 @@ test("a Codex column's words are kept under its Codex chat", () => {
 
 test('a Codex message goes to the chat the column is on, and nowhere without one', async () => {
   const went = [];
-  const ctx = { window: { TextCompose: require('../lib/text-compose'), electronAPI: { codexSendMessage: async (m) => { went.push(m); return { ok: true }; } } } };
+  const ctx = { window: { TextCompose: require('../lib/text-compose'), SessionTarget: require('../lib/session-target'), electronAPI: { codexSendMessage: async (m) => { went.push(m); return { ok: true }; } } } };
   vm.runInNewContext(between('async function sendToCodex(', '\nfunction createTextComposer'), ctx);
   const why = async (col) => (await ctx.sendToCodex({ textDraft: {}, ...col }, 'hi', [])).why;
   assert.strictEqual(await why({ codexThreadId: 'X', activityState: 'exited' }), 'exited');
   assert.strictEqual(await why({ codexManaged: true }), 'starting');
   assert.strictEqual(await why({}), 'not_connected');
+  assert.strictEqual(await why({ codexThreadId: 'X', codexMoved: true }), 'moved');
   assert.strictEqual(went.length, 0);
   const shown = [];
   const result = await ctx.sendToCodex({ codexThreadId: 'X', cwd: 'C:\\w', textDraft: { use: null }, textView: { sent: (...a) => shown.push(JSON.stringify(a)) } }, 'hi', ['C:\\p.png']);
@@ -99,7 +100,7 @@ test('a Codex message goes to the chat the column is on, and nowhere without one
 test('/model in a Codex column waits for the next message, and only what is listed is sent', async () => {
   const went = [];
   let answer = { ok: true };
-  const ctx = { window: { TextCompose: require('../lib/text-compose'), electronAPI: { codexSendMessage: async (m) => { went.push(m); return answer; } } } };
+  const ctx = { window: { TextCompose: require('../lib/text-compose'), SessionTarget: require('../lib/session-target'), electronAPI: { codexSendMessage: async (m) => { went.push(m); return answer; } } } };
   vm.runInNewContext(between('async function sendToCodex(', '\nfunction createTextComposer'), ctx);
   const list = [{ name: 'compact' }, { name: 'docs', path: 'p' }, { name: 'model', choices: [{ name: 'm1', choices: [{ name: 'low' }] }] }];
   const shown = [];
@@ -134,7 +135,7 @@ test("a command is never entered in Codex's terminal over an approval question, 
     vm.runInNewContext(between('async function runInCodexTerminal(', '\n// /clear gives'), ctx);
     const result = await ctx.runInCodexTerminal(col, { name: 'mcp', rest }, {
       wait: async () => {},
-      settled: async () => (on.undrawn ? null : { cursorX: box ? 9 : 2, cursorY: 1, rows: [{ text: '\u203a /mcp  list tools' }, { text: '\u203a ' + box }] }),
+      settled: async () => (on.undrawn ? null : { cursorX: box ? 9 : 2, cursorY: 1, rows: [{ text: '\u203a /mcp  list tools' }, { text: '\u203a ' + (box || 'Ask'), style: ['d', 'd', 'dim d', 'dim d', 'dim d'] }] }),
       holdStill: () => ({ still: () => still && !(on.moved && typed.length), type: (write) => write() }),
     });
     return [result.ok || result.why, typed];
@@ -142,10 +143,43 @@ test("a command is never entered in Codex's terminal over an approval question, 
   assert.deepStrictEqual(await run(''), [true, ['/mcp', '\r']]);
   assert.deepStrictEqual(await run('verb\x1b[201~\rose'.replace('\r', '')), [true, ['/mcp', ' verb[201~ose', '\r']]);
   assert.deepStrictEqual(await run('a\nb'), ['one_line', []]);
-  assert.deepStrictEqual(await run('', { still: false }), ['codex_box', []]);
+  assert.deepStrictEqual(await run('', { still: false }), ['changed', []]);
   assert.deepStrictEqual(await run('', { undrawn: true }), ['codex_box', []]);
   assert.deepStrictEqual(await run('', { moved: true }), ['codex_box', ['/mcp']]);
   const ask = (col) => { col.codexThreadState.status = 'needs-input'; };
   assert.deepStrictEqual(await run('', { pasted: ask }), ['codex_box', ['/mcp']]);
   assert.deepStrictEqual(await run('verbose', { pasted: (col, typed) => typed.length === 2 && ask(col) }), ['codex_box', ['/mcp', ' verbose']]);
+});
+
+test('/resume and /new are refused rather than lose anything, or open one chat twice', async () => {
+  const TextCompose = require('../lib/text-compose');
+  const codexBox = (text, dim) => ({ cursorX: 2, cursorY: 0, rows: [{ text: '\u203a ' + text, style: [...('\u203a ' + text)].map((c, i) => (dim && i > 1 ? 'dim d' : 'd')) }] });
+  const empty = codexBox('Ask Codex', true);
+  async function run(text, more = {}, on = {}) {
+    const col = { cmd: 'codex', codexManaged: true, codexThreadId: 'A', codexThreadState: { status: 'idle' }, terminal: {}, ...more };
+    const went = [];
+    const ctx = { window: { TextCompose }, WebSocket: { OPEN: 1 }, ws: { readyState: 1 }, allColumns: new Map([[1, col], ...(on.other ? [[2, on.other]] : [])]), getClaimedSessionIds: () => ({}), redrawTextView() {}, putTextDraftAside: () => went.push('aside'),
+      restartColumn: async (id, missing, into) => { if (on.during) on.during(col, ctx); if (!into.fine()) return; went.push(into.threadId); return true; } };
+    vm.runInNewContext(between('function chatIsOpen(', '\n// The chats /resume offers') + between('async function runTextCommand(', '\n// Codex\u2019s'.replace('\u2019', "'") + ' terminal: nothing is run'), ctx);
+    const list = [{ name: 'resume', choices: [{ name: 'B' }] }, { name: 'new' }];
+    const result = await ctx.runTextCommand(1, col, TextCompose.parseCommand(text), list, { holdStill: () => ({ still: () => !on.closed }), settled: async () => on.screen || empty });
+    return result.ok ? went : result.why;
+  }
+  assert.deepStrictEqual(await run('/resume B'), ['aside', 'B']);
+  assert.deepStrictEqual(await run('/new'), ['aside', null]);
+  assert.strictEqual(await run('/resume'), 'unpicked');
+  assert.strictEqual(await run('/resume C'), 'unpicked');
+  assert.strictEqual(await run('/new now'), 'no_words');
+  assert.strictEqual(await run('/new', { codexThreadState: { status: 'running' } }), 'busy');
+  assert.strictEqual(await run('/new', { codexThreadState: { status: 'needs-input' } }), 'waiting');
+  assert.strictEqual(await run('/new', { codexManaged: false, codexThreadId: null, codexThreadState: null }), 'not_connected');
+  assert.strictEqual(await run('/new', {}, { closed: true }), 'changed');
+  assert.strictEqual(await run('/new', {}, { screen: codexBox('half typed') }), 'unsent');
+  assert.strictEqual(await run('/new', {}, { screen: { cursorX: 0, cursorY: 0, rows: [{ text: 'Agents', style: [] }] } }), 'box_hidden');
+  assert.strictEqual(await run('/resume B', {}, { other: { cmd: 'codex', codexThreadId: 'B' } }), 'taken');
+  // While the new chat is being got ready:
+  assert.strictEqual(await run('/new', {}, { during: (col) => { col.codexThreadState = { status: 'needs-input' }; } }), 'waiting');
+  assert.strictEqual(await run('/new', {}, { during: (col, ctx) => { ctx.ws.readyState = 3; } }), 'no_switch');
+  assert.strictEqual(await run('/new', {}, { during: (col) => { col.typedInto = 1; } }), 'no_switch');
+  assert.strictEqual(await run('/resume B', {}, { during: (col, ctx) => ctx.allColumns.set(2, { cmd: 'codex', codexRetryThreadId: 'B' }) }), 'taken');
 });

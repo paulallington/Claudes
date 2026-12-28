@@ -290,7 +290,7 @@ test('the words of a command go in after its name, long ones too', async () => {
 
 test("a command is run in Codex's terminal only when its box holds just that and its list has it", () => {
   const { codexHolds, codexReady } = require('../lib/text-compose');
-  const screen = (cursorX, ...rows) => ({ cursorX, cursorY: rows.length - 1, rows: rows.map((text) => ({ text })) });
+  const screen = (cursorX, ...rows) => ({ cursorX, cursorY: rows.length - 1, rows: rows.map((text) => ({ text, style: [...text].map((c, i) => (i > 1 && /Ask/.test(text) ? 'dim d' : 'd')) })) });
   const listed = '› /status      show the settings';
   assert.strictEqual(codexHolds(screen(9, listed, '  /statusline  choose', '› /status'), 'status', ''), true);
   assert.strictEqual(codexHolds(screen(9, '› /statusline  choose', '› /status'), 'status', ''), false);
@@ -299,6 +299,31 @@ test("a command is run in Codex's terminal only when its box holds just that and
   assert.strictEqual(codexHolds(screen(14, '› /mcp verbose'), 'mcp', 'verbose'), true);
   assert.strictEqual(codexHolds(screen(14, '› /mcp verbosely'), 'mcp', 'verbose'), false);
   assert.strictEqual(codexReady(screen(2, '› Ask Codex to do anything')), true);
+  assert.strictEqual(codexHolds(screen(9, listed, '  /statusline  choose', '', '› /status'), 'status', ''), true);
+  assert.strictEqual(codexHolds(screen(9, listed, '', '• Worked for 1s', '', '› /status'), 'status', ''), false); // said earlier
   assert.strictEqual(codexReady(screen(6, '› half')), false);
+  assert.strictEqual(codexReady(screen(2, '› half')), false);   // the cursor moved back to the start
+  assert.strictEqual(codexReady({ ...screen(2, '›', '  more'), cursorY: 0 }), false);
   assert.strictEqual(codexReady(screen(2, '  1. Yes')), false);
+});
+
+test("Codex's terminal going to another chat is noticed, and ordinary typing isn't", () => {
+  const { codexMayMove } = require('../lib/text-compose');
+  const box = (text, dim) => ({ cursorX: dim ? 2 : text.length, cursorY: 0, rows: [{ text, style: [...text].map((c, i) => (dim && i > 1 ? 'dim d' : 'd')) }] });
+  const enter = (typed, shown) => codexMayMove(box('› ' + (shown === undefined ? typed : shown)), '\r', typed);
+  for (const typed of ['/new', '/clear', '/resume', '/re', '/fork', '/agents', '/', '/somethingnew now']) assert.strictEqual(enter(typed), true, typed);
+  for (const typed of ['/status', '/model', '/mcp verbose', '/prompts:mine', 'hello', '/home/me is full', 'use /new later']) assert.strictEqual(enter(typed), false, typed);
+  assert.strictEqual(enter('', '/new'), true);          // brought back with the up arrow
+  assert.strictEqual(codexMayMove(box('› x'), '/new\r', '/new\r'), true); // pasted or spoken in one go
+  assert.strictEqual(codexMayMove(box('› /new'), 'x', '/newx'), false);
+  assert.strictEqual(codexMayMove(box('› Ask Codex to do anything', true), '\x1b[D', ''), true);
+  assert.strictEqual(codexMayMove(box('› half'), '\x1b[D', 'half'), false);
+});
+
+test('a line break is not a space, and a file list still open is not closed', () => {
+  const box = (text, more) => ({ kind: 'text', text, box: { width: 60, ends: [text.length + 2], spaceAfter: true, ...more } });
+  assert.strictEqual(holdsMessage(box('go home'), 'go home'), true);
+  assert.strictEqual(holdsMessage(box('go home'), 'go\nhome'), false);
+  assert.strictEqual(holdsMessage(box('see @"a.js"'), 'see @"a.js" '), true);
+  assert.strictEqual(holdsMessage(box('see @"a.js"', { offers: true }), 'see @"a.js" '), false);
 });
