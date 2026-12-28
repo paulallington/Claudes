@@ -355,7 +355,7 @@ test('respawn reattaches the YOLO conversation without changing its persisted pe
         }
       }
     },
-    fitTerminal() {}, bindColumnBaseUrl() {}, setColumnActivity(id, state) { col.activityState = state; },
+    fitTerminal() {}, bindColumnBaseUrl() {}, replaceProgram() {}, setColumnActivity(id, state) { col.activityState = state; },
     startCodexThreadState: (id) => watched.push(id),
     persistSessions: (projectKey, workspaceId) => persisted.push({
       projectKey, workspaceId,
@@ -367,7 +367,7 @@ test('respawn reattaches the YOLO conversation without changing its persisted pe
   vm.runInNewContext(functionSource(renderer, 'restartColumn'), context);
   await context.restartColumn(1);
 
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(preparedRequests)), [{ cwd: col.cwd, threadId: THREAD }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(preparedRequests)), [{ cwd: col.cwd, threadId: THREAD, mustExist: false }]);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(sent)), [
     { type: 'kill', id: 1 },
     {
@@ -386,4 +386,43 @@ test('respawn reattaches the YOLO conversation without changing its persisted pe
     projectKey: col.projectKey, workspaceId: col.workspaceId,
     session: CodexSpawn.codexPersistShape(semanticArgs, THREAD, true)
   }]);
+});
+
+// Runs restartColumn with stand-ins. `during` happens while the new chat, or a check on the disk, is being waited for.
+async function restartWith(more, into, answer, during = () => {}) {
+  const col = { cmdArgs: [], cwd: 'D:/p', projectKey: 'D:/p', program: 0, element: { querySelector: () => null }, terminal: { clear() {}, cols: 100, rows: 30 }, ...more };
+  const sent = [], released = [], asked = [];
+  const context = {
+    allColumns: new Map([[1, col]]), outputBatcher: null, codexWatchCounts: new Map(), updateCodexWatchBadge() {}, buildResumeArgs: (c) => (c.sessionId ? ['--resume', c.sessionId] : []),
+    window: { CodexSpawn, SessionTarget, McpProject: { appendProjectMcpArgs: (a) => a }, electronAPI: {
+      codexPrepareThread: async (r) => { asked.push(JSON.parse(JSON.stringify(r))); during(col, context); return answer; }, codexReleaseClaim: (id) => released.push(id),
+      sessionExists: async (cwd, id) => { during(col, context); return id !== 'missing'; }, buildProjectMcpConfig: async () => { during(col, context); return null; },
+    } },
+    fitTerminal() {}, bindColumnBaseUrl() {}, replaceProgram(c) { c.program++; }, setColumnActivity() {}, startCodexThreadState() {}, showCtxMeterPlaceholder() {}, persistSessions() {}, showToast() {},
+    wsSend: (m) => sent.push(m), gatedWsSend: (m) => sent.push(m),
+  };
+  vm.runInNewContext(functionSource(renderer, 'restartColumn'), context);
+  const went = await context.restartColumn(1, false, into);
+  return { went, col, sent: sent.map((m) => m.type), args: sent.filter((m) => m.type === 'create').map((m) => m.args.join(' ')), released, asked, again: () => context.restartColumn(1) };
+}
+
+test('changing chat happens in full, or leaves the terminal and its chat alone', async () => {
+  const codex = { cmd: 'codex', codexManaged: true, codexThreadId: OLD_THREAD, codexMoved: true };
+  const found = { ok: true, mode: 'resume', threadId: THREAD, remoteUrl: 'ws://127.0.0.1:1', remoteTokenEnvName: 'CLAUDES_CODEX_BRIDGE_TOKEN', spawnTicket: 'c'.repeat(64) };
+  const fresh = { ...found, mode: 'fresh', threadId: undefined, claimId: CLAIM };
+  const done = await restartWith(codex, { threadId: THREAD, fine: () => true }, found);
+  assert.deepStrictEqual([done.went, done.sent, done.col.codexThreadId, done.col.codexMoved, done.asked[0].mustExist], [true, ['kill', 'create'], THREAD, false, true]);
+  const missing = await restartWith(codex, { threadId: THREAD, fine: () => true }, { ok: false });
+  assert.deepStrictEqual([missing.went, missing.sent, missing.col.codexThreadId, missing.col.codexMoved], [undefined, [], OLD_THREAD, true]);
+  let asking = false; // an approval question arrives while the new chat is got ready
+  const late = await restartWith(codex, { threadId: null, fine: () => !asking }, fresh, () => { asking = true; });
+  assert.deepStrictEqual([late.went, late.sent, late.col.codexThreadId, late.released], [undefined, [], OLD_THREAD, [CLAIM]]);
+});
+
+test('a Claude restart that has been overtaken, or whose column has closed, starts nothing', async () => {
+  const closed = await restartWith({ sessionId: 'B' }, undefined, null, (col, app) => app.allColumns.clear());
+  assert.deepStrictEqual(closed.sent, []);
+  const overtaken = await restartWith({ sessionId: 'missing' }, undefined, null, (col) => { col.sessionId = 'C'; col.program++; });
+  assert.deepStrictEqual([overtaken.sent, overtaken.col.sessionId], [[], 'C']);
+  assert.deepStrictEqual((await restartWith({ sessionId: 'B' })).args, ['--resume B']);
 });

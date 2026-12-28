@@ -239,10 +239,6 @@
                   <option value="auto">Auto</option>
                 </select>
               </div>
-              <label class="toolbar-menu-item toolbar-menu-row" for="style-toggle" title="Try the new look.">
-                <span>Experimental style</span>
-                <input type="checkbox" id="style-toggle" class="style-toggle">
-              </label>
             </div>
           </div>
           <div class="spawn-split-btn">
@@ -530,6 +526,7 @@
           <button class="settings-tab" data-settings-tab="voice" role="tab">Voice</button>
           <button class="settings-tab" data-settings-tab="tools" role="tab">Tools</button>
           <button class="settings-tab" data-settings-tab="clawd" role="tab">Clawd</button>
+          <button class="settings-tab" data-settings-tab="experimental" role="tab">Experimental</button>
         </div>
         <div class="settings-panes">
           <div class="settings-pane active" data-settings-pane="general">
@@ -771,6 +768,32 @@
             </div>
             <div class="settings-field">
               <span class="settings-hint">Voice plays in whichever window owns the active column, including popped-out windows.</span>
+            </div>
+          </div>
+          <div class="settings-pane" data-settings-pane="experimental">
+            <p class="feature-intro">New features still being tried out. Turn any of them off to go back to how things were.</p>
+            <div class="feature-list">
+              <label class="feature-row" for="style-toggle">
+                <span class="feature-text">
+                  <span class="feature-name" id="style-toggle-name">New style</span>
+                  <span class="feature-about" id="style-toggle-about">A fresh look for the whole app, in dark and light.</span>
+                </span>
+                <input type="checkbox" role="switch" class="feature-switch" id="style-toggle" aria-labelledby="style-toggle-name" aria-describedby="style-toggle-about">
+              </label>
+              <label class="feature-row" for="text-view-toggle">
+                <span class="feature-text">
+                  <span class="feature-name" id="text-view-toggle-name">Text view</span>
+                  <span class="feature-about" id="text-view-toggle-about">Adds a Text / Terminal switch to Claude and Codex columns, so you can read the chat without the terminal.</span>
+                </span>
+                <input type="checkbox" role="switch" class="feature-switch" id="text-view-toggle" aria-labelledby="text-view-toggle-name" aria-describedby="text-view-toggle-about">
+              </label>
+              <label class="feature-row feature-sub text-view-only" for="text-view-typing-toggle">
+                <span class="feature-text">
+                  <span class="feature-name" id="text-view-typing-toggle-name">Typing in text view</span>
+                  <span class="feature-about" id="text-view-typing-toggle-about">Adds a message box to Text, with pictures, dropped files and / commands.</span>
+                </span>
+                <input type="checkbox" role="switch" class="feature-switch" id="text-view-typing-toggle" aria-labelledby="text-view-typing-toggle-name" aria-describedby="text-view-typing-toggle-about">
+              </label>
             </div>
           </div>
           <div class="settings-pane" data-settings-pane="tools">
@@ -1723,6 +1746,12 @@
   <script src="./lib/automation-page-view.js"></script>
   <script src="./lib/lag-stats.js"></script>
   <script src="./lib/output-batcher.js"></script>
+  <script src="./lib/markdown-lite.js"></script>
+  <script src="./lib/text-view.js"></script>
+  <script src="./lib/text-compose.js"></script>
+  <script src="./lib/text-composer.js"></script>
+  <script src="./lib/picture-refs.js"></script>
+  <script src="./lib/text-view-panel.js"></script>
   <script src="./renderer.js"></script>
 </body>
 </html>

@@ -329,9 +329,6 @@ html[data-style="modern"] .theme-select {
   border-color: var(--m-card-border);
 }
 
-/* The style switch itself */
-html[data-style="modern"] .style-toggle { accent-color: var(--accent); }
-
 /* --- Columns: rounded cards on the canvas --- */
 html[data-style="modern"] #columns-container { background: var(--m-canvas); }
 
@@ -560,7 +557,7 @@ html[data-style="modern"] #codex-limits-mini:not(.hidden) + #plan-limits-mini {
 /* Settings and Usage tabs: sentence case, and Settings wraps instead of scrolling. */
 html[data-style="modern"] .settings-tabs {
   flex-wrap: wrap;
-  overflow-x: visible;
+  overflow: visible;
   padding: 4px 12px 0;
   row-gap: 0;
 }
