@@ -8905,7 +8905,14 @@ if (window.electronAPI && window.electronAPI.onOpenChat) window.electronAPI.onOp
 // The same for --put-away=<id>: into the dock, in whichever window has it. Nothing is ended or brought forward.
 function putChatAway(chatId) {
   var id = window.OpenChat.findChatColumn(allColumns, chatId);
-  if (id !== null && !allColumns.get(id).minimized) minimizeColumn(id);
+  var col = id !== null && allColumns.get(id);
+  if (!col || col.minimized) return;
+  // The rows are measured as one leaves, so another that fills the same project lets go of it for a moment.
+  var big = maximizedColumnId !== id && allColumns.get(maximizedColumnId), at = maximizedColumnId;
+  if (big && stateKey(big.projectKey, big.workspaceId) !== stateKey(col.projectKey, col.workspaceId)) big = null;
+  if (big) toggleMaximizeColumn(at);
+  minimizeColumn(id);
+  if (big) toggleMaximizeColumn(at);
 }
 if (window.electronAPI && window.electronAPI.onPutAway) window.electronAPI.onPutAway(putChatAway);
 // The same for --open-automation=<id>. A project that isn't open yet is opened with its saved chats, and no new one is started.

@@ -114,12 +114,15 @@ test('put away: a plain id only, into the dock and nothing more', () => {
   assert.deepEqual(['--put-away=../../x', '--put-away=', '--open-chat=' + ID].map((a) => parsePutAway([a])), [null, null, null]);
   assert.equal(parseOpenChat(['--put-away=' + ID]), null);
   const source = fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8').replaceAll('\r\n', '\n'), from = source.indexOf('function putChatAway(');
-  const away = (col) => {
-    const did = [], world = { window: { OpenChat: { findChatColumn } }, allColumns: new Map([[7, col]]), minimizeColumn: (id) => did.push(id) };
+  const away = (col, more = {}) => {
+    const did = [], world = { window: { OpenChat: { findChatColumn } }, allColumns: new Map([[7, col]]), minimizeColumn: (id) => did.push(id), maximizedColumnId: null, stateKey: (p, w) => p + '|' + w, toggleMaximizeColumn: (id) => did.push('big ' + id), ...more };
     vm.runInNewContext(source.slice(from, source.indexOf('\n}', from) + 2) + '; putChatAway(' + JSON.stringify(ID) + ')', world);
     return [did, world.allColumns.size];
   };
   assert.deepEqual([away({ sessionId: ID }), away({ codexThreadId: ID }), away({ sessionId: ID, minimized: true }), away({ sessionId: 'another-chat' })], [[[7], 1], [[7], 1], [[], 1], [[], 1]]);
+  // The rows are measured on the way, which can't be done behind one that fills the project.
+  const both = (project) => new Map([[7, { sessionId: ID, projectKey: 'a' }], [8, { projectKey: project }]]);
+  assert.deepEqual([away(null, { allColumns: both('a'), maximizedColumnId: 8 }), away(null, { allColumns: both('b'), maximizedColumnId: 8 }), away(null, { allColumns: both('a'), maximizedColumnId: 7 })], [[['big 8', 7, 'big 8'], 2], [[7], 2], [[7], 2]]);
 });
 
 test('put away: wired up, in every window, and Claudes stays where it is', () => {
