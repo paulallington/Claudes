@@ -48,6 +48,7 @@ const { upsertPersonalityBlock, extractPersonalityBlock } = require('./lib/voice
 const { atomicWriteJson, readJsonWithRecovery, readJsonOrThrow } = require('./lib/config-io');
 const { buildExploreAgentFile, EXPLORE_AGENT_REL } = require('./lib/explore-agent');
 const { tagBackgroundEvent } = require('./lib/voice-background');
+const { createHeadlessCheck } = require('./lib/outside-headless');
 const { projectIsQuiet } = require('./lib/voice-projects');
 const { resolveProjectMcpSpawn, matchesProjectScope } = require('./lib/mcp-project');
 const { parseMcpListOutput, buildMcpAllowlist, mergeSettingsKey, isConnectorName, connectorLabels, cleanConnectorLabel } = require('./lib/mcp-connectors');
@@ -5758,6 +5759,12 @@ let hookServerHeartbeat = null;     // periodic liveness-check interval
 const HOOK_SERVER_RESTART_DELAY_MS = 2000;
 const HOOK_SERVER_HEARTBEAT_MS = 15000;
 
+// Every Claude folder there is: the main one and each profile's.
+const startedElsewhere = createHeadlessCheck(() => {
+  const ids = [PRIMARY_ID, ...(readProfiles().profiles || []).map((p) => p && p.id).filter(Boolean)];
+  return [...new Set(ids.map((id) => claudeRootFor(id)))];
+});
+
 function handleHookRequest(req, res) {
   // DNS-rebinding mitigation: only accept Host headers that name the loopback
   // address with the right port. A browser tab that has a DNS name resolving
@@ -5805,7 +5812,7 @@ function handleHookRequest(req, res) {
       if (aborted) return;
       try {
         const event = JSON.parse(body);
-        tagBackgroundEvent(event, backgroundSessionIds);
+        tagBackgroundEvent(event, backgroundSessionIds, startedElsewhere);
         incrPerfHook();
         mainWindow?.webContents.send('hook:event', event);
         // Also broadcast to every window (incl. popouts) on a dedicated channel
