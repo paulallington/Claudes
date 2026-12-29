@@ -137,7 +137,7 @@ function app(disk) {
   };
   ctx.ensureCodexCatalog = async () => {}; ctx.codexRestoreModels = () => []; ctx.window.CodexSpawn = { buildCodexRestore: () => ({ opts: {} }), codexColumnIntent: () => ({ kind: 'codex', codexModel: 'new' }) };
   ctx.spawnCodexColumn = async () => { if (it.stuck) await it.stuck; show(it.states.get('project'), null); return {}; };
-  const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
+  const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)) + '\n'; };   // a piece may end on a comment, which mustn't swallow the next
   vm.runInNewContext(cut('function restoreSessions(', '// Strip args that') + cut('function persistSessions(', '\nfunction killAllInstancesForProject(') + cut('function deleteWorkspace(', '\nfunction buildWorkspaceItem(') + cut('async function prepareAndPopOut(', '\nfunction disposeColumnLocalOnly(') + cut('function handleProjectPoppedIn(', '\nfunction saveConfig(')
     + cut('function removeRowIfEmpty(', '\n}') + '\n}\n'
     + cut('function migrateColumnToWorkspace(', '\nfunction ') + cut('function findRowForColumn(', '\n}') + '\n}', ctx);
@@ -564,7 +564,7 @@ test('moving to another window part way through a restore takes exactly the chat
   assert.equal(state.restoringLayout, true);
   let clock = 0;
   const there = { maximizedColumnId: null, persistChain: new Map(), console: { warn() {} }, Date: { now: () => clock }, setTimeout(fn) { clock += 5000; fn(); }, window: { CodexSpawn: { codexTransferState: () => ({}) } } };
-  const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)); };
+  const cut = (from, to) => { const s = renderer.indexOf(from); return renderer.slice(s, renderer.indexOf(to, s)) + '\n'; };   // a piece may end on a comment, which mustn't swallow the next
   vm.runInNewContext(cut('async function collectColumnTransfer(', '\nwindow.collectPopoutTransferForClose') + cut('function savedChatId(', '\n// Rejects when'), there);
   const list = await there.collectColumnTransfer(state, 'project');
   assert.deepEqual(JSON.parse(JSON.stringify(list[0].chatsUnopened.chats)), [codex, retry, { sessionId: 'two' }]); // the first Codex chat came back, its twin didn't
