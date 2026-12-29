@@ -104,6 +104,10 @@ test('its own words go only to the question they were for', async () => {
   assert.equal(isAsking(screen(boxed(empty)), one[0]), true, 'in a box drawn with plain lines');
   assert.equal(isTyped(screen(boxed(typedIn)), one[0], 'Dark purple'), true);
   assert.equal(isTyped(screen(boxed(typedIn.replace('Dark purple', 'Dark purple|'))), one[0], 'Dark purple'), false, 'the one that was typed still counts');
+  // Without a box every one of them was typed, or is in the question, wherever the row happens to wrap.
+  assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'Dark\n      |purple|')), one[0], 'Dark purple'), false, 'typed ones are never lost');
+  assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'cat a\n      | grep b |\n      wc')), one[0], 'cat a | grep b | wc'), true, 'nor refused for wrapping');
+  assert.equal(isAsking(screen(empty.replace(one[0].question, 'Which plan?\n| Plan | Cost |\n| A | 5 |')), { ...one[0], question: 'Which plan?\n| Plan | Cost |\n| A | 5 |' }), true, 'a table in the question');
   assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'Dark\n      purple').replace('esc to', 'esc\n to')), one[0], 'Dark purple'), true, 'in a narrow column');
   assert.deepEqual(await give([ASKING, empty, typedIn, GONE], words, on), [['4', 'Dark purple', '\r'], [null]]);
   const moved = (n) => ({ ...on, then: (chat, typed) => { if (typed.length === n) chat.program = 2; } });
