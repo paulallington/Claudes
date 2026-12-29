@@ -100,6 +100,10 @@ test('its own words go only to the question they were for', async () => {
   assert.equal(isTyped(screen(typedIn), one[0], 'Dark'), false, 'more than was sent is somebody else typing');
   assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'Dark purple or green')), one[0], 'Dark purple'), false);
   for (const more of ['Dark purple enter to submit later', 'Dark purple|', 'Dark purple enter to submit · later']) assert.equal(isTyped(screen(typedIn.replace('Dark purple', more)), one[0], 'Dark purple'), false, more);
+  const boxed = (page) => page.split('\n').map((l) => `| ${l.padEnd(90)} |`).join('\n');
+  assert.equal(isAsking(screen(boxed(empty)), one[0]), true, 'in a box drawn with plain lines');
+  assert.equal(isTyped(screen(boxed(typedIn)), one[0], 'Dark purple'), true);
+  assert.equal(isTyped(screen(boxed(typedIn.replace('Dark purple', 'Dark purple|'))), one[0], 'Dark purple'), false, 'the one that was typed still counts');
   assert.equal(isTyped(screen(typedIn.replace('Dark purple', 'Dark\n      purple').replace('esc to', 'esc\n to')), one[0], 'Dark purple'), true, 'in a narrow column');
   assert.deepEqual(await give([ASKING, empty, typedIn, GONE], words, on), [['4', 'Dark purple', '\r'], [null]]);
   const moved = (n) => ({ ...on, then: (chat, typed) => { if (typed.length === n) chat.program = 2; } });
