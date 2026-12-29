@@ -548,8 +548,8 @@ for (const [end, saved] of [['moved back', [['two', 'three'], []]], ['closed', [
 }
 
 test('switching a column to another chat is saved straight away', () => {
-  const start = renderer.indexOf('col.sessionId = s.sessionId;');
-  assert.match(renderer.slice(start, renderer.indexOf('close();', start)), /restartColumn\(colId\);\s*persistSessions\(col\.projectKey, col\.workspaceId\);/);
+  const start = renderer.indexOf('function openChatInColumn(');
+  assert.match(renderer.slice(start, renderer.indexOf('\n}', start)), /restartColumn\(colId\);\s*persistSessions\(col\.projectKey, col\.workspaceId\);/);
 });
 
 test('moving to another window part way through a restore takes exactly the chats that are not open yet', async () => {

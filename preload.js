@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   openDirectoryDialog: () => ipcRenderer.invoke('dialog:openDirectory'),
@@ -122,8 +122,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getTerminalSettings: () => ipcRenderer.invoke('config:getTerminalSettings'),
   setTerminalSettings: (settings) => ipcRenderer.invoke('config:setTerminalSettings', settings),
   hasCodex: () => ipcRenderer.invoke('config:hasCodex'),
+  codexListCommands: (cwd) => ipcRenderer.invoke('codex:listCommands', cwd),
+  codexListThreads: (cwd) => ipcRenderer.invoke('codex:listThreads', cwd),
   codexGetCatalog: () => ipcRenderer.invoke('codex:getCatalog'),
+  codexReleaseClaim: (claimId) => ipcRenderer.invoke('codex:releaseClaim', claimId),
   codexPrepareThread: (opts) => ipcRenderer.invoke('codex:prepareThread', opts),
+  codexSendMessage: (o) => ipcRenderer.invoke('codex:sendMessage', o),
   codexGetThreadState: (threadId) => ipcRenderer.invoke('codex:getThreadState', threadId),
   onCodexThreadState: (cb) => ipcRenderer.on('codex:threadState', (_e, state) => cb(state)),
   onCodexBridgeLost: (cb) => {
@@ -193,6 +197,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   synthesizeVoiceColumn: (opts) => ipcRenderer.invoke('voice:synthesizeColumn', opts),
   peekColumn: (o) => ipcRenderer.invoke('voice:peekColumn', o),
   readColumnTranscript: (o) => ipcRenderer.invoke('handoff:readTranscript', o),
+  readTextView: (o) => ipcRenderer.invoke('textView:read', o),
+  readTextViewPicture: (o) => ipcRenderer.invoke('textView:picture', o),
+  saveTextViewImage: (bytes) => ipcRenderer.invoke('textView:saveImage', bytes),
+  listTextViewCommands: (o) => ipcRenderer.invoke('textView:commands', o),
+  setTextView: (key, on) => ipcRenderer.invoke('textView:set', { key, on }),
+  onTextViewSettings: (cb) => ipcRenderer.on('textView:settings', (_e, settings) => cb(settings)),
+  // Where a dropped or picked file is on disk; '' for one that only exists on the clipboard.
+  pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
   synthesizeVoiceFreshFromColumn: (o) => ipcRenderer.invoke('voice:synthesizeFreshFromColumn', o),
   extractColumnSentences: (o) => ipcRenderer.invoke('voice:extractColumnSentences', o),
   getPersonality: () => ipcRenderer.invoke('voice:getPersonality'),
